@@ -3,6 +3,7 @@ package sqlite
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 // testLogger returns a logger that writes to the returned buffer.
@@ -280,5 +282,80 @@ func TestCloseLogs(t *testing.T) {
 	}
 	if !strings.Contains(log.String(), "database closed") {
 		t.Errorf("log does not contain database closed:\n%s", log)
+	}
+}
+
+func TestCloseCheckpoints(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	db, err := open(context.Background(), path, migrationFS("CREATE TABLE t (v TEXT)"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A second connection keeps the database open, so SQLite does not
+	// delete the log itself when db closes: only the checkpoint empties it.
+	other, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close() //nolint:errcheck // test cleanup
+	if err := other.PingContext(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.db.ExecContext(context.Background(), "INSERT INTO t VALUES ('kept')"); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(path + "-wal"); err != nil || fi.Size() == 0 {
+		t.Fatalf("write-ahead log before Close: %v, %v; want it holding the insert", fi, err)
+	}
+
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	if fi, err := os.Stat(path + "-wal"); err == nil && fi.Size() != 0 {
+		t.Errorf("write-ahead log after Close has %d bytes, want it empty", fi.Size())
+	}
+	var v string
+	if err := other.QueryRowContext(context.Background(), "SELECT v FROM t").Scan(&v); err != nil || v != "kept" {
+		t.Errorf("row after Close = %q, %v; want kept", v, err)
+	}
+}
+
+func TestCloseBusyCheckpoint(t *testing.T) {
+	logger, log := testLogger()
+	path := filepath.Join(t.TempDir(), FileName)
+	db, err := open(context.Background(), path, migrationFS("CREATE TABLE t (v TEXT)"), logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.db.ExecContext(context.Background(), "INSERT INTO t VALUES ('kept')"); err != nil {
+		t.Fatal(err)
+	}
+	// An open read transaction on another connection blocks the checkpoint.
+	other, err := sql.Open("sqlite", "file:"+path+"?_busy_timeout=0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close() //nolint:errcheck // test cleanup
+	tx, err := other.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback() //nolint:errcheck // read-only
+	var n int
+	if err := tx.QueryRowContext(context.Background(), "SELECT count(*) FROM t").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close() error = %v, want only a logged warning", err)
+	}
+	// Not the 5s busy_timeout of the other statements: the shutdown has a
+	// time budget.
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Errorf("Close took %v with a reader in the way, want about 1s", elapsed)
+	}
+	if !strings.Contains(log.String(), "database checkpoint failed") || !strings.Contains(log.String(), "database closed") {
+		t.Errorf("log does not show the failed checkpoint and the close:\n%s", log)
 	}
 }

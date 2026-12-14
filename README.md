@@ -41,6 +41,8 @@ At startup the daemon first opens its own database, `vela.db` in `DataDir` (SQLi
 
 Last, the daemon puts the saved torrents back, in their order, with the save directories, the time they were added and the pauses they had. A torrent with saved metainfo needs no peer for its metadata. A completed torrent seeds at once, without checking its data again; if its files are gone from the disk, it stops with the error "files are missing", and nothing is downloaded until it is resumed. A saved torrent that cannot be restored (for example because its save directory is now a symbolic link) is reported with an error, and the others still start.
 
+On SIGTERM or Ctrl+C the daemon stops in order. It takes no new operations and waits up to 10 seconds for the running ones, cancelling those still running after that. Then it closes the torrent client, which saves which pieces are complete, and last the database, writing its write-ahead log back into `vela.db`. The `stopped` log line gives how long the shutdown took. After a crash (for example `kill -9`) the daemon starts again where it was: the database is in WAL mode, and the torrent client writes the data of completed pieces to the disk and records them about every second, so at most the pieces of the last second or so are downloaded again.
+
 ### Trying downloads without the API
 
 `vela-dev` runs the torrent engine and the service in one process, without the REST API. It reads the same configuration as `vela` (`-config` and the `VELA_` variables), so it cannot run next to a `vela` that uses the same `DataDir` or `PeerPort`.

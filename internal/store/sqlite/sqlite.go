@@ -23,6 +23,9 @@ const (
 	// cacheSizeKiB caps the page cache of the connection. The load is small;
 	// memory on the NAS is not.
 	cacheSizeKiB = 2048
+	// checkpointTimeout is how long Close waits for readers to let the
+	// write-ahead log be emptied, in milliseconds.
+	checkpointTimeout = 1000
 )
 
 // DB is the daemon's database. It is safe for concurrent use; the statements
@@ -76,12 +79,40 @@ func open(ctx context.Context, path string, fsys fs.FS, logger *slog.Logger) (*D
 	return &DB{db: db, path: path, logger: logger}, nil
 }
 
-// Close closes the database. The DB must not be used after Close.
+// Close writes the write-ahead log back into the database file (a
+// checkpoint), so the file holds everything on its own, e.g. for a backup,
+// and closes the database. A failed checkpoint is only logged: the log stays
+// next to the file, and the next Open applies it. The DB must not be used
+// after Close.
 func (d *DB) Close() error {
+	// Close takes no context: checkpointTimeout bounds the checkpoint.
+	if err := d.checkpoint(context.Background()); err != nil {
+		d.logger.Warn("database checkpoint failed", "path", d.path, "err", err)
+	}
 	if err := d.db.Close(); err != nil {
 		return fmt.Errorf("close database %s: %w", d.path, err)
 	}
 	d.logger.Info("database closed", "path", d.path)
+	return nil
+}
+
+// checkpoint copies the write-ahead log into the database file and empties
+// the log. It waits at most checkpointTimeout for other connections that
+// read the database.
+func (d *DB) checkpoint(ctx context.Context) error {
+	// The connection is about to close, so its busy timeout can change: the
+	// shutdown has a time budget, and the data is safe in the log anyway.
+	if _, err := d.db.ExecContext(ctx, "PRAGMA busy_timeout = "+strconv.Itoa(checkpointTimeout)); err != nil {
+		return fmt.Errorf("checkpoint: %w", err)
+	}
+	var busy, frames, copied int
+	err := d.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &frames, &copied)
+	if err != nil {
+		return fmt.Errorf("checkpoint: %w", err)
+	}
+	if busy != 0 {
+		return fmt.Errorf("checkpoint: another connection reads the database (%d of %d log frames copied)", copied, frames)
+	}
 	return nil
 }
 

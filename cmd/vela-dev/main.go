@@ -126,7 +126,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 		return fmt.Errorf("service: %w", err)
 	}
 	defer func() {
-		if cerr := svc.Close(); cerr != nil {
+		// Nothing runs on the service any more: no operation to wait for.
+		if cerr := svc.Close(context.Background()); cerr != nil {
 			err = errors.Join(err, fmt.Errorf("service: %w", cerr))
 		}
 	}()

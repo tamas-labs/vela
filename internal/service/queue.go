@@ -19,6 +19,11 @@ import (
 // returns an error matching engine.ErrNotFound for an unknown torrent, and
 // one matching ErrNotRestored for a torrent that could not be restored.
 func (s *Service) Pause(ctx context.Context, hash engine.InfoHash) error {
+	ctx, end, err := s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ent, err := s.runningLocked(hash)
@@ -50,6 +55,11 @@ func (s *Service) Pause(ctx context.Context, hash engine.InfoHash) error {
 // returns an error matching engine.ErrNotFound for an unknown torrent, and
 // one matching ErrNotRestored for a torrent that could not be restored.
 func (s *Service) Resume(ctx context.Context, hash engine.InfoHash) error {
+	ctx, end, err := s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ent, err := s.runningLocked(hash)
@@ -126,6 +136,11 @@ func (s *Service) undoPaused(ctx context.Context, hash engine.InfoHash, paused b
 // torrent, also when the engine did not know it. A freed slot goes to the
 // next torrent in the queue.
 func (s *Service) Remove(ctx context.Context, hash engine.InfoHash, deleteFiles bool) error {
+	ctx, end, err := s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, err := s.lookupLocked(hash); err != nil {
@@ -136,7 +151,7 @@ func (s *Service) Remove(ctx context.Context, hash engine.InfoHash, deleteFiles 
 	}
 	delete(s.torrents, hash)
 	s.dequeueLocked(hash)
-	err := s.store.DeleteTorrent(ctx, hash)
+	err = s.store.DeleteTorrent(ctx, hash)
 	s.startQueuedLocked(ctx)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return fmt.Errorf("delete the saved torrent: %w", err)
@@ -149,6 +164,11 @@ func (s *Service) Remove(ctx context.Context, hash engine.InfoHash, deleteFiles 
 // torrents at once. Lowering it stops no running download: the queue starts
 // no new one until the active ones drop below the new limit.
 func (s *Service) SetMaxActiveDownloads(ctx context.Context, n int) error {
+	ctx, end, err := s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer end()
 	if n < 1 {
 		return fmt.Errorf("%w: MaxActiveDownloads %d, want at least 1", engine.ErrInvalidInput, n)
 	}

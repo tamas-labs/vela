@@ -60,7 +60,7 @@ func (d *daemon) stop() {
 	if d.svc == nil {
 		return
 	}
-	if err := d.svc.Close(); err != nil {
+	if err := d.svc.Close(context.Background()); err != nil {
 		d.t.Errorf("Close() error = %v", err)
 	}
 	d.svc = nil
