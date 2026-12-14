@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"os"
@@ -212,25 +213,39 @@ func (c Config) SlogLevel() slog.Level {
 	}
 }
 
-// EnsureDirs creates DataDir and DownloadDir if they are missing and checks
-// that the daemon can write to them.
+// EnsureDirs prepares the directories at startup. It creates DataDir if it
+// is missing. DownloadDir must already exist: on the NAS it is a shared
+// folder, and creating it would hide a missing or unmounted volume by writing
+// to the system disk. Both must be writable.
 func (c Config) EnsureDirs() error {
 	var errs []error
-	for _, d := range []struct{ name, path string }{
-		{"DataDir", c.DataDir},
-		{"DownloadDir", c.DownloadDir},
-	} {
-		if err := ensureWritableDir(d.path); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", d.name, err))
-		}
+	if err := os.MkdirAll(c.DataDir, 0o750); err != nil {
+		errs = append(errs, fmt.Errorf("DataDir: create %s: %w", c.DataDir, err))
+	} else if err := checkWritable(c.DataDir); err != nil {
+		errs = append(errs, fmt.Errorf("DataDir: %w", err))
+	}
+	if err := checkDownloadDir(c.DownloadDir); err != nil {
+		errs = append(errs, fmt.Errorf("DownloadDir: %w", err))
 	}
 	return errors.Join(errs...)
 }
 
-func ensureWritableDir(dir string) error {
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return fmt.Errorf("create %s: %w", dir, err)
+// checkDownloadDir checks that dir exists, is a directory and is writable.
+func checkDownloadDir(dir string) error {
+	fi, err := os.Stat(dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("%s does not exist; create it (on the NAS: a shared folder in DSM) or set VELA_DOWNLOAD_DIR", dir)
+	case err != nil:
+		return fmt.Errorf("check %s: %w", dir, err)
+	case !fi.IsDir():
+		return fmt.Errorf("%s is not a directory", dir)
 	}
+	return checkWritable(dir)
+}
+
+// checkWritable creates and removes a file in dir.
+func checkWritable(dir string) error {
 	f, err := os.CreateTemp(dir, ".vela-write-check-*")
 	if err != nil {
 		return fmt.Errorf("%s is not writable: %w", dir, err)

@@ -1,0 +1,131 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+// dirPerm is the mode of the directories Add creates, before the umask. It
+// matches the directories anacrolix creates for the torrent's own files.
+const dirPerm = 0o755
+
+// cleanDir checks a directory given relative to the download root and
+// returns it cleaned, with the OS separator; "." is the root. It accepts
+// forward slashes, as the API sends them.
+func cleanDir(dir string) (string, error) {
+	switch {
+	case dir == "":
+		return ".", nil
+	case strings.ContainsRune(dir, 0):
+		return "", fmt.Errorf("%w: %q contains a NUL byte", ErrInvalidPath, dir)
+	case strings.HasPrefix(dir, "/") || filepath.IsAbs(dir):
+		return "", fmt.Errorf("%w: %q is absolute, want a path relative to the download root", ErrInvalidPath, dir)
+	}
+	rel := filepath.Clean(filepath.FromSlash(dir))
+	if rel != "." && !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("%w: %q leads outside the download root", ErrInvalidPath, dir)
+	}
+	return rel, nil
+}
+
+// slashDir is the form a cleaned directory is stored and reported in.
+func slashDir(rel string) string {
+	if rel == "." {
+		return ""
+	}
+	return filepath.ToSlash(rel)
+}
+
+// checkDir checks the existing part of rel, a cleaned relative directory:
+// every component that exists must be a directory and not a symbolic link.
+// Symbolic links are refused even if they point inside the root, so the path
+// the engine writes to is the path that was checked. It reports whether all
+// of rel exists.
+func (s *Service) checkDir(rel string) (bool, error) {
+	if rel == "." {
+		return true, nil
+	}
+	prefix := ""
+	for part := range strings.SplitSeq(rel, string(filepath.Separator)) {
+		prefix = filepath.Join(prefix, part)
+		fi, err := s.root.Lstat(prefix)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return false, nil
+		case err != nil:
+			return false, fmt.Errorf("check %s: %w", slashDir(prefix), err)
+		case fi.Mode()&fs.ModeSymlink != 0:
+			return false, fmt.Errorf("%w: %s is a symbolic link", ErrInvalidPath, slashDir(prefix))
+		case !fi.IsDir():
+			return false, fmt.Errorf("%w: %s is not a directory", ErrInvalidPath, slashDir(prefix))
+		}
+	}
+	return true, nil
+}
+
+// makeDir checks rel and creates its missing directories inside the root.
+func (s *Service) makeDir(rel string) error {
+	exists, err := s.checkDir(rel)
+	if err != nil || exists {
+		return err
+	}
+	// os.Root refuses to leave the root even if a symbolic link appears
+	// between the check and this call.
+	if err := s.root.MkdirAll(rel, dirPerm); err != nil {
+		return fmt.Errorf("create %s in the download root: %w", slashDir(rel), err)
+	}
+	return nil
+}
+
+// ListFolders returns the names of the directories in dir, a directory
+// relative to the download root ("" is the root), sorted. It leaves out
+// symbolic links, hidden directories (a leading dot) and the system
+// directories of Synology DSM (a leading @, and #recycle).
+//
+// It returns an error matching ErrInvalidPath if dir is not inside the root,
+// and one matching fs.ErrNotExist if dir does not exist.
+func (s *Service) ListFolders(ctx context.Context, dir string) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	rel, err := cleanDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	exists, err := s.checkDir(rel)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, fmt.Errorf("list %s: %w", slashDir(rel), fs.ErrNotExist)
+	}
+
+	f, err := s.root.Open(rel)
+	if err != nil {
+		return nil, fmt.Errorf("list %s: %w", slashDir(rel), err)
+	}
+	defer func() { _ = f.Close() }() // read only: a close error loses nothing
+	entries, err := f.ReadDir(-1)
+	if err != nil {
+		return nil, fmt.Errorf("list %s: %w", slashDir(rel), err)
+	}
+
+	names := []string{}
+	for _, e := range entries {
+		if e.IsDir() && !hiddenFolder(e.Name()) {
+			names = append(names, e.Name())
+		}
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
+// hiddenFolder reports whether ListFolders leaves out a directory name.
+func hiddenFolder(name string) bool {
+	return strings.HasPrefix(name, ".") || strings.HasPrefix(name, "@") || name == "#recycle"
+}

@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -37,11 +38,14 @@ func TestMain(m *testing.M) {
 }
 
 // testEnv returns a valid environment with the directories in a temporary
-// directory, a free peer port and no DHT (no network traffic), plus the extra
-// variables.
+// directory (the download root exists, the data directory does not yet), a
+// free peer port and no DHT (no network traffic), plus the extra variables.
 func testEnv(t *testing.T, extra map[string]string) map[string]string {
 	t.Helper()
 	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "downloads"), 0o750); err != nil {
+		t.Fatal(err)
+	}
 	vars := map[string]string{
 		"VELA_DATA_DIR":     filepath.Join(root, "data"),
 		"VELA_DOWNLOAD_DIR": filepath.Join(root, "downloads"),
@@ -193,10 +197,8 @@ func TestRunStartsAndStops(t *testing.T) {
 	if stdout != "" {
 		t.Errorf("stdout = %q, want empty", stdout)
 	}
-	for _, dir := range []string{vars["VELA_DATA_DIR"], vars["VELA_DOWNLOAD_DIR"]} {
-		if _, err := os.Stat(dir); err != nil {
-			t.Errorf("directory was not created: %v", err)
-		}
+	if _, err := os.Stat(vars["VELA_DATA_DIR"]); err != nil {
+		t.Errorf("DataDir was not created: %v", err)
 	}
 }
 
@@ -291,6 +293,21 @@ func TestRunUnwritableDir(t *testing.T) {
 	err := run(context.Background(), nil, &stdout, &stderr, lookup(testEnv(t, map[string]string{"VELA_DOWNLOAD_DIR": dir})))
 	if err == nil || !strings.Contains(err.Error(), "DownloadDir: "+dir+" is not writable") {
 		t.Fatalf("run() error = %v, want a not writable error", err)
+	}
+}
+
+func TestRunMissingDownloadDir(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "not-mounted")
+	var stdout, stderr bytes.Buffer
+	err := run(context.Background(), nil, &stdout, &stderr, lookup(testEnv(t, map[string]string{"VELA_DOWNLOAD_DIR": dir})))
+	if err == nil || !strings.Contains(err.Error(), "DownloadDir: "+dir+" does not exist") {
+		t.Fatalf("run() error = %v, want a does not exist error", err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("DownloadDir after run: Stat error = %v, want ErrNotExist", err)
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("log = %q, want nothing: the daemon must not start", stderr.String())
 	}
 }
 

@@ -1,2 +1,8 @@
-// Package service holds the business logic (add, pause, resume, remove, limits) and reaches the torrent client only through engine.Engine.
+// Package service holds the business logic (add, pause, resume, remove,
+// limits) and reaches the torrent client only through engine.Engine.
+//
+// Every torrent is saved under the download root (Config.DownloadDir). The
+// service takes save directories relative to the root, checks them through an
+// os.Root so that neither ".." nor a symbolic link leads outside it, creates
+// the missing ones, and keeps the relative form, so the root can move later.
 package service

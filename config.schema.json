@@ -20,7 +20,7 @@
       "default": "/volume1/apps/vela/data"
     },
     "DownloadDir": {
-      "description": "Root directory that every download is saved under. Created if missing; must be writable. Env: VELA_DOWNLOAD_DIR.",
+      "description": "Root directory that every download is saved under. Must exist and be writable; the daemon does not start otherwise. Env: VELA_DOWNLOAD_DIR.",
       "type": "string",
       "minLength": 1,
       "default": "/volume1/downloads"
