@@ -41,12 +41,12 @@ Dependencies point one way: `api` → `service` → `engine` / `store`. The serv
 ```sh
 make build        # local binary
 make build-arm64  # dist/vela-linux-arm64 for the NAS
-make test         # go test ./...
+make test         # go test -race ./... (the race detector needs a C compiler)
 make lint         # golangci-lint, check only
 make fmt          # golangci-lint fmt, fixes formatting
 ```
 
-Until the Makefile exists (issue #2), use `go build ./...`, `go test ./...` and `go vet ./...` directly. CI also runs `go test -race ./...`; the race detector needs cgo and a C compiler, so it may not run locally.
+Until the Makefile exists (issue #2), use `go build ./...`, `go test -race ./...` and `go vet ./...` directly.
 
 ## Rules
 
