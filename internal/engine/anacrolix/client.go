@@ -62,13 +62,15 @@ func (o Options) validate() error {
 	return errors.Join(errs...)
 }
 
-// Engine runs an anacrolix/torrent client. The rest of the engine.Engine
-// interface is added by the following issues.
+// Engine implements engine.Engine with an anacrolix/torrent client.
 type Engine struct {
-	client  *torrent.Client
-	storage storage.ClientImplCloser
-	dirs    *saveDirs
-	logger  *slog.Logger
+	client     *torrent.Client
+	storage    storage.ClientImplCloser
+	completion storage.PieceCompletion
+	dirs       *saveDirs
+	logger     *slog.Logger
+	// maxConns is the connection limit a resumed torrent gets back.
+	maxConns int
 
 	mu       sync.Mutex
 	torrents map[engine.InfoHash]*entry
@@ -83,6 +85,8 @@ type Engine struct {
 	closeOnce sync.Once
 	closeErr  error
 }
+
+var _ engine.Engine = (*Engine)(nil)
 
 // New starts the client: it opens the piece completion database in DataDir
 // and listens on PeerPort. ctx is checked before each step; starting the
@@ -129,11 +133,13 @@ func New(ctx context.Context, opts Options) (*Engine, error) {
 	}
 
 	e := &Engine{
-		client:   client,
-		storage:  store,
-		dirs:     dirs,
-		logger:   logger,
-		torrents: make(map[engine.InfoHash]*entry),
+		client:     client,
+		storage:    store,
+		completion: completion,
+		dirs:       dirs,
+		logger:     logger,
+		maxConns:   opts.MaxConnsPerTorrent,
+		torrents:   make(map[engine.InfoHash]*entry),
 
 		stopSampler: make(chan struct{}),
 		samplerDone: make(chan struct{}),

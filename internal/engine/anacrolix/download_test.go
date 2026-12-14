@@ -167,6 +167,7 @@ const uploadLimit = 4 << 20
 // downloads it with another, over loopback only: no DHT, no trackers, no
 // UPnP, the peer is given directly.
 func TestDownload(t *testing.T) {
+	t.Parallel()
 	deadline := time.Now().Add(downloadTimeout)
 
 	// The torrent: a directory with two files, one in a subdirectory.

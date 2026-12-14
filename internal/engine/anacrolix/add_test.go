@@ -221,18 +221,6 @@ func TestAddInvalidTorrentsAreValidOtherwise(t *testing.T) {
 	}
 }
 
-func TestAddPausedUnsupported(t *testing.T) {
-	e := newTestEngine(t)
-	_, err := e.Add(t.Context(), engine.AddRequest{
-		Magnet:   enginetest.Magnet(enginetest.Hash(t.Name()), ""),
-		SavePath: t.TempDir(),
-		Paused:   true,
-	})
-	if !errors.Is(err, errors.ErrUnsupported) {
-		t.Fatalf("Add(Paused) error = %v, want errors.ErrUnsupported", err)
-	}
-}
-
 func TestAddCancelledContext(t *testing.T) {
 	e := newTestEngine(t)
 	ctx, cancel := context.WithCancel(t.Context())
