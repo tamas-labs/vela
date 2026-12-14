@@ -10,7 +10,7 @@ Requires Go (the version is pinned in `go.mod`), `make` and git. `make test` use
 
 ```sh
 make build         # ./vela for this machine
-make build-arm64   # dist/vela-linux-arm64, static binary for the NAS
+make build-arm64   # dist/vela-linux-arm64 and dist/vela-dev-linux-arm64, static binaries for the NAS
 make test          # go test -race ./... with the release build tags
 make lint          # check only
 make fmt           # fix formatting
@@ -36,6 +36,26 @@ cp config.example.yaml config.yaml   # config.yaml is git-ignored
 The daemon logs to stderr and stops on Ctrl+C (SIGINT) or SIGTERM with exit code 0; a second Ctrl+C ends it at once if the shutdown hangs. An invalid configuration stops it at startup with exit code 1 and a message naming every invalid field.
 
 At startup the torrent client listens on `PeerPort` (TCP and UDP) and opens its piece completion database, `.torrent.bolt.db` in `DataDir`. If the port is taken or the database cannot be opened (for example because another vela uses the same `DataDir`), the daemon does not start. Port forwarding is not automatic: forward `PeerPort` on the router by hand.
+
+### Trying downloads without the API
+
+`vela-dev` runs the torrent engine and the service in one process, without the REST API. It reads the same configuration as `vela` (`-config` and the `VELA_` variables), so it cannot run next to a `vela` that uses the same `DataDir` or `PeerPort`.
+
+```sh
+go run ./cmd/vela-dev -dest Filmek/Teszt "magnet:?xt=urn:btih:..."
+./vela-dev-linux-arm64 -config config.yaml -dest ISO a.torrent b.torrent c.torrent   # on the NAS
+```
+
+- The arguments are magnet links or `.torrent` files. `-dest` is the save directory relative to `DownloadDir`; missing directories are created.
+- Over `MaxActiveDownloads`, the extra torrents are queued.
+- Every second it prints a line per torrent, with the process's resident memory, e.g.
+
+  ```
+  [1m05s rss 41.2 MiB] debian.iso  downloading  45.2% of 754.0 MiB  down 11.3 MiB/s  up 0 B/s  peers 23
+  ```
+
+- When every download is complete, it prints the elapsed time and the peak RSS (`VmHWM`), then exits with code 0. With `-seed` it keeps seeding until Ctrl+C.
+- A torrent that stops with an error ends it with exit code 1, and so does Ctrl+C before the downloads complete.
 
 ## Configuration
 
