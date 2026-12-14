@@ -6,15 +6,25 @@ Status: early development (phase 0, project foundations). The plan is in [docs/]
 
 ## Build
 
-Requires Go (the version is pinned in `go.mod`).
+Requires Go (the version is pinned in `go.mod`), `make` and git. `make test` uses the race detector, which also needs a C compiler (e.g. `build-essential`).
 
 ```sh
-go build ./...
-go run ./cmd/vela --version   # prints: vela dev
-go test ./...
+make build         # ./vela for this machine
+make build-arm64   # dist/vela-linux-arm64, static binary for the NAS
+make test          # go test -race ./...
+make lint          # check only
+make fmt           # fix formatting
+make clean         # remove dist/ and ./vela
+make help          # list the targets
 ```
 
-Cross-compiling for the NAS and the `make` targets arrive in the next issue.
+The version comes from `git describe --tags --always --dirty`:
+
+```sh
+./vela --version   # e.g. vela a1a4e52-dirty
+```
+
+Binaries are built with `CGO_ENABLED=0`.
 
 ## License
 
