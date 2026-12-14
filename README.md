@@ -26,6 +26,35 @@ The version comes from `git describe --tags --always --dirty`:
 
 Binaries are built with `CGO_ENABLED=0`.
 
+## Run
+
+```sh
+cp config.example.yaml config.yaml   # config.yaml is git-ignored
+./vela --config config.yaml
+```
+
+The daemon logs to stderr and stops on Ctrl+C (SIGINT) or SIGTERM with exit code 0. An invalid configuration stops it at startup with exit code 1 and a message naming every invalid field.
+
+## Configuration
+
+Every field is optional. Order of precedence: built-in defaults < the YAML file given with `--config` < `VELA_` environment variables. An environment variable that is set but empty is ignored. Unknown keys in the file are an error.
+
+| Field | Environment variable | Default | Meaning |
+| --- | --- | --- | --- |
+| `ListenAddr` | `VELA_LISTEN_ADDR` | `:8090` | host:port of the REST API |
+| `DataDir` | `VELA_DATA_DIR` | `/volume1/apps/vela/data` | the daemon's own state |
+| `DownloadDir` | `VELA_DOWNLOAD_DIR` | `/volume1/downloads` | root directory of the downloads |
+| `LogLevel` | `VELA_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
+| `LogFormat` | `VELA_LOG_FORMAT` | `text` | `text` or `json` |
+
+`DataDir` and `DownloadDir` are created at startup if missing and must be writable. The defaults are the NAS paths; on a development machine point them elsewhere, e.g. `VELA_DATA_DIR=./data VELA_DOWNLOAD_DIR=/tmp/vela ./vela`.
+
+The fields are described by the JSON Schema [config.schema.json](config.schema.json). [config.example.yaml](config.example.yaml) refers to it on its first line, so editors with the YAML language server (e.g. VS Code with the Red Hat YAML extension) complete and check the file. A config file outside the repository can use the published schema:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/tamas-labs/vela/main/config.schema.json
+```
+
 ## Lint and formatting
 
 [golangci-lint](https://golangci-lint.run) v2, pinned to **v2.16.0** in [.golangci-lint-version](.golangci-lint-version), which both `make` and CI read; `make lint` warns on a different version. The configuration is [.golangci.yml](.golangci.yml): linters `errcheck`, `govet`, `ineffassign`, `misspell`, `staticcheck`, `unused`; formatters `gofumpt` and `goimports` (own packages grouped last).

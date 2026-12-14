@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=./config.schema.json
+#
+# Example configuration for vela. Copy it (e.g. to config.yaml) and start the
+# daemon with: vela --config config.yaml
+#
+# Every field is optional; the values below are the built-in defaults.
+# A VELA_ environment variable overrides the matching field of this file.
+
+# host:port of the REST API. Env: VELA_LISTEN_ADDR
+ListenAddr: ":8090"
+
+# The daemon's own state. Created if missing. Env: VELA_DATA_DIR
+DataDir: /volume1/apps/vela/data
+
+# Root directory of the downloads. Created if missing. Env: VELA_DOWNLOAD_DIR
+DownloadDir: /volume1/downloads
+
+# debug, info, warn or error. Env: VELA_LOG_LEVEL
+LogLevel: info
+
+# text or json. Env: VELA_LOG_FORMAT
+LogFormat: text
