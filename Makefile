@@ -12,6 +12,16 @@ LDFLAGS := -X main.version=$(VERSION)
 
 GO ?= go
 
+# golangci-lint v2, pinned. Install it as described in the README.
+GOLANGCI_LINT_VERSION := 2.16.0
+GOLANGCI_LINT ?= golangci-lint
+
+# Fails if golangci-lint is missing; warns if its version differs from the pinned one.
+check_golangci_lint = \
+	command -v $(GOLANGCI_LINT) >/dev/null 2>&1 || { echo "golangci-lint not found: install v$(GOLANGCI_LINT_VERSION), see README"; exit 1; }; \
+	have="$$($(GOLANGCI_LINT) version --short 2>/dev/null)"; \
+	[ "$$have" = "$(GOLANGCI_LINT_VERSION)" ] || echo "warning: golangci-lint $$have is installed, $(GOLANGCI_LINT_VERSION) is pinned"
+
 .DEFAULT_GOAL := build
 
 .PHONY: help build build-arm64 test lint fmt clean
@@ -29,13 +39,13 @@ build-arm64: ## build the NAS binary (dist/vela-linux-arm64)
 test: ## run the tests with the race detector (needs a C compiler)
 	CGO_ENABLED=1 $(GO) test -race ./...
 
-# Interim lint and fmt: go vet and gofmt. Issue #3 replaces them with golangci-lint.
-lint: ## check the code without changing it
-	$(GO) vet ./...
-	@out="$$(gofmt -l .)"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
+lint: ## check the code without changing it (golangci-lint)
+	@$(check_golangci_lint)
+	$(GOLANGCI_LINT) run ./...
 
-fmt: ## fix the formatting
-	gofmt -w .
+fmt: ## fix the formatting (gofumpt, goimports)
+	@$(check_golangci_lint)
+	$(GOLANGCI_LINT) fmt ./...
 
 clean: ## remove build output
 	rm -rf $(DIST) $(BINARY)
