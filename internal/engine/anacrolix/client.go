@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/storage"
@@ -34,6 +35,11 @@ type Options struct {
 	DHT bool
 	// Logger receives the client's logs; nil discards them.
 	Logger *slog.Logger
+
+	// For tests: how often rates are sampled (default one second), and a hook
+	// to change the client configuration, e.g. to limit the upload rate.
+	sampleInterval time.Duration
+	configure      func(*torrent.ClientConfig)
 }
 
 func (o Options) validate() error {
@@ -66,9 +72,13 @@ type Engine struct {
 
 	mu       sync.Mutex
 	torrents map[engine.InfoHash]*entry
+	order    []*entry // in the order they were added
 	closed   bool
 	// wg tracks the goroutines that wait for the metadata of a torrent.
 	wg sync.WaitGroup
+
+	stopSampler chan struct{}
+	samplerDone chan struct{}
 
 	closeOnce sync.Once
 	closeErr  error
@@ -124,7 +134,18 @@ func New(ctx context.Context, opts Options) (*Engine, error) {
 		dirs:     dirs,
 		logger:   logger,
 		torrents: make(map[engine.InfoHash]*entry),
+
+		stopSampler: make(chan struct{}),
+		samplerDone: make(chan struct{}),
 	}
+	interval := opts.sampleInterval
+	if interval <= 0 {
+		interval = defaultSampleInterval
+	}
+	go func() {
+		defer close(e.samplerDone)
+		e.runSampler(interval, e.stopSampler)
+	}()
 	logger.Info("torrent client started", "port", e.Port(), "dht", opts.DHT)
 	return e, nil
 }
@@ -152,6 +173,9 @@ func clientConfig(opts Options, store storage.ClientImpl, logger *slog.Logger) *
 	cfg.HalfOpenConnsPerTorrent = min(cfg.HalfOpenConnsPerTorrent, opts.MaxConnsPerTorrent)
 
 	cfg.NoDHT = !opts.DHT
+	if opts.configure != nil {
+		opts.configure(cfg)
+	}
 	return cfg
 }
 
@@ -167,6 +191,8 @@ func (e *Engine) Close() error {
 		e.mu.Lock()
 		e.closed = true
 		e.mu.Unlock()
+		close(e.stopSampler)
+		<-e.samplerDone
 
 		var errs []error
 		for _, err := range e.client.Close() {

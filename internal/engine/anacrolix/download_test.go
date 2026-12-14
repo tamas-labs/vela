@@ -3,6 +3,7 @@ package anacrolix
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -11,11 +12,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/metainfo"
+	"golang.org/x/time/rate"
 
 	"github.com/tamas-labs/vela/internal/engine"
 	"github.com/tamas-labs/vela/internal/engine/enginetest"
@@ -99,17 +102,66 @@ func (e *Engine) lookup(t *testing.T, hash engine.InfoHash) *entry {
 	return ent
 }
 
-// waitComplete waits until the torrent has every piece.
-func waitComplete(t *testing.T, ent *entry, deadline time.Time) {
+// waitState polls Get until the torrent reaches state.
+func waitState(t *testing.T, e *Engine, hash engine.InfoHash, state engine.State, deadline time.Time) engine.Status {
 	t.Helper()
-	for !ent.t.Complete().Bool() {
-		if time.Now().After(deadline) {
-			st := ent.status()
-			t.Fatalf("torrent %s is not complete in time: %d of %d bytes, state %s", ent.hash, st.BytesCompleted, st.Size, st.State)
+	for {
+		st, err := e.Get(t.Context(), hash)
+		if err != nil {
+			t.Fatalf("Get() error = %v", err)
 		}
-		time.Sleep(20 * time.Millisecond)
+		if st.State == state {
+			return st
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("torrent %s is not %s in time: %+v", hash, state, st)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// observation is what watchDownload saw while polling a torrent.
+type observation struct {
+	states       []engine.State // in order, without repeats
+	maxDownRate  int64          // highest DownloadRate while downloading
+	maxPeers     int            // highest Peers while downloading
+	final        engine.Status
+	progressDrop string // set if the progress ever went down
+}
+
+// watchDownload polls Get until the torrent is seeding.
+func watchDownload(t *testing.T, e *Engine, first engine.Status, deadline time.Time) observation {
+	t.Helper()
+	obs := observation{states: []engine.State{first.State}}
+	last := first
+	for last.State != engine.StateSeeding {
+		if time.Now().After(deadline) {
+			t.Fatalf("download not finished in time: %+v; states %v", last, obs.states)
+		}
+		time.Sleep(10 * time.Millisecond)
+		st, err := e.Get(t.Context(), first.InfoHash)
+		if err != nil {
+			t.Fatalf("Get() error = %v", err)
+		}
+		if st.State != obs.states[len(obs.states)-1] {
+			obs.states = append(obs.states, st.State)
+		}
+		if st.Progress < last.Progress && obs.progressDrop == "" {
+			obs.progressDrop = fmt.Sprintf("%v -> %v", last.Progress, st.Progress)
+		}
+		if st.State == engine.StateDownloading {
+			obs.maxDownRate = max(obs.maxDownRate, st.DownloadRate)
+			obs.maxPeers = max(obs.maxPeers, st.Peers)
+		}
+		last = st
+	}
+	obs.final = last
+	return obs
+}
+
+// uploadLimit slows the seeder down so the download lasts a few sampling
+// intervals: about 2.5 seconds for the 10 MiB test torrent.
+const uploadLimit = 4 << 20
 
 // TestDownload seeds a generated torrent of about 10 MB from one engine and
 // downloads it with another, over loopback only: no DHT, no trackers, no
@@ -128,43 +180,47 @@ func TestDownload(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := torrentFile(t, info)
+	const size = 10<<20 + 123
 
-	seeder := newTestEngine(t)
+	seederOpts := testOptions(t)
+	seederOpts.sampleInterval = 100 * time.Millisecond
+	seederOpts.configure = func(cfg *torrent.ClientConfig) {
+		cfg.UploadRateLimiter = rate.NewLimiter(uploadLimit, 256<<10)
+	}
+	seeder := startEngine(t, seederOpts)
 	st, err := seeder.Add(t.Context(), engine.AddRequest{Torrent: data, SavePath: seedRoot})
 	if err != nil {
 		t.Fatalf("seeder Add() error = %v", err)
 	}
 	hash := st.InfoHash
 	// The seeder checks the existing files before it can upload them.
-	waitComplete(t, seeder.lookup(t, hash), deadline)
-	if st := seeder.lookup(t, hash).status(); st.State != engine.StateSeeding {
-		t.Fatalf("seeder state = %s, want %s", st.State, engine.StateSeeding)
-	}
+	waitState(t, seeder, hash, engine.StateSeeding, deadline)
 	seederAddr := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: seeder.Port()}
 
 	for _, tt := range []struct {
 		name string
 		req  func(savePath string) engine.AddRequest
-		// wantState is the state Add returns.
-		wantState engine.State
+		// wantStates is the sequence of states the leecher goes through.
+		wantStates []engine.State
 	}{
 		{
 			name: "magnet",
 			req: func(savePath string) engine.AddRequest {
 				return engine.AddRequest{Magnet: enginetest.Magnet(hash, "Album"), SavePath: savePath}
 			},
-			wantState: engine.StateMetadata,
+			wantStates: []engine.State{engine.StateMetadata, engine.StateDownloading, engine.StateSeeding},
 		},
 		{
 			name: "torrent file",
 			req: func(savePath string) engine.AddRequest {
 				return engine.AddRequest{Torrent: data, SavePath: savePath}
 			},
-			wantState: engine.StateDownloading,
+			wantStates: []engine.State{engine.StateDownloading, engine.StateSeeding},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			opts := testOptions(t)
+			opts.sampleInterval = 100 * time.Millisecond
 			leecher := startEngine(t, opts)
 			// A save path that does not exist yet.
 			savePath := filepath.Join(t.TempDir(), "Movies", "New")
@@ -173,18 +229,36 @@ func TestDownload(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Add() error = %v", err)
 			}
-			if st.State != tt.wantState || st.Name != "Album" || st.SavePath != savePath {
-				t.Errorf("Add() = %+v, want state %s, name Album, SavePath %s", st, tt.wantState, savePath)
+			if st.Name != "Album" || st.SavePath != savePath {
+				t.Errorf("Add() = %+v, want name Album, SavePath %s", st, savePath)
 			}
 
-			ent := leecher.lookup(t, hash)
-			ent.t.AddPeers([]torrent.PeerInfo{{Addr: seederAddr, Source: torrent.PeerSourceDirect, Trusted: true}})
-			waitComplete(t, ent, deadline)
+			leecher.lookup(t, hash).t.AddPeers([]torrent.PeerInfo{{Addr: seederAddr, Source: torrent.PeerSourceDirect, Trusted: true}})
+			obs := watchDownload(t, leecher, st, deadline)
 
-			st = ent.status()
-			var size int64 = 10<<20 + 123
-			if st.State != engine.StateSeeding || st.Size != size || st.BytesCompleted != size || st.Progress != 1 {
-				t.Errorf("status after the download = %+v, want seeding, %d of %d bytes, progress 1", st, size, size)
+			if !slices.Equal(obs.states, tt.wantStates) {
+				t.Errorf("states = %v, want %v", obs.states, tt.wantStates)
+			}
+			if obs.progressDrop != "" {
+				t.Errorf("progress went down: %s", obs.progressDrop)
+			}
+			if obs.maxDownRate <= 0 {
+				t.Error("DownloadRate was never above zero while downloading")
+			}
+			if obs.maxDownRate > 2*uploadLimit {
+				t.Errorf("DownloadRate peaked at %d B/s, more than twice the seeder's limit of %d", obs.maxDownRate, uploadLimit)
+			}
+			if obs.maxPeers != 1 {
+				t.Errorf("Peers while downloading peaked at %d, want 1", obs.maxPeers)
+			}
+			if st := obs.final; st.Size != size || st.BytesCompleted != size || st.Progress != 1 {
+				t.Errorf("status after the download = %+v, want %d of %d bytes, progress 1", st, size, size)
+			}
+			t.Logf("peak download rate %.1f MiB/s", float64(obs.maxDownRate)/(1<<20))
+
+			// The seeder reports its upload.
+			if st, err := seeder.Get(t.Context(), hash); err != nil || st.UploadRate <= 0 {
+				t.Errorf("seeder Get() = %+v, %v; want an upload rate above zero", st, err)
 			}
 
 			// The files are under the save path and nowhere else. Part files
@@ -204,4 +278,63 @@ func TestDownload(t *testing.T) {
 		})
 	}
 	t.Logf("downloaded twice in %v", downloadTimeout-time.Until(deadline))
+}
+
+// TestStorageError downloads into a read-only save path: the first write
+// fails, and the torrent goes to the error state with the reason.
+func TestStorageError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write to a read-only directory")
+	}
+	deadline := time.Now().Add(downloadTimeout)
+
+	seedRoot := t.TempDir()
+	writeRandomFile(t, filepath.Join(seedRoot, "f.bin"), 1<<20, 3)
+	info := metainfo.Info{PieceLength: 64 << 10}
+	if err := info.BuildFromFilePath(filepath.Join(seedRoot, "f.bin")); err != nil {
+		t.Fatal(err)
+	}
+	data := torrentFile(t, info)
+	seeder := newTestEngine(t)
+	st, err := seeder.Add(t.Context(), engine.AddRequest{Torrent: data, SavePath: seedRoot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := st.InfoHash
+	waitState(t, seeder, hash, engine.StateSeeding, deadline)
+	seederAddr := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: seeder.Port()}
+
+	for name, req := range map[string]func(dir string) engine.AddRequest{
+		"magnet": func(dir string) engine.AddRequest {
+			return engine.AddRequest{Magnet: enginetest.Magnet(hash, ""), SavePath: dir}
+		},
+		"torrent file": func(dir string) engine.AddRequest { return engine.AddRequest{Torrent: data, SavePath: dir} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			readOnly := filepath.Join(t.TempDir(), "read-only")
+			if err := os.Mkdir(readOnly, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(readOnly, 0o700) })
+
+			leecher := newTestEngine(t)
+			if _, err := leecher.Add(t.Context(), req(readOnly)); err != nil {
+				t.Fatalf("Add() error = %v", err)
+			}
+			leecher.lookup(t, hash).t.AddPeers([]torrent.PeerInfo{{Addr: seederAddr, Source: torrent.PeerSourceDirect, Trusted: true}})
+
+			st := waitState(t, leecher, hash, engine.StateError, deadline)
+			if !strings.Contains(st.Error, readOnly) {
+				t.Errorf("Error = %q, want it to name the save path %s", st.Error, readOnly)
+			}
+			if st.BytesCompleted != 0 {
+				t.Errorf("BytesCompleted = %d, want 0", st.BytesCompleted)
+			}
+			// The state stays error.
+			time.Sleep(200 * time.Millisecond)
+			if st, _ := leecher.Get(t.Context(), hash); st.State != engine.StateError {
+				t.Errorf("state after a while = %s, want %s", st.State, engine.StateError)
+			}
+		})
+	}
 }
