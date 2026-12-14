@@ -1,0 +1,104 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/tamas-labs/vela/internal/engine"
+)
+
+// Errors returned by Store methods, possibly wrapped; test them with
+// errors.Is.
+var (
+	// ErrNotFound means the store has no torrent with the given info hash,
+	// or no setting with the given key.
+	ErrNotFound = errors.New("not found")
+	// ErrAlreadyExists means a torrent with the same info hash is already
+	// stored.
+	ErrAlreadyExists = errors.New("already exists")
+	// ErrInvalid means the torrent to store is incomplete: it has no info
+	// hash, no time it was added, or neither a magnet link nor metainfo.
+	ErrInvalid = errors.New("invalid torrent")
+)
+
+// Torrent is what the store keeps of a torrent: what the user asked for,
+// not how far the download got. The engine's piece completion knows that.
+type Torrent struct {
+	// InfoHash identifies the torrent.
+	InfoHash engine.InfoHash
+	// Name is the torrent's name; it may be empty until the metadata of a
+	// magnet link arrives.
+	Name string
+	// Magnet is the magnet link the torrent was added with; empty if it was
+	// added from a .torrent file.
+	Magnet string
+	// MetaInfo is the content of the .torrent file: given when the torrent
+	// was added from one, or saved when the metadata of a magnet link
+	// arrived. Nil until then, and nil in the result of ListTorrents.
+	MetaInfo []byte
+	// HasMetaInfo reports whether the store holds the metainfo, also where
+	// MetaInfo is left out.
+	HasMetaInfo bool
+	// SavePath is the save directory relative to the download root,
+	// slash-separated; "" is the root itself.
+	SavePath string
+	// Paused is set when the user paused the torrent.
+	Paused bool
+	// QueuePos is the torrent's place in the order of the torrents, from 1:
+	// the download queue starts the lowest first. CreateTorrent assigns it.
+	QueuePos int64
+	// AddedAt is when the torrent was added, in UTC.
+	AddedAt time.Time
+	// CompletedAt is when the download completed, in UTC; zero until then.
+	CompletedAt time.Time
+	// LastError is the last error of the torrent; empty if there was none.
+	LastError string
+}
+
+// Store keeps the daemon's own state: the torrents and the settings.
+// Implementations are safe for concurrent use. Every method that takes an
+// info hash returns an error matching ErrNotFound when no torrent has it.
+type Store interface {
+	// CreateTorrent stores a new torrent at the end of the order: its
+	// QueuePos is one more than the largest so far. Of t it takes InfoHash,
+	// Name, Magnet, MetaInfo, SavePath, Paused, AddedAt and LastError, and
+	// it returns the stored torrent.
+	//
+	// It returns ErrInvalid if t has no info hash, no AddedAt, or neither a
+	// magnet link nor metainfo, and ErrAlreadyExists if a torrent with the
+	// same info hash is stored.
+	CreateTorrent(ctx context.Context, t Torrent) (Torrent, error)
+
+	// GetTorrent returns one torrent, with its metainfo.
+	GetTorrent(ctx context.Context, hash engine.InfoHash) (Torrent, error)
+
+	// ListTorrents returns every torrent in the order of QueuePos, without
+	// their metainfo (see HasMetaInfo): a .torrent file can be large, and
+	// GetTorrent reads them one at a time.
+	ListTorrents(ctx context.Context) ([]Torrent, error)
+
+	// SetPaused records whether the user paused the torrent.
+	SetPaused(ctx context.Context, hash engine.InfoHash, paused bool) error
+
+	// SetMetainfo saves the metainfo of a torrent, with its name from the
+	// metadata. It returns ErrInvalid if metainfo is empty.
+	SetMetainfo(ctx context.Context, hash engine.InfoHash, name string, metainfo []byte) error
+
+	// SetCompleted records when the download completed; a zero time clears
+	// it.
+	SetCompleted(ctx context.Context, hash engine.InfoHash, at time.Time) error
+
+	// SetError records the last error of the torrent; "" clears it.
+	SetError(ctx context.Context, hash engine.InfoHash, msg string) error
+
+	// DeleteTorrent removes the torrent from the store.
+	DeleteTorrent(ctx context.Context, hash engine.InfoHash) error
+
+	// GetSetting returns the value of a setting, or ErrNotFound if it was
+	// never set.
+	GetSetting(ctx context.Context, key string) (string, error)
+
+	// SetSetting sets the value of a setting, replacing the earlier one.
+	SetSetting(ctx context.Context, key, value string) error
+}
