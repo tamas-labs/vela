@@ -26,6 +26,11 @@ type entry struct {
 	// displayName is the name from the magnet link, used until the metadata
 	// is there.
 	displayName string
+
+	// Guarded by Engine.mu.
+	meter  rateMeter
+	err    string // the storage error that stopped the torrent
+	paused bool
 }
 
 // saveDirs maps info hashes to save paths for the file storage. It has its
@@ -113,9 +118,12 @@ func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status,
 		displayName: spec.DisplayName,
 	}
 	e.torrents[hash] = ent
+	e.order = append(e.order, ent)
+	// Replaces the client's default, which only logs and stops the download.
+	t.SetOnWriteChunkError(func(err error) { e.setError(ent, err) })
 	e.wg.Go(func() { downloadWhenReady(t) })
 	e.logger.Info("torrent added", "hash", hash, "name", ent.name(), "save_path", savePath)
-	return ent.status(), nil
+	return ent.status(ent.snapshot()), nil
 }
 
 // downloadWhenReady starts the download once the metadata is there. It
@@ -135,30 +143,4 @@ func (ent *entry) name() string {
 		return info.BestName()
 	}
 	return ent.displayName
-}
-
-// status takes a snapshot of the torrent. The rates and the peer count come
-// with issue 1.4.
-func (ent *entry) status() engine.Status {
-	st := engine.Status{
-		InfoHash: ent.hash,
-		Name:     ent.name(),
-		SavePath: ent.savePath,
-		AddedAt:  ent.addedAt,
-	}
-	if ent.t.Info() == nil {
-		st.State = engine.StateMetadata
-		return st
-	}
-	st.Size = ent.t.Length()
-	st.BytesCompleted = ent.t.BytesCompleted()
-	if st.Size > 0 {
-		st.Progress = float64(st.BytesCompleted) / float64(st.Size)
-	}
-	if ent.t.Complete().Bool() {
-		st.State = engine.StateSeeding
-	} else {
-		st.State = engine.StateDownloading
-	}
-	return st
 }
