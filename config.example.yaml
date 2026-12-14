@@ -20,3 +20,14 @@ LogLevel: info
 
 # text or json. Env: VELA_LOG_FORMAT
 LogFormat: text
+
+# TCP and UDP port of the BitTorrent protocol; forward it on the router.
+# Env: VELA_PEER_PORT
+PeerPort: 51413
+
+# Most peer connections per torrent; each costs memory.
+# Env: VELA_MAX_CONNS_PER_TORRENT
+MaxConnsPerTorrent: 25
+
+# Find peers through the DHT as well as trackers. Env: VELA_DHT
+DHT: true

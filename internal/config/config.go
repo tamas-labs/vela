@@ -29,6 +29,15 @@ type Config struct {
 	LogLevel string `yaml:"LogLevel"`
 	// LogFormat is text or json.
 	LogFormat string `yaml:"LogFormat"`
+	// PeerPort is the TCP and UDP port of the BitTorrent protocol; forward
+	// it on the router.
+	PeerPort int `yaml:"PeerPort"`
+	// MaxConnsPerTorrent limits the established peer connections of one
+	// torrent. Each connection costs memory.
+	MaxConnsPerTorrent int `yaml:"MaxConnsPerTorrent"`
+	// DHT enables the distributed hash table for finding peers without a
+	// tracker.
+	DHT bool `yaml:"DHT"`
 }
 
 // Defaults returns the configuration used when neither the file nor the
@@ -40,16 +49,21 @@ func Defaults() Config {
 		DownloadDir: "/volume1/downloads",
 		LogLevel:    "info",
 		LogFormat:   "text",
+
+		PeerPort:           51413,
+		MaxConnsPerTorrent: 25,
+		DHT:                true,
 	}
 }
 
 // LookupEnvFunc looks up an environment variable, like os.LookupEnv.
 type LookupEnvFunc func(key string) (string, bool)
 
-// envVar ties an environment variable to the field it overrides.
+// envVar ties an environment variable to the field it overrides. field is a
+// *string, *int or *bool.
 type envVar struct {
 	name  string
-	field *string
+	field any
 }
 
 // envVars lists the environment variables that override the fields of c.
@@ -60,7 +74,33 @@ func envVars(c *Config) []envVar {
 		{"VELA_DOWNLOAD_DIR", &c.DownloadDir},
 		{"VELA_LOG_LEVEL", &c.LogLevel},
 		{"VELA_LOG_FORMAT", &c.LogFormat},
+		{"VELA_PEER_PORT", &c.PeerPort},
+		{"VELA_MAX_CONNS_PER_TORRENT", &c.MaxConnsPerTorrent},
+		{"VELA_DHT", &c.DHT},
 	}
+}
+
+// set parses val into the field of v.
+func (v envVar) set(val string) error {
+	switch field := v.field.(type) {
+	case *string:
+		*field = val
+	case *int:
+		n, err := strconv.Atoi(val)
+		if err != nil {
+			return fmt.Errorf("%s %q is not an integer", v.name, val)
+		}
+		*field = n
+	case *bool:
+		b, err := strconv.ParseBool(val)
+		if err != nil {
+			return fmt.Errorf("%s %q is not a boolean, want true or false", v.name, val)
+		}
+		*field = b
+	default:
+		return fmt.Errorf("%s: unsupported field type %T", v.name, v.field)
+	}
+	return nil
 }
 
 // Load builds the configuration: defaults, then the YAML file at path (if
@@ -76,10 +116,16 @@ func Load(path string, lookupEnv LookupEnvFunc) (Config, error) {
 		}
 	}
 
+	var errs []error
 	for _, v := range envVars(&cfg) {
 		if val, ok := lookupEnv(v.name); ok && val != "" {
-			*v.field = val
+			if err := v.set(val); err != nil {
+				errs = append(errs, err)
+			}
 		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return Config{}, err
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -130,6 +176,12 @@ func (c Config) Validate() error {
 	}
 	if !slices.Contains(logFormats(), c.LogFormat) {
 		errs = append(errs, fmt.Errorf("LogFormat %q is invalid, want one of %s", c.LogFormat, strings.Join(logFormats(), ", ")))
+	}
+	if c.PeerPort < 1 || c.PeerPort > 65535 {
+		errs = append(errs, fmt.Errorf("PeerPort %d is invalid, want 1-65535", c.PeerPort))
+	}
+	if c.MaxConnsPerTorrent < 1 {
+		errs = append(errs, fmt.Errorf("MaxConnsPerTorrent %d is invalid, want at least 1", c.MaxConnsPerTorrent))
 	}
 	return errors.Join(errs...)
 }
@@ -203,5 +255,8 @@ func (c Config) LogValue() slog.Value {
 		slog.String("DownloadDir", c.DownloadDir),
 		slog.String("LogLevel", c.LogLevel),
 		slog.String("LogFormat", c.LogFormat),
+		slog.Int("PeerPort", c.PeerPort),
+		slog.Int("MaxConnsPerTorrent", c.MaxConnsPerTorrent),
+		slog.Bool("DHT", c.DHT),
 	)
 }
