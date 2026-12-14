@@ -39,6 +39,9 @@ type Config struct {
 	// DHT enables the distributed hash table for finding peers without a
 	// tracker.
 	DHT bool `yaml:"DHT"`
+	// MaxActiveDownloads is how many torrents download at once; the rest
+	// wait in a queue. Seeding torrents do not count.
+	MaxActiveDownloads int `yaml:"MaxActiveDownloads"`
 }
 
 // Defaults returns the configuration used when neither the file nor the
@@ -54,6 +57,7 @@ func Defaults() Config {
 		PeerPort:           51413,
 		MaxConnsPerTorrent: 25,
 		DHT:                true,
+		MaxActiveDownloads: 3,
 	}
 }
 
@@ -78,6 +82,7 @@ func envVars(c *Config) []envVar {
 		{"VELA_PEER_PORT", &c.PeerPort},
 		{"VELA_MAX_CONNS_PER_TORRENT", &c.MaxConnsPerTorrent},
 		{"VELA_DHT", &c.DHT},
+		{"VELA_MAX_ACTIVE_DOWNLOADS", &c.MaxActiveDownloads},
 	}
 }
 
@@ -184,6 +189,9 @@ func (c Config) Validate() error {
 	if c.MaxConnsPerTorrent < 1 {
 		errs = append(errs, fmt.Errorf("MaxConnsPerTorrent %d is invalid, want at least 1", c.MaxConnsPerTorrent))
 	}
+	if c.MaxActiveDownloads < 1 {
+		errs = append(errs, fmt.Errorf("MaxActiveDownloads %d is invalid, want at least 1", c.MaxActiveDownloads))
+	}
 	return errors.Join(errs...)
 }
 
@@ -273,5 +281,6 @@ func (c Config) LogValue() slog.Value {
 		slog.Int("PeerPort", c.PeerPort),
 		slog.Int("MaxConnsPerTorrent", c.MaxConnsPerTorrent),
 		slog.Bool("DHT", c.DHT),
+		slog.Int("MaxActiveDownloads", c.MaxActiveDownloads),
 	)
 }

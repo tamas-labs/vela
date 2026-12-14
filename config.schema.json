@@ -52,6 +52,12 @@
       "description": "Find peers through the distributed hash table as well as trackers; needed for magnet links without trackers. Env: VELA_DHT.",
       "type": "boolean",
       "default": true
+    },
+    "MaxActiveDownloads": {
+      "description": "How many torrents download at once; the rest wait in a queue and start in the order added. Seeding torrents do not count. Env: VELA_MAX_ACTIVE_DOWNLOADS.",
+      "type": "integer",
+      "minimum": 1,
+      "default": 3
     }
   }
 }
