@@ -52,7 +52,7 @@ make fmt          # golangci-lint fmt, fixes formatting
 
 - **No CGO.** The binary builds with `CGO_ENABLED=0`; pick pure-Go libraries. The only cgo use is the race detector in tests.
 - **New dependencies** only with a justification in the PR description (why it is needed, why this one, its license). The standard library comes first.
-- **Every change comes with tests.** The engine is mocked through the `Engine` interface; tests do not touch the network.
+- **Every change comes with tests.** The engine is mocked through the `Engine` interface with the in-memory `internal/engine/fake` (its `Update` method moves a torrent through states); tests do not touch the network. Every `Engine` implementation runs the contract test `enginetest.Run`; a behaviour the service relies on belongs there.
 - `context.Context` is the first parameter of any function that does I/O, blocks or can be cancelled.
 - **Errors** are wrapped with `fmt.Errorf("...: %w", err)` when passed up; do not log and return the same error.
 - **Logging** with `log/slog` only, structured key-value pairs; the logger is passed in, not taken from a global.

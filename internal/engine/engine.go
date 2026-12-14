@@ -1,0 +1,143 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"time"
+)
+
+// Engine is a torrent client. Implementations are safe for concurrent use.
+//
+// Every method that takes an InfoHash returns an error matching ErrNotFound
+// (with errors.Is) when the engine has no torrent with that hash.
+type Engine interface {
+	// Add adds a torrent and returns its status right away, without waiting
+	// for the metadata of a magnet link. The download starts once the
+	// metadata is there, unless req.Paused is set.
+	//
+	// It returns ErrInvalidInput for an invalid request and ErrAlreadyExists
+	// when a torrent with the same info hash was already added.
+	Add(ctx context.Context, req AddRequest) (Status, error)
+
+	// Get returns the status of one torrent.
+	Get(ctx context.Context, hash InfoHash) (Status, error)
+
+	// List returns the status of every torrent, ordered by the time they were
+	// added, oldest first. It does not wait for the network.
+	List(ctx context.Context) ([]Status, error)
+
+	// Pause stops downloading and uploading. Pausing a paused torrent is not
+	// an error.
+	Pause(ctx context.Context, hash InfoHash) error
+
+	// Resume restarts downloading and uploading. Resuming a torrent that is
+	// not paused is not an error.
+	Resume(ctx context.Context, hash InfoHash) error
+
+	// Remove takes the torrent out of the engine. With deleteFiles it also
+	// deletes the torrent's own files and the directories it created that are
+	// left empty, but never the SavePath directory itself nor anything
+	// outside it.
+	Remove(ctx context.Context, hash InfoHash, deleteFiles bool) error
+
+	// Close stops the engine and releases its resources. The engine must not
+	// be used after Close.
+	Close() error
+}
+
+// Errors returned by Engine methods, possibly wrapped; test them with
+// errors.Is.
+var (
+	// ErrNotFound means the engine has no torrent with the given info hash.
+	ErrNotFound = errors.New("torrent not found")
+	// ErrAlreadyExists means a torrent with the same info hash was already added.
+	ErrAlreadyExists = errors.New("torrent already exists")
+	// ErrInvalidInput means the request is invalid, e.g. a malformed magnet
+	// link or .torrent file, or a relative SavePath.
+	ErrInvalidInput = errors.New("invalid input")
+)
+
+// State is the lifecycle state of a torrent.
+type State string
+
+// The states of a torrent.
+const (
+	// StateMetadata: the metadata (the info dictionary) of a magnet link is
+	// not there yet.
+	StateMetadata State = "metadata"
+	// StateQueued: waiting for a free download slot. The engine never reports
+	// it; the service sets it for torrents it holds back.
+	StateQueued State = "queued"
+	// StateDownloading: the metadata is there and data is missing.
+	StateDownloading State = "downloading"
+	// StateSeeding: every piece is complete; the torrent uploads only.
+	StateSeeding State = "seeding"
+	// StatePaused: stopped by Pause or added with AddRequest.Paused.
+	StatePaused State = "paused"
+	// StateError: the torrent stopped because of an error, see Status.Error.
+	StateError State = "error"
+)
+
+// AddRequest describes a torrent to add. Exactly one of Magnet and Torrent
+// must be set.
+type AddRequest struct {
+	// Magnet is a magnet link (magnet:?xt=urn:btih:...).
+	Magnet string
+	// Torrent is the content of a .torrent file.
+	Torrent []byte
+	// SavePath is the absolute directory the torrent's files are saved under.
+	SavePath string
+	// Paused adds the torrent without starting it.
+	Paused bool
+}
+
+// Validate checks the parts of the request that need no parsing: exactly one
+// source and an absolute SavePath. The errors match ErrInvalidInput.
+// Implementations still have to reject a malformed magnet link or .torrent
+// file.
+func (r AddRequest) Validate() error {
+	switch {
+	case r.Magnet == "" && len(r.Torrent) == 0:
+		return fmt.Errorf("%w: neither a magnet link nor a .torrent file is given", ErrInvalidInput)
+	case r.Magnet != "" && len(r.Torrent) != 0:
+		return fmt.Errorf("%w: both a magnet link and a .torrent file are given", ErrInvalidInput)
+	case r.SavePath == "":
+		return fmt.Errorf("%w: SavePath is empty", ErrInvalidInput)
+	case !filepath.IsAbs(r.SavePath):
+		return fmt.Errorf("%w: SavePath %q is not absolute", ErrInvalidInput, r.SavePath)
+	}
+	return nil
+}
+
+// Status is a snapshot of one torrent.
+type Status struct {
+	// InfoHash identifies the torrent.
+	InfoHash InfoHash
+	// Name is the torrent's name: from the metadata, or until then the
+	// display name of the magnet link, if any.
+	Name string
+	// State is the lifecycle state.
+	State State
+	// Size is the total size of the torrent's files in bytes; 0 until the
+	// metadata is there.
+	Size int64
+	// BytesCompleted is the number of bytes downloaded and verified.
+	BytesCompleted int64
+	// Progress is BytesCompleted / Size, from 0 to 1; 0 while Size is 0.
+	Progress float64
+	// DownloadRate is the download speed in bytes per second.
+	DownloadRate int64
+	// UploadRate is the upload speed in bytes per second.
+	UploadRate int64
+	// Peers is the number of connected peers.
+	Peers int
+	// SavePath is the absolute directory the files are saved under.
+	SavePath string
+	// AddedAt is when the torrent was added to the engine.
+	AddedAt time.Time
+	// Error describes the error that stopped the torrent; set only in
+	// StateError.
+	Error string
+}
