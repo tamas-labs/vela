@@ -35,4 +35,5 @@ go.work.sum
 
 # Build output and local runtime data
 dist/
+/vela
 data/
