@@ -167,6 +167,19 @@ func TestRunVersion(t *testing.T) {
 	}
 }
 
+// withoutMigrations returns the log messages without the database migrated
+// lines, whose number depends on the migrations, and that number.
+func withoutMigrations(msgs []string) (rest []string, migrated int) {
+	for _, m := range msgs {
+		if m == "database migrated" {
+			migrated++
+			continue
+		}
+		rest = append(rest, m)
+	}
+	return rest, migrated
+}
+
 func TestRunStartsAndStops(t *testing.T) {
 	vars := testEnv(t, nil)
 	stdout, stderr, err := runUntilListening(t, nil, vars)
@@ -174,9 +187,12 @@ func TestRunStartsAndStops(t *testing.T) {
 		t.Fatalf("run() error = %v", err)
 	}
 
-	got := strings.Join(messages(stderr), ",")
-	if want := "starting,database migrated,database opened,torrent client started,stopping,torrent client stopped,database closed,stopped"; got != want {
-		t.Fatalf("log messages = %s, want %s; log:\n%s", got, want, stderr)
+	msgs, migrated := withoutMigrations(messages(stderr))
+	if want := "starting,database opened,torrent client started,stopping,torrent client stopped,database closed,stopped"; strings.Join(msgs, ",") != want {
+		t.Fatalf("log messages = %s, want %s (besides the migrations); log:\n%s", strings.Join(msgs, ","), want, stderr)
+	}
+	if migrated == 0 {
+		t.Errorf("no database migrated line on the first run; log:\n%s", stderr)
 	}
 	first, _, _ := strings.Cut(stderr, "\n")
 	for _, want := range []string{
@@ -276,8 +292,9 @@ func TestRunJSONLog(t *testing.T) {
 		}
 		msgs = append(msgs, rec.Msg)
 	}
-	if got, want := strings.Join(msgs, ","), "starting,database migrated,database opened,torrent client started,stopping,torrent client stopped,database closed,stopped"; got != want {
-		t.Errorf("log messages = %s, want %s", got, want)
+	msgs, migrated := withoutMigrations(msgs)
+	if got, want := strings.Join(msgs, ","), "starting,database opened,torrent client started,stopping,torrent client stopped,database closed,stopped"; got != want || migrated == 0 {
+		t.Errorf("log messages = %s and %d migrations, want %s and at least one migration", got, migrated, want)
 	}
 }
 

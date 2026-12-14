@@ -1,0 +1,226 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/tamas-labs/vela/internal/engine"
+	"github.com/tamas-labs/vela/internal/store"
+)
+
+var _ store.Store = (*DB)(nil)
+
+// timeFormat is RFC 3339 in UTC with a fixed number of fraction digits, so
+// that the stored times also sort as text.
+const timeFormat = "2006-01-02T15:04:05.000000000Z"
+
+// formatTime returns t in UTC as the database stores it; NULL for the zero
+// time.
+func formatTime(t time.Time) sql.NullString {
+	if t.IsZero() {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: t.UTC().Format(timeFormat), Valid: true}
+}
+
+// parseTime reads a time stored by formatTime; NULL is the zero time.
+func parseTime(s sql.NullString) (time.Time, error) {
+	if !s.Valid {
+		return time.Time{}, nil
+	}
+	t, err := time.Parse(time.RFC3339Nano, s.String)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("parse time %q: %w", s.String, err)
+	}
+	return t.UTC(), nil
+}
+
+// nullString is s, or NULL if it is empty.
+func nullString(s string) sql.NullString {
+	return sql.NullString{String: s, Valid: s != ""}
+}
+
+// nullBytes is b, or NULL if it is empty.
+func nullBytes(b []byte) []byte {
+	if len(b) == 0 {
+		return nil
+	}
+	return b
+}
+
+// CreateTorrent implements store.Store.
+func (d *DB) CreateTorrent(ctx context.Context, t store.Torrent) (store.Torrent, error) {
+	switch {
+	case t.InfoHash.IsZero():
+		return store.Torrent{}, fmt.Errorf("create torrent: %w: no info hash", store.ErrInvalid)
+	case t.AddedAt.IsZero():
+		return store.Torrent{}, fmt.Errorf("create torrent %s: %w: no time added", t.InfoHash, store.ErrInvalid)
+	case t.Magnet == "" && len(t.MetaInfo) == 0:
+		return store.Torrent{}, fmt.Errorf("create torrent %s: %w: neither a magnet link nor metainfo", t.InfoHash, store.ErrInvalid)
+	}
+	// One statement takes the next place in the order and inserts, so two
+	// creates cannot get the same place. The WHERE true is the syntax SQLite
+	// asks for before ON CONFLICT after a SELECT.
+	err := d.db.QueryRowContext(ctx, `
+		INSERT INTO torrents (info_hash, name, magnet, metainfo, save_path, paused, queue_pos, added_at, last_error)
+		SELECT ?, ?, ?, ?, ?, ?, COALESCE(MAX(queue_pos), 0) + 1, ?, ? FROM torrents WHERE true
+		ON CONFLICT (info_hash) DO NOTHING
+		RETURNING queue_pos`,
+		t.InfoHash.String(), t.Name, nullString(t.Magnet), nullBytes(t.MetaInfo), t.SavePath, t.Paused,
+		formatTime(t.AddedAt), nullString(t.LastError),
+	).Scan(&t.QueuePos)
+	if errors.Is(err, sql.ErrNoRows) {
+		return store.Torrent{}, fmt.Errorf("create torrent %s: %w", t.InfoHash, store.ErrAlreadyExists)
+	}
+	if err != nil {
+		return store.Torrent{}, fmt.Errorf("create torrent %s: %w", t.InfoHash, err)
+	}
+	t.MetaInfo = nullBytes(t.MetaInfo)
+	t.HasMetaInfo = t.MetaInfo != nil
+	t.AddedAt = t.AddedAt.UTC()
+	t.CompletedAt = time.Time{}
+	return t, nil
+}
+
+// torrentColumns are the columns scanTorrent reads, after the metainfo
+// column the query chooses.
+const torrentColumns = `info_hash, name, magnet, metainfo IS NOT NULL, save_path, paused, queue_pos, added_at, completed_at, last_error`
+
+// scanner is a *sql.Row or *sql.Rows.
+type scanner interface {
+	Scan(dest ...any) error
+}
+
+// scanTorrent reads a row of the metainfo column (or NULL) and
+// torrentColumns.
+func scanTorrent(row scanner) (store.Torrent, error) {
+	var (
+		t                    store.Torrent
+		hash                 string
+		magnet, lastError    sql.NullString
+		addedAt, completedAt sql.NullString
+	)
+	err := row.Scan(&t.MetaInfo, &hash, &t.Name, &magnet, &t.HasMetaInfo, &t.SavePath, &t.Paused,
+		&t.QueuePos, &addedAt, &completedAt, &lastError)
+	if err != nil {
+		return store.Torrent{}, err
+	}
+	if t.InfoHash, err = engine.ParseInfoHash(hash); err != nil {
+		return store.Torrent{}, fmt.Errorf("torrent %q: %w", hash, err)
+	}
+	if t.AddedAt, err = parseTime(addedAt); err != nil {
+		return store.Torrent{}, fmt.Errorf("torrent %s: added_at: %w", hash, err)
+	}
+	if t.CompletedAt, err = parseTime(completedAt); err != nil {
+		return store.Torrent{}, fmt.Errorf("torrent %s: completed_at: %w", hash, err)
+	}
+	t.Magnet = magnet.String
+	t.LastError = lastError.String
+	return t, nil
+}
+
+// GetTorrent implements store.Store.
+func (d *DB) GetTorrent(ctx context.Context, hash engine.InfoHash) (store.Torrent, error) {
+	row := d.db.QueryRowContext(ctx, `SELECT metainfo, `+torrentColumns+` FROM torrents WHERE info_hash = ?`, hash.String())
+	t, err := scanTorrent(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return store.Torrent{}, fmt.Errorf("get torrent %s: %w", hash, store.ErrNotFound)
+	}
+	if err != nil {
+		return store.Torrent{}, fmt.Errorf("get torrent %s: %w", hash, err)
+	}
+	return t, nil
+}
+
+// ListTorrents implements store.Store.
+func (d *DB) ListTorrents(ctx context.Context) ([]store.Torrent, error) {
+	rows, err := d.db.QueryContext(ctx, `SELECT NULL, `+torrentColumns+` FROM torrents ORDER BY queue_pos, info_hash`)
+	if err != nil {
+		return nil, fmt.Errorf("list torrents: %w", err)
+	}
+	defer rows.Close() //nolint:errcheck // rows.Err reports the errors that matter
+	var torrents []store.Torrent
+	for rows.Next() {
+		t, err := scanTorrent(rows)
+		if err != nil {
+			return nil, fmt.Errorf("list torrents: %w", err)
+		}
+		torrents = append(torrents, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list torrents: %w", err)
+	}
+	return torrents, nil
+}
+
+// update runs a statement that changes the row of one torrent, the info hash
+// being its last argument, and returns ErrNotFound if there is no such row.
+func (d *DB) update(ctx context.Context, op string, hash engine.InfoHash, query string, args ...any) error {
+	res, err := d.db.ExecContext(ctx, query, append(args, hash.String())...)
+	if err != nil {
+		return fmt.Errorf("%s %s: %w", op, hash, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("%s %s: %w", op, hash, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("%s %s: %w", op, hash, store.ErrNotFound)
+	}
+	return nil
+}
+
+// SetPaused implements store.Store.
+func (d *DB) SetPaused(ctx context.Context, hash engine.InfoHash, paused bool) error {
+	return d.update(ctx, "set paused", hash, `UPDATE torrents SET paused = ? WHERE info_hash = ?`, paused)
+}
+
+// SetMetainfo implements store.Store.
+func (d *DB) SetMetainfo(ctx context.Context, hash engine.InfoHash, name string, metainfo []byte) error {
+	if len(metainfo) == 0 {
+		return fmt.Errorf("set metainfo %s: %w: the metainfo is empty", hash, store.ErrInvalid)
+	}
+	return d.update(ctx, "set metainfo", hash, `UPDATE torrents SET name = ?, metainfo = ? WHERE info_hash = ?`, name, metainfo)
+}
+
+// SetCompleted implements store.Store.
+func (d *DB) SetCompleted(ctx context.Context, hash engine.InfoHash, at time.Time) error {
+	return d.update(ctx, "set completed", hash, `UPDATE torrents SET completed_at = ? WHERE info_hash = ?`, formatTime(at))
+}
+
+// SetError implements store.Store.
+func (d *DB) SetError(ctx context.Context, hash engine.InfoHash, msg string) error {
+	return d.update(ctx, "set error", hash, `UPDATE torrents SET last_error = ? WHERE info_hash = ?`, nullString(msg))
+}
+
+// DeleteTorrent implements store.Store.
+func (d *DB) DeleteTorrent(ctx context.Context, hash engine.InfoHash) error {
+	return d.update(ctx, "delete torrent", hash, `DELETE FROM torrents WHERE info_hash = ?`)
+}
+
+// GetSetting implements store.Store.
+func (d *DB) GetSetting(ctx context.Context, key string) (string, error) {
+	var value string
+	err := d.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, key).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("get setting %s: %w", key, store.ErrNotFound)
+	}
+	if err != nil {
+		return "", fmt.Errorf("get setting %s: %w", key, err)
+	}
+	return value, nil
+}
+
+// SetSetting implements store.Store.
+func (d *DB) SetSetting(ctx context.Context, key, value string) error {
+	_, err := d.db.ExecContext(ctx, `
+		INSERT INTO settings (key, value) VALUES (?, ?)
+		ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, value)
+	if err != nil {
+		return fmt.Errorf("set setting %s: %w", key, err)
+	}
+	return nil
+}
