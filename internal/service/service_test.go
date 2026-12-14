@@ -14,6 +14,8 @@ import (
 	"github.com/tamas-labs/vela/internal/engine/enginetest"
 	"github.com/tamas-labs/vela/internal/engine/fake"
 	"github.com/tamas-labs/vela/internal/service"
+	"github.com/tamas-labs/vela/internal/store"
+	"github.com/tamas-labs/vela/internal/store/sqlite"
 )
 
 // newService returns a service on the fake engine with a fresh download root
@@ -27,11 +29,33 @@ func newService(t *testing.T) (*service.Service, *fake.Engine, string) {
 // a fresh directory.
 func newServiceOpts(t *testing.T, opts service.Options) (*service.Service, *fake.Engine, string) {
 	t.Helper()
+	eng := fake.New()
+	t.Cleanup(func() { _ = eng.Close() })
+	svc, root := newServiceWith(t, eng, newStore(t), opts)
+	return svc, eng, root
+}
+
+// newStore returns a fresh SQLite store in a temporary file, closed when the
+// test ends.
+func newStore(t *testing.T) *sqlite.DB {
+	t.Helper()
+	db, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), sqlite.FileName), nil)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+// newServiceWith returns a service on eng and st with the given options,
+// closed when the test ends; DownloadDir is set to a fresh directory, which
+// it returns too.
+func newServiceWith(t *testing.T, eng engine.Engine, st store.Store, opts service.Options) (*service.Service, string) {
+	t.Helper()
 	root := filepath.Join(t.TempDir(), "downloads")
 	mkdir(t, root)
 	opts.DownloadDir = root
-	eng := fake.New()
-	svc, err := service.New(eng, opts)
+	svc, err := service.New(t.Context(), eng, st, opts)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -39,9 +63,8 @@ func newServiceOpts(t *testing.T, opts service.Options) (*service.Service, *fake
 		if err := svc.Close(); err != nil {
 			t.Errorf("Close() error = %v", err)
 		}
-		_ = eng.Close()
 	})
-	return svc, eng, root
+	return svc, root
 }
 
 func mkdir(t *testing.T, path string) {
@@ -318,7 +341,7 @@ func TestListFolders(t *testing.T) {
 
 func TestNewMissingRoot(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
-	if _, err := service.New(fake.New(), service.Options{DownloadDir: missing, MaxActiveDownloads: 1}); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := service.New(t.Context(), fake.New(), newStore(t), service.Options{DownloadDir: missing, MaxActiveDownloads: 1}); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("New() of a missing root error = %v, want ErrNotExist", err)
 	}
 	if _, err := os.Stat(missing); !errors.Is(err, fs.ErrNotExist) {
@@ -330,7 +353,7 @@ func TestRelativeRoot(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	mkdir(t, "downloads")
-	svc, err := service.New(fake.New(), service.Options{DownloadDir: "downloads", MaxActiveDownloads: 1})
+	svc, err := service.New(t.Context(), fake.New(), newStore(t), service.Options{DownloadDir: "downloads", MaxActiveDownloads: 1})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}

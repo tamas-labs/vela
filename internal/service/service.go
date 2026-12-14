@@ -7,10 +7,12 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/tamas-labs/vela/internal/engine"
+	"github.com/tamas-labs/vela/internal/store"
 )
 
 // ErrInvalidPath means a directory given relative to the download root is
@@ -18,8 +20,13 @@ import (
 // Test for it with errors.Is.
 var ErrInvalidPath = errors.New("invalid path")
 
-// defaultPollInterval is how often the queue checks for finished downloads.
+// defaultPollInterval is how often the service checks the torrents for what
+// the engine does not announce.
 const defaultPollInterval = time.Second
+
+// settingMaxActiveDownloads is the store's key of the download limit set at
+// run time.
+const settingMaxActiveDownloads = "MaxActiveDownloads"
 
 // Options configures a Service.
 type Options struct {
@@ -27,12 +34,14 @@ type Options struct {
 	// must exist; the service never creates it.
 	DownloadDir string
 	// MaxActiveDownloads is how many torrents may download at once (at least
-	// 1). Seeding torrents do not count.
+	// 1). Seeding torrents do not count. A limit saved in the store by
+	// SetMaxActiveDownloads overrides it.
 	MaxActiveDownloads int
-	// PollInterval is how often the queue looks for downloads that finished
-	// or failed, to start the next one. Zero means one second.
+	// PollInterval is how often the service looks for what the engine does
+	// not announce: downloads that finished or failed, to start the next one,
+	// and the metadata of magnet links, to save it. Zero means one second.
 	PollInterval time.Duration
-	// Logger receives the queue's events. Nil discards them.
+	// Logger receives the service's events. Nil discards them.
 	Logger *slog.Logger
 }
 
@@ -44,8 +53,13 @@ type Options struct {
 // to the engine paused and reported as StateQueued; when a download finishes,
 // fails, is paused or is removed, the queue starts the next one, first in
 // first out. Torrents paused by the user stay paused.
+//
+// Every change the user makes, and the metadata, completion and errors the
+// engine reports, are saved in the store at once, so a sudden stop loses
+// nothing. The writes run one at a time, under one lock.
 type Service struct {
 	eng    engine.Engine
+	store  store.Store
 	dir    string   // absolute path of the download root
 	root   *os.Root // the download root; every file system access goes through it
 	logger *slog.Logger
@@ -67,6 +81,11 @@ type entry struct {
 	dir    string // save directory relative to the root, slash-separated
 	queued bool   // held back by the queue; paused in the engine
 	paused bool   // paused by the user; the queue does not start it
+
+	// What the store has, so each is saved once.
+	hasMeta   bool   // the metainfo
+	completed bool   // the completion time
+	lastErr   string // the last error
 }
 
 // Source is a torrent to add: exactly one of Magnet and Torrent is set.
@@ -87,8 +106,8 @@ type Torrent struct {
 }
 
 // New returns a service and starts its queue. The caller keeps ownership of
-// eng: Close does not close it.
-func New(eng engine.Engine, opts Options) (*Service, error) {
+// eng and st: Close closes neither.
+func New(ctx context.Context, eng engine.Engine, st store.Store, opts Options) (*Service, error) {
 	if opts.MaxActiveDownloads < 1 {
 		return nil, fmt.Errorf("MaxActiveDownloads %d is invalid, want at least 1", opts.MaxActiveDownloads)
 	}
@@ -97,6 +116,10 @@ func New(eng engine.Engine, opts Options) (*Service, error) {
 	}
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
+	}
+	maxActive, err := savedMaxActive(ctx, st, opts.MaxActiveDownloads, opts.Logger)
+	if err != nil {
+		return nil, err
 	}
 	dir, err := filepath.Abs(opts.DownloadDir)
 	if err != nil {
@@ -108,16 +131,39 @@ func New(eng engine.Engine, opts Options) (*Service, error) {
 	}
 	s := &Service{
 		eng:       eng,
+		store:     st,
 		dir:       dir,
 		root:      root,
 		logger:    opts.Logger,
 		stop:      make(chan struct{}),
 		done:      make(chan struct{}),
 		torrents:  make(map[engine.InfoHash]*entry),
-		maxActive: opts.MaxActiveDownloads,
+		maxActive: maxActive,
 	}
 	go s.poll(opts.PollInterval)
 	return s, nil
+}
+
+// savedMaxActive returns the download limit saved in the store, or def if
+// none is. An invalid saved value is logged and ignored.
+func savedMaxActive(ctx context.Context, st store.Store, def int, logger *slog.Logger) (int, error) {
+	value, err := st.GetSetting(ctx, settingMaxActiveDownloads)
+	if errors.Is(err, store.ErrNotFound) {
+		return def, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("read the saved download limit: %w", err)
+	}
+	n, err := strconv.Atoi(value)
+	if err != nil || n < 1 {
+		logger.Warn("saved download limit is invalid, using the configured one",
+			"saved", value, "max_active_downloads", def)
+		return def, nil
+	}
+	if n != def {
+		logger.Info("using the saved download limit", "max_active_downloads", n, "configured", def)
+	}
+	return n, nil
 }
 
 // Close stops the queue and releases the download root. It does not close
@@ -134,6 +180,8 @@ func (s *Service) Close() error {
 // Add adds a torrent that saves its files under dir, a directory relative to
 // the download root ("" is the root). Missing directories are created. If
 // MaxActiveDownloads torrents are already downloading, the torrent is queued.
+// The torrent is saved in the store; if that fails, it is taken out of the
+// engine again and Add returns the error.
 //
 // It returns an error matching ErrInvalidPath if dir is not inside the root,
 // and passes on the errors of engine.Engine.Add.
@@ -162,8 +210,28 @@ func (s *Service) Add(ctx context.Context, src Source, dir string) (Torrent, err
 	if err != nil {
 		return Torrent{}, fmt.Errorf("add torrent: %w", err)
 	}
+	// The engine has parsed the source and knows the info hash; now the row.
+	saved, err := s.store.CreateTorrent(ctx, store.Torrent{
+		InfoHash: st.InfoHash,
+		Name:     st.Name,
+		Magnet:   src.Magnet,
+		MetaInfo: src.Torrent,
+		SavePath: slashDir(rel),
+		AddedAt:  st.AddedAt,
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrAlreadyExists) {
+			err = fmt.Errorf("%w: %w", engine.ErrAlreadyExists, err)
+		}
+		// Without its row the torrent would be gone after a restart, so it
+		// goes out of the engine too.
+		if rerr := s.eng.Remove(context.WithoutCancel(ctx), st.InfoHash, false); rerr != nil {
+			err = errors.Join(err, fmt.Errorf("undo the add: %w", rerr))
+		}
+		return Torrent{}, fmt.Errorf("save torrent: %w", err)
+	}
 
-	ent := &entry{dir: slashDir(rel), queued: queue}
+	ent := &entry{dir: slashDir(rel), queued: queue, hasMeta: saved.HasMetaInfo}
 	s.torrents[st.InfoHash] = ent
 	if queue {
 		s.queue = append(s.queue, st.InfoHash)

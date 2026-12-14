@@ -54,7 +54,7 @@
       "default": true
     },
     "MaxActiveDownloads": {
-      "description": "How many torrents download at once; the rest wait in a queue and start in the order added. Seeding torrents do not count. Env: VELA_MAX_ACTIVE_DOWNLOADS.",
+      "description": "How many torrents download at once; the rest wait in a queue and start in the order added. Seeding torrents do not count. A limit changed at run time is saved in the database and overrides this one. Env: VELA_MAX_ACTIVE_DOWNLOADS.",
       "type": "integer",
       "minimum": 1,
       "default": 3
