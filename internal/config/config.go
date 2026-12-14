@@ -1,0 +1,207 @@
+// Package config loads and validates the daemon configuration from defaults, a YAML file and VELA_ environment variables.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+
+	"go.yaml.in/yaml/v4"
+)
+
+// Config is the daemon configuration. The YAML keys are the field names;
+// config.schema.json in the repository root describes the same fields and
+// must change together with this struct.
+type Config struct {
+	// ListenAddr is the host:port the REST API listens on.
+	ListenAddr string `yaml:"ListenAddr"`
+	// DataDir holds the daemon's own state (database, piece completion).
+	DataDir string `yaml:"DataDir"`
+	// DownloadDir is the root that every download is saved under.
+	DownloadDir string `yaml:"DownloadDir"`
+	// LogLevel is one of debug, info, warn, error.
+	LogLevel string `yaml:"LogLevel"`
+	// LogFormat is text or json.
+	LogFormat string `yaml:"LogFormat"`
+}
+
+// Defaults returns the configuration used when neither the file nor the
+// environment sets a field. The paths are the NAS layout.
+func Defaults() Config {
+	return Config{
+		ListenAddr:  ":8090",
+		DataDir:     "/volume1/apps/vela/data",
+		DownloadDir: "/volume1/downloads",
+		LogLevel:    "info",
+		LogFormat:   "text",
+	}
+}
+
+// LookupEnvFunc looks up an environment variable, like os.LookupEnv.
+type LookupEnvFunc func(key string) (string, bool)
+
+// envVar ties an environment variable to the field it overrides.
+type envVar struct {
+	name  string
+	field *string
+}
+
+// envVars lists the environment variables that override the fields of c.
+func envVars(c *Config) []envVar {
+	return []envVar{
+		{"VELA_LISTEN_ADDR", &c.ListenAddr},
+		{"VELA_DATA_DIR", &c.DataDir},
+		{"VELA_DOWNLOAD_DIR", &c.DownloadDir},
+		{"VELA_LOG_LEVEL", &c.LogLevel},
+		{"VELA_LOG_FORMAT", &c.LogFormat},
+	}
+}
+
+// Load builds the configuration: defaults, then the YAML file at path (if
+// path is not empty), then the VELA_ environment variables. An environment
+// variable that is set but empty is ignored. The result is validated, but the
+// directories are not touched; see EnsureDirs.
+func Load(path string, lookupEnv LookupEnvFunc) (Config, error) {
+	cfg := Defaults()
+
+	if path != "" {
+		if err := loadFile(path, &cfg); err != nil {
+			return Config{}, err
+		}
+	}
+
+	for _, v := range envVars(&cfg) {
+		if val, ok := lookupEnv(v.name); ok && val != "" {
+			*v.field = val
+		}
+	}
+
+	if err := cfg.Validate(); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+// loadFile reads one YAML document from path into cfg. Keys that are not
+// fields of Config are an error, so typos do not pass silently.
+func loadFile(path string, cfg *Config) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open config file: %w", err)
+	}
+	defer f.Close() //nolint:errcheck // read only: a close error loses nothing
+
+	loader, err := yaml.NewLoader(f, yaml.WithKnownFields(), yaml.WithSingleDocument())
+	if err != nil {
+		return fmt.Errorf("read config file %s: %w", path, err)
+	}
+	if err := loader.Load(cfg); err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("parse config file %s: %w", path, err)
+	}
+	return nil
+}
+
+// logLevels and logFormats list the accepted values, in the order the
+// error messages show them.
+func logLevels() []string  { return []string{"debug", "info", "warn", "error"} }
+func logFormats() []string { return []string{"text", "json"} }
+
+// Validate checks the values without touching the file system. It reports
+// every invalid field at once.
+func (c Config) Validate() error {
+	var errs []error
+	if err := validateListenAddr(c.ListenAddr); err != nil {
+		errs = append(errs, err)
+	}
+	if c.DataDir == "" {
+		errs = append(errs, errors.New("DataDir is empty"))
+	}
+	if c.DownloadDir == "" {
+		errs = append(errs, errors.New("DownloadDir is empty"))
+	}
+	if !slices.Contains(logLevels(), c.LogLevel) {
+		errs = append(errs, fmt.Errorf("LogLevel %q is invalid, want one of %s", c.LogLevel, strings.Join(logLevels(), ", ")))
+	}
+	if !slices.Contains(logFormats(), c.LogFormat) {
+		errs = append(errs, fmt.Errorf("LogFormat %q is invalid, want one of %s", c.LogFormat, strings.Join(logFormats(), ", ")))
+	}
+	return errors.Join(errs...)
+}
+
+func validateListenAddr(addr string) error {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("ListenAddr %q is invalid, want host:port: %w", addr, err)
+	}
+	if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+		return fmt.Errorf("ListenAddr %q has an invalid port %q", addr, port)
+	}
+	return nil
+}
+
+// SlogLevel returns LogLevel as a slog.Level. It expects a validated Config
+// and falls back to info.
+func (c Config) SlogLevel() slog.Level {
+	switch c.LogLevel {
+	case "debug":
+		return slog.LevelDebug
+	case "warn":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
+}
+
+// EnsureDirs creates DataDir and DownloadDir if they are missing and checks
+// that the daemon can write to them.
+func (c Config) EnsureDirs() error {
+	var errs []error
+	for _, d := range []struct{ name, path string }{
+		{"DataDir", c.DataDir},
+		{"DownloadDir", c.DownloadDir},
+	} {
+		if err := ensureWritableDir(d.path); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", d.name, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func ensureWritableDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return fmt.Errorf("create %s: %w", dir, err)
+	}
+	f, err := os.CreateTemp(dir, ".vela-write-check-*")
+	if err != nil {
+		return fmt.Errorf("%s is not writable: %w", dir, err)
+	}
+	name := f.Name()
+	closeErr := f.Close()
+	if err := os.Remove(name); err != nil {
+		return fmt.Errorf("remove write check file: %w", err)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("%s is not writable: %w", dir, closeErr)
+	}
+	return nil
+}
+
+// LogValue logs the configuration as a group. Secrets added later must be
+// redacted here.
+func (c Config) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("ListenAddr", c.ListenAddr),
+		slog.String("DataDir", c.DataDir),
+		slog.String("DownloadDir", c.DownloadDir),
+		slog.String("LogLevel", c.LogLevel),
+		slog.String("LogFormat", c.LogFormat),
+	)
+}

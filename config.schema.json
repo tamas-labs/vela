@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/tamas-labs/vela/main/config.schema.json",
+  "title": "vela configuration",
+  "description": "Configuration file of the vela torrent daemon (vela --config <file>). Every field is optional. Order of precedence: built-in defaults < this file < VELA_ environment variables.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "ListenAddr": {
+      "description": "host:port the REST API listens on. An empty host listens on every interface. Env: VELA_LISTEN_ADDR.",
+      "type": "string",
+      "pattern": ":[0-9]{1,5}$",
+      "default": ":8090",
+      "examples": [":8090", "127.0.0.1:8090"]
+    },
+    "DataDir": {
+      "description": "Directory of the daemon's own state (database, piece completion). Created if missing; must be writable. Env: VELA_DATA_DIR.",
+      "type": "string",
+      "minLength": 1,
+      "default": "/volume1/apps/vela/data"
+    },
+    "DownloadDir": {
+      "description": "Root directory that every download is saved under. Created if missing; must be writable. Env: VELA_DOWNLOAD_DIR.",
+      "type": "string",
+      "minLength": 1,
+      "default": "/volume1/downloads"
+    },
+    "LogLevel": {
+      "description": "Lowest level that is logged. Env: VELA_LOG_LEVEL.",
+      "enum": ["debug", "info", "warn", "error"],
+      "default": "info"
+    },
+    "LogFormat": {
+      "description": "Log output format: text for reading, json for log collectors. Env: VELA_LOG_FORMAT.",
+      "enum": ["text", "json"],
+      "default": "text"
+    }
+  }
+}

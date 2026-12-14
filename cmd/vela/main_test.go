@@ -1,17 +1,73 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"flag"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
+	"time"
+
+	"github.com/tamas-labs/vela/internal/config"
 )
+
+// runMainEnv makes the test binary run main() instead of the tests, so the
+// signal handling can be tested in a real process.
+const runMainEnv = "GO_TEST_VELA_RUN_MAIN"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(runMainEnv) == "1" {
+		os.Args = []string{"vela"}
+		main()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// testEnv returns a valid environment with the directories in a temporary
+// directory, plus the extra variables.
+func testEnv(t *testing.T, extra map[string]string) map[string]string {
+	t.Helper()
+	root := t.TempDir()
+	vars := map[string]string{
+		"VELA_DATA_DIR":     filepath.Join(root, "data"),
+		"VELA_DOWNLOAD_DIR": filepath.Join(root, "downloads"),
+	}
+	for k, v := range extra {
+		vars[k] = v
+	}
+	return vars
+}
+
+func lookup(vars map[string]string) config.LookupEnvFunc {
+	return func(key string) (string, bool) {
+		v, ok := vars[key]
+		return v, ok
+	}
+}
+
+// cancelled returns a context that is already cancelled, so run returns right
+// after starting.
+func cancelled() context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return ctx
+}
 
 func TestRunVersion(t *testing.T) {
 	for _, arg := range []string{"--version", "-version"} {
 		t.Run(arg, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			if err := run([]string{arg}, &stdout, &stderr); err != nil {
+			// No environment: --version must not need a valid config.
+			if err := run(context.Background(), []string{arg}, &stdout, &stderr, lookup(nil)); err != nil {
 				t.Fatalf("run(%q) error = %v", arg, err)
 			}
 			if got, want := stdout.String(), "vela dev\n"; got != want {
@@ -21,20 +77,228 @@ func TestRunVersion(t *testing.T) {
 	}
 }
 
-func TestRunWithoutFlags(t *testing.T) {
+func TestRunStartsAndStops(t *testing.T) {
+	vars := testEnv(t, nil)
 	var stdout, stderr bytes.Buffer
-	if err := run(nil, &stdout, &stderr); err == nil {
-		t.Fatal("run(nil) error = nil, want an error")
+	if err := run(cancelled(), nil, &stdout, &stderr, lookup(vars)); err != nil {
+		t.Fatalf("run() error = %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("got %d log lines, want 2:\n%s", len(lines), stderr.String())
+	}
+	for _, want := range []string{
+		"msg=starting",
+		"version=dev",
+		"config.ListenAddr=:8090",
+		"config.DataDir=" + vars["VELA_DATA_DIR"],
+		"config.LogLevel=info",
+	} {
+		if !strings.Contains(lines[0], want) {
+			t.Errorf("first log line %q does not contain %q", lines[0], want)
+		}
+	}
+	if !strings.Contains(lines[1], "msg=stopped") {
+		t.Errorf("last log line = %q, want msg=stopped", lines[1])
 	}
 	if stdout.Len() != 0 {
 		t.Errorf("stdout = %q, want empty", stdout.String())
+	}
+	for _, dir := range []string{vars["VELA_DATA_DIR"], vars["VELA_DOWNLOAD_DIR"]} {
+		if _, err := os.Stat(dir); err != nil {
+			t.Errorf("directory was not created: %v", err)
+		}
+	}
+}
+
+func TestRunConfigFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("ListenAddr: \":9999\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if err := run(cancelled(), []string{"--config", path}, &stdout, &stderr, lookup(testEnv(t, nil))); err != nil {
+		t.Fatalf("run() error = %v", err)
+	}
+	if !strings.Contains(stderr.String(), "config.ListenAddr=:9999") {
+		t.Errorf("log does not show the ListenAddr from the file:\n%s", stderr.String())
+	}
+}
+
+func TestRunJSONLog(t *testing.T) {
+	vars := testEnv(t, map[string]string{"VELA_LOG_FORMAT": "json"})
+	var stdout, stderr bytes.Buffer
+	if err := run(cancelled(), nil, &stdout, &stderr, lookup(vars)); err != nil {
+		t.Fatalf("run() error = %v", err)
+	}
+
+	var msgs []string
+	for _, line := range strings.Split(strings.TrimSpace(stderr.String()), "\n") {
+		var rec struct {
+			Msg    string         `json:"msg"`
+			Config map[string]any `json:"config"`
+		}
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("log line is not JSON: %q: %v", line, err)
+		}
+		if rec.Msg == "starting" && rec.Config["LogFormat"] != "json" {
+			t.Errorf("starting line config = %v, want LogFormat json", rec.Config)
+		}
+		msgs = append(msgs, rec.Msg)
+	}
+	if got := strings.Join(msgs, ","); got != "starting,stopped" {
+		t.Errorf("log messages = %s, want starting,stopped", got)
+	}
+}
+
+func TestRunLogLevel(t *testing.T) {
+	vars := testEnv(t, map[string]string{"VELA_LOG_LEVEL": "warn"})
+	var stdout, stderr bytes.Buffer
+	if err := run(cancelled(), nil, &stdout, &stderr, lookup(vars)); err != nil {
+		t.Fatalf("run() error = %v", err)
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("info lines logged at level warn:\n%s", stderr.String())
+	}
+}
+
+func TestRunInvalid(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		env     map[string]string
+		wantErr string
+	}{
+		{"invalid log level", nil, map[string]string{"VELA_LOG_LEVEL": "verbose"}, `config: LogLevel "verbose" is invalid`},
+		{"missing config file", []string{"--config", "/nonexistent/vela.yaml"}, nil, "config: open config file"},
+		{"extra argument", []string{"serve"}, nil, "unexpected arguments"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			err := run(context.Background(), tt.args, &stdout, &stderr, lookup(testEnv(t, tt.env)))
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("run() error = %v, want it to contain %q", err, tt.wantErr)
+			}
+			if strings.Contains(stderr.String(), "starting") {
+				t.Errorf("the daemon started despite the error:\n%s", stderr.String())
+			}
+		})
+	}
+}
+
+func TestRunUnwritableDir(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write to a read-only directory")
+	}
+	dir := filepath.Join(t.TempDir(), "ro")
+	if err := os.Mkdir(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	var stdout, stderr bytes.Buffer
+	err := run(context.Background(), nil, &stdout, &stderr, lookup(testEnv(t, map[string]string{"VELA_DOWNLOAD_DIR": dir})))
+	if err == nil || !strings.Contains(err.Error(), "DownloadDir: "+dir+" is not writable") {
+		t.Fatalf("run() error = %v, want a not writable error", err)
 	}
 }
 
 func TestRunUnknownFlag(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	err := run([]string{"--nope"}, &stdout, &stderr)
+	err := run(context.Background(), []string{"--nope"}, &stdout, &stderr, lookup(nil))
 	if err == nil || errors.Is(err, flag.ErrHelp) {
 		t.Fatalf("run(--nope) error = %v, want a parse error", err)
+	}
+}
+
+// startDaemon runs main() in a child process with vars as the only VELA_
+// variables. It returns once the daemon has logged its starting line.
+func startDaemon(t *testing.T, vars map[string]string) (*exec.Cmd, *bufio.Reader) {
+	t.Helper()
+	cmd := exec.Command(os.Args[0])
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "VELA_") {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	// A -race binary sleeps 1s at exit by default; that would hide the
+	// shutdown time being measured.
+	cmd.Env = append(cmd.Env, runMainEnv+"=1", "GORACE=atexit_sleep_ms=0 "+os.Getenv("GORACE"))
+	for k, v := range vars {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	pipe, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	return cmd, bufio.NewReader(pipe)
+}
+
+// waitExit reads the rest of the output and waits for the process to exit.
+func waitExit(t *testing.T, cmd *exec.Cmd, out io.Reader) (exitCode int, rest string) {
+	t.Helper()
+	type result struct {
+		code int
+		rest string
+	}
+	done := make(chan result, 1)
+	go func() {
+		b, _ := io.ReadAll(out)
+		_ = cmd.Wait()
+		done <- result{cmd.ProcessState.ExitCode(), string(b)}
+	}()
+	select {
+	case r := <-done:
+		return r.code, r.rest
+	case <-time.After(10 * time.Second):
+		t.Fatal("the process did not exit within 10s")
+		return 0, ""
+	}
+}
+
+func TestShutdownOnSignal(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+		t.Run(sig.String(), func(t *testing.T) {
+			cmd, out := startDaemon(t, testEnv(t, nil))
+
+			line, err := out.ReadString('\n')
+			if err != nil || !strings.Contains(line, "msg=starting") {
+				t.Fatalf("first line = %q, %v; want the starting line", line, err)
+			}
+
+			sent := time.Now()
+			if err := cmd.Process.Signal(sig); err != nil {
+				t.Fatal(err)
+			}
+			code, rest := waitExit(t, cmd, out)
+			elapsed := time.Since(sent)
+
+			if code != 0 {
+				t.Errorf("exit code = %d, want 0; output:\n%s", code, rest)
+			}
+			if elapsed > time.Second {
+				t.Errorf("stopped %v after the signal, want within 1s", elapsed)
+			}
+			if !strings.Contains(rest, "msg=stopped") {
+				t.Errorf("output after the signal = %q, want msg=stopped", rest)
+			}
+		})
+	}
+}
+
+func TestExitOnInvalidConfig(t *testing.T) {
+	cmd, out := startDaemon(t, testEnv(t, map[string]string{"VELA_LOG_FORMAT": "xml"}))
+	code, output := waitExit(t, cmd, out)
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
+	if want := `vela: config: LogFormat "xml" is invalid, want one of text, json`; !strings.Contains(output, want) {
+		t.Errorf("output = %q, want it to contain %q", output, want)
 	}
 }

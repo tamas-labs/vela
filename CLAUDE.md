@@ -57,7 +57,7 @@ make fmt          # golangci-lint fmt, fixes formatting
 - **Errors** are wrapped with `fmt.Errorf("...: %w", err)` when passed up; do not log and return the same error.
 - **Logging** with `log/slog` only, structured key-value pairs; the logger is passed in, not taken from a global.
 - **No global state.** No package-level mutable variables or `init()` side effects; dependencies are passed explicitly. The only exception is `main.version`, set by `-ldflags`.
-- **Contracts change with the code:** `api/openapi.yaml` and `config.schema.json` are updated in the same PR as the code they describe. Generated code is never edited by hand; change the source and regenerate.
+- **Contracts change with the code:** `api/openapi.yaml` and `config.schema.json` are updated in the same PR as the code they describe. A new config field also needs a `VELA_` variable, an entry in `Config.LogValue`, a line in `config.example.yaml` and a row in the README table; the tests in `internal/config` fail until the schema, the env variable and the log line match the struct. Generated code is never edited by hand; change the source and regenerate.
 - **Language:** code, comments, commit messages and PRs in English; the documents in `docs/` stay in Hungarian.
 
 ## Workflow
