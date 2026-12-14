@@ -58,7 +58,8 @@ type Options struct {
 // Every change the user makes, and the metadata, completion and errors the
 // engine reports, are saved in the store at once, so a sudden stop loses
 // nothing. The writes run one at a time, under one lock. New puts the saved
-// torrents back in the engine.
+// torrents back in the engine. Close waits for the running operations and
+// refuses new ones with ErrShuttingDown.
 type Service struct {
 	eng    engine.Engine
 	store  store.Store
@@ -68,6 +69,17 @@ type Service struct {
 
 	stop chan struct{} // closed by Close to stop the poll loop
 	done chan struct{} // closed when the poll loop has returned
+
+	// opsMu guards the fields below: the operations running, so Close can
+	// wait for them.
+	opsMu   sync.Mutex
+	closing bool          // set by Close; no new operation starts
+	running int           // operations between begin and end
+	drained chan struct{} // closed once closing is set and running is 0
+	// abort is cancelled when Close stops waiting for the operations; it
+	// cancels their contexts.
+	abort       context.Context
+	cancelAbort context.CancelFunc
 
 	// mu guards the fields below. It is held across the engine calls that
 	// start or hold back a torrent, so two calls cannot both take the last
@@ -116,7 +128,7 @@ type Torrent struct {
 // completed one seeds, and the others go through the download queue. A
 // torrent that cannot be restored is reported in StateError (see
 // ErrNotRestored) and the others still start. The caller keeps ownership of
-// eng and st: Close closes neither.
+// eng and st: Close closes neither, and the caller closes them after Close.
 func New(ctx context.Context, eng engine.Engine, st store.Store, opts Options) (*Service, error) {
 	if opts.MaxActiveDownloads < 1 {
 		return nil, fmt.Errorf("MaxActiveDownloads %d is invalid, want at least 1", opts.MaxActiveDownloads)
@@ -147,10 +159,14 @@ func New(ctx context.Context, eng engine.Engine, st store.Store, opts Options) (
 		logger:    opts.Logger,
 		stop:      make(chan struct{}),
 		done:      make(chan struct{}),
+		drained:   make(chan struct{}),
 		torrents:  make(map[engine.InfoHash]*entry),
 		maxActive: maxActive,
 	}
+	// Close cancels abort; ctx only bounds New.
+	s.abort, s.cancelAbort = context.WithCancel(context.Background())
 	if err := s.restore(ctx); err != nil {
+		s.cancelAbort()
 		return nil, errors.Join(err, s.closeRoot())
 	}
 	go s.poll(opts.PollInterval)
@@ -179,14 +195,6 @@ func savedMaxActive(ctx context.Context, st store.Store, def int, logger *slog.L
 	return n, nil
 }
 
-// Close stops the queue and releases the download root. It does not close
-// the engine. The service must not be used after Close.
-func (s *Service) Close() error {
-	close(s.stop)
-	<-s.done
-	return s.closeRoot()
-}
-
 // closeRoot releases the download root.
 func (s *Service) closeRoot() error {
 	if err := s.root.Close(); err != nil {
@@ -204,6 +212,11 @@ func (s *Service) closeRoot() error {
 // It returns an error matching ErrInvalidPath if dir is not inside the root,
 // and passes on the errors of engine.Engine.Add.
 func (s *Service) Add(ctx context.Context, src Source, dir string) (Torrent, error) {
+	ctx, end, err := s.begin(ctx)
+	if err != nil {
+		return Torrent{}, err
+	}
+	defer end()
 	rel, err := cleanDir(dir)
 	if err != nil {
 		return Torrent{}, err
@@ -260,6 +273,11 @@ func (s *Service) Add(ctx context.Context, src Source, dir string) (Torrent, err
 // Get returns the status of one torrent. It passes on the errors of
 // engine.Engine.Get, e.g. engine.ErrNotFound.
 func (s *Service) Get(ctx context.Context, hash engine.InfoHash) (Torrent, error) {
+	ctx, end, err := s.begin(ctx)
+	if err != nil {
+		return Torrent{}, err
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if ent, ok := s.torrents[hash]; ok && ent.broken != nil {
@@ -275,6 +293,11 @@ func (s *Service) Get(ctx context.Context, hash engine.InfoHash) (Torrent, error
 // List returns every torrent, oldest first, with those that could not be
 // restored.
 func (s *Service) List(ctx context.Context) ([]Torrent, error) {
+	ctx, end, err := s.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sts, err := s.eng.List(ctx)

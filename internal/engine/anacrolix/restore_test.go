@@ -73,7 +73,7 @@ func (d *daemon) stop() {
 	if d.svc == nil {
 		return
 	}
-	if err := d.svc.Close(); err != nil {
+	if err := d.svc.Close(context.Background()); err != nil {
 		d.t.Errorf("service Close() error = %v", err)
 	}
 	if err := d.eng.Close(); err != nil {

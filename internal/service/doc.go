@@ -13,4 +13,8 @@
 // Every change is saved in the store at once. New restores the saved
 // torrents in their order, from the saved metainfo where there is one: paused
 // ones stay paused, completed ones seed, and the rest go through the queue.
+//
+// Close shuts the service down before the engine and the store close: it
+// refuses new operations with ErrShuttingDown and waits for the running ones
+// until its context is done, then cancels them.
 package service

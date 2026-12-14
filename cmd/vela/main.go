@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/tamas-labs/vela/internal/config"
 	"github.com/tamas-labs/vela/internal/engine/anacrolix"
@@ -20,6 +21,10 @@ import (
 
 // version is set at build time with -ldflags "-X main.version=...".
 var version = "dev"
+
+// drainTimeout is how long the shutdown waits for the operations running on
+// the service before it cancels them.
+const drainTimeout = 10 * time.Second
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -100,10 +105,19 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 	}
 
 	<-ctx.Done()
+	return shutdown(svc, eng, db, logger)
+}
 
+// shutdown stops the daemon in order: the service first, which refuses new
+// operations and waits up to drainTimeout for the running ones, then the
+// torrent client, which saves the piece completion, then the database, which
+// writes its write-ahead log back. The time it took goes in the stopped line.
+func shutdown(svc *service.Service, eng *anacrolix.Engine, db *sqlite.DB, logger *slog.Logger) error {
+	start := time.Now()
 	logger.Info("stopping")
-	// The service first: it stops writing to the engine and the database.
-	if err := svc.Close(); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), drainTimeout)
+	defer cancel()
+	if err := svc.Close(ctx); err != nil {
 		return errors.Join(fmt.Errorf("service: %w", err), closeEngine(eng), closeDB(db))
 	}
 	if err := eng.Close(); err != nil {
@@ -112,7 +126,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 	if err := closeDB(db); err != nil {
 		return err
 	}
-	logger.Info("stopped")
+	logger.Info("stopped", "duration", time.Since(start).Round(time.Millisecond))
 	return nil
 }
 

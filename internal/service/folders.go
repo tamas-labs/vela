@@ -90,6 +90,11 @@ func (s *Service) makeDir(rel string) error {
 // It returns an error matching ErrInvalidPath if dir is not inside the root,
 // and one matching fs.ErrNotExist if dir does not exist.
 func (s *Service) ListFolders(ctx context.Context, dir string) ([]string, error) {
+	ctx, end, err := s.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer end()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

@@ -60,7 +60,7 @@ func newServiceWith(t *testing.T, eng engine.Engine, st store.Store, opts servic
 		t.Fatalf("New() error = %v", err)
 	}
 	t.Cleanup(func() {
-		if err := svc.Close(); err != nil {
+		if err := svc.Close(context.Background()); err != nil {
 			t.Errorf("Close() error = %v", err)
 		}
 	})
@@ -357,7 +357,7 @@ func TestRelativeRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
-	defer func() { _ = svc.Close() }()
+	defer func() { _ = svc.Close(context.Background()) }()
 
 	got, err := svc.Add(t.Context(), magnet("relative"), "Filmek")
 	if err != nil {
