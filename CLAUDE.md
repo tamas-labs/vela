@@ -46,7 +46,7 @@ make lint         # golangci-lint, check only
 make fmt          # golangci-lint fmt, fixes formatting
 ```
 
-`make lint` and `make fmt` need golangci-lint at the version pinned in the `Makefile` (see README).
+`make lint` and `make fmt` need golangci-lint at the version pinned in `.golangci-lint-version` (see README). CI (`.github/workflows/ci.yml`) runs `go vet`, golangci-lint, `go test -race` and `make build-arm64` on every PR and on `main`.
 
 ## Rules
 

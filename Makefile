@@ -12,8 +12,9 @@ LDFLAGS := -X main.version=$(VERSION)
 
 GO ?= go
 
-# golangci-lint v2, pinned. Install it as described in the README.
-GOLANGCI_LINT_VERSION := 2.16.0
+# golangci-lint v2, pinned in .golangci-lint-version (CI reads the same file).
+# Install it as described in the README.
+GOLANGCI_LINT_VERSION := $(shell cat .golangci-lint-version)
 GOLANGCI_LINT ?= golangci-lint
 
 # Fails if golangci-lint is missing; warns if its version differs from the pinned one.
