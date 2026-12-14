@@ -4,6 +4,7 @@
 package fake
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -25,6 +26,7 @@ type Engine struct {
 type torrent struct {
 	status      engine.Status
 	hasMetadata bool
+	metainfo    []byte // the .torrent file; nil until the metadata is there
 }
 
 var _ engine.Engine = (*Engine)(nil)
@@ -62,6 +64,7 @@ func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status,
 		}
 		t.status.InfoHash, t.status.Name, t.status.Size = meta.hash, meta.name, meta.size
 		t.hasMetadata = true
+		t.metainfo = bytes.Clone(req.Torrent)
 	}
 	t.status.State = t.runningState()
 	if req.Paused {
@@ -178,6 +181,45 @@ func (e *Engine) Remove(ctx context.Context, hash engine.InfoHash, _ bool) error
 	return nil
 }
 
+// MetaInfo returns the .torrent file the torrent was added with or got with
+// GotMetadata; nil before that.
+func (e *Engine) MetaInfo(ctx context.Context, hash engine.InfoHash) ([]byte, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	t, err := e.lookup(ctx, hash)
+	if err != nil {
+		return nil, err
+	}
+	return bytes.Clone(t.metainfo), nil
+}
+
+// GotMetadata lets a test deliver the metadata of a magnet link, as a peer
+// would: data is a .torrent file with the torrent's info hash (see
+// enginetest.Torrent). The torrent takes its name and size, MetaInfo returns
+// data, and a torrent in StateMetadata goes on to StateDownloading.
+func (e *Engine) GotMetadata(hash engine.InfoHash, data []byte) error {
+	meta, err := parseTorrent(data)
+	if err != nil {
+		return err
+	}
+	if meta.hash != hash {
+		return fmt.Errorf("%w: the .torrent file is of %s, not %s", engine.ErrInvalidInput, meta.hash, hash)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	t, err := e.lookup(context.Background(), hash)
+	if err != nil {
+		return err
+	}
+	t.hasMetadata = true
+	t.metainfo = bytes.Clone(data)
+	t.status.Name, t.status.Size = meta.name, meta.size
+	if t.status.State == engine.StateMetadata {
+		t.status.State = t.runningState()
+	}
+	return nil
+}
+
 // Close empties the engine; every later call fails.
 func (e *Engine) Close() error {
 	e.mu.Lock()
@@ -190,7 +232,8 @@ func (e *Engine) Close() error {
 // Update lets a test change a torrent, e.g. to simulate progress, finishing,
 // or an error. fn gets a copy of the status; the InfoHash, SavePath and
 // AddedAt it sets are ignored. If fn sets a Size, the torrent counts as having
-// its metadata from then on.
+// its metadata from then on, but MetaInfo stays nil: use GotMetadata for a
+// magnet whose metainfo matters.
 func (e *Engine) Update(hash engine.InfoHash, fn func(*engine.Status)) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()

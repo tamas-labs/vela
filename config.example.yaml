@@ -34,5 +34,6 @@ MaxConnsPerTorrent: 25
 DHT: true
 
 # How many torrents download at once; the rest wait in a queue. Seeding
-# torrents do not count. Env: VELA_MAX_ACTIVE_DOWNLOADS
+# torrents do not count. A limit changed at run time is saved in the database
+# and overrides this one. Env: VELA_MAX_ACTIVE_DOWNLOADS
 MaxActiveDownloads: 3

@@ -1,6 +1,7 @@
 package anacrolix
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -256,6 +257,16 @@ func TestDownload(t *testing.T) {
 				t.Errorf("status after the download = %+v, want %d of %d bytes, progress 1", st, size, size)
 			}
 			t.Logf("peak download rate %.1f MiB/s", float64(obs.maxDownRate)/(1<<20))
+
+			// The metainfo is there, also for the magnet link, and has the
+			// torrent's info hash.
+			mi, err := leecher.MetaInfo(t.Context(), hash)
+			if err != nil {
+				t.Fatalf("MetaInfo() error = %v", err)
+			}
+			if loaded, err := metainfo.Load(bytes.NewReader(mi)); err != nil || loaded.HashInfoBytes() != metainfo.Hash(hash) {
+				t.Errorf("MetaInfo() = %d bytes, %v; want a .torrent file of %s", len(mi), err, hash)
+			}
 
 			// The seeder reports its upload.
 			if st, err := seeder.Get(t.Context(), hash); err != nil || st.UploadRate <= 0 {

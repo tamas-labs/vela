@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"github.com/tamas-labs/vela/internal/engine"
 	"github.com/tamas-labs/vela/internal/engine/anacrolix"
 	"github.com/tamas-labs/vela/internal/service"
+	"github.com/tamas-labs/vela/internal/store/sqlite"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -77,6 +79,27 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 	logger := newLogger(stderr, cfg)
 	logger.Info("starting", "version", version, "config", cfg)
 
+	// vela-dev keeps no state between runs: its database is a temporary
+	// file, so it neither reads nor changes the daemon's vela.db.
+	tmp, err := os.MkdirTemp("", "vela-dev-*")
+	if err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
+	defer func() {
+		if rerr := os.RemoveAll(tmp); rerr != nil {
+			err = errors.Join(err, fmt.Errorf("database: %w", rerr))
+		}
+	}()
+	db, err := sqlite.Open(ctx, filepath.Join(tmp, sqlite.FileName), logger.With("component", "store"))
+	if err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
+	defer func() {
+		if cerr := db.Close(); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("database: %w", cerr))
+		}
+	}()
+
 	eng, err := anacrolix.New(ctx, anacrolix.Options{
 		DataDir:            cfg.DataDir,
 		DownloadDir:        cfg.DownloadDir,
@@ -94,7 +117,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 		}
 	}()
 
-	svc, err := service.New(eng, service.Options{
+	svc, err := service.New(ctx, eng, db, service.Options{
 		DownloadDir:        cfg.DownloadDir,
 		MaxActiveDownloads: cfg.MaxActiveDownloads,
 		Logger:             logger.With("component", "service"),

@@ -14,6 +14,7 @@ import (
 
 	"github.com/tamas-labs/vela/internal/config"
 	"github.com/tamas-labs/vela/internal/engine/anacrolix"
+	"github.com/tamas-labs/vela/internal/service"
 	"github.com/tamas-labs/vela/internal/store/sqlite"
 )
 
@@ -66,9 +67,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 	logger := newLogger(stderr, cfg)
 	logger.Info("starting", "version", version, "config", cfg)
 
+	// A signal during the start lets the start finish, then stops the
+	// daemon the normal way, rather than failing a step halfway.
+	startCtx := context.WithoutCancel(ctx)
+
 	// The database comes first: a failed migration stops the daemon before
 	// the torrent client starts.
-	db, err := sqlite.Open(ctx, filepath.Join(cfg.DataDir, sqlite.FileName), logger.With("component", "store"))
+	db, err := sqlite.Open(startCtx, filepath.Join(cfg.DataDir, sqlite.FileName), logger.With("component", "store"))
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
 	}
@@ -85,9 +90,22 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 		return errors.Join(fmt.Errorf("torrent client: %w", err), closeDB(db))
 	}
 
+	svc, err := service.New(startCtx, eng, db, service.Options{
+		DownloadDir:        cfg.DownloadDir,
+		MaxActiveDownloads: cfg.MaxActiveDownloads,
+		Logger:             logger.With("component", "service"),
+	})
+	if err != nil {
+		return errors.Join(fmt.Errorf("service: %w", err), closeEngine(eng), closeDB(db))
+	}
+
 	<-ctx.Done()
 
 	logger.Info("stopping")
+	// The service first: it stops writing to the engine and the database.
+	if err := svc.Close(); err != nil {
+		return errors.Join(fmt.Errorf("service: %w", err), closeEngine(eng), closeDB(db))
+	}
 	if err := eng.Close(); err != nil {
 		return errors.Join(fmt.Errorf("torrent client: %w", err), closeDB(db))
 	}
@@ -95,6 +113,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 		return err
 	}
 	logger.Info("stopped")
+	return nil
+}
+
+// closeEngine closes the torrent client, for an error path.
+func closeEngine(eng *anacrolix.Engine) error {
+	if err := eng.Close(); err != nil {
+		return fmt.Errorf("torrent client: %w", err)
+	}
 	return nil
 }
 

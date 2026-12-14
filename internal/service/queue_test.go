@@ -337,7 +337,7 @@ func TestInvalidLimit(t *testing.T) {
 			t.Errorf("SetMaxActiveDownloads(%d) error = %v, want ErrInvalidInput", n, err)
 		}
 	}
-	if _, err := service.New(fake.New(), service.Options{DownloadDir: t.TempDir()}); err == nil {
+	if _, err := service.New(t.Context(), fake.New(), newStore(t), service.Options{DownloadDir: t.TempDir()}); err == nil {
 		t.Error("New() with MaxActiveDownloads 0 error = nil, want an error")
 	}
 }

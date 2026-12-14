@@ -40,6 +40,7 @@ func Run(t *testing.T, newEngine NewEngine) {
 			tt.fn(t, newEngine(t))
 		})
 	}
+	t.Run("MetaInfo", func(t *testing.T) { testMetaInfo(t, newEngine) })
 }
 
 func mustAdd(t *testing.T, e engine.Engine, req engine.AddRequest) engine.Status {
@@ -347,5 +348,30 @@ func testConcurrent(t *testing.T, e engine.Engine) {
 	list, err := e.List(t.Context())
 	if err != nil || len(list) != n {
 		t.Errorf("List() after %d concurrent adds = %d torrents, %v", n, len(list), err)
+	}
+}
+
+func testMetaInfo(t *testing.T, newEngine NewEngine) {
+	ctx := t.Context()
+	e := newEngine(t)
+	data, hash := Torrent("meta.bin", 50_000)
+	mustAdd(t, e, engine.AddRequest{Torrent: data, SavePath: t.TempDir()})
+	magnet := mustAdd(t, e, engine.AddRequest{Magnet: Magnet(Hash(t.Name()), "waiting"), SavePath: t.TempDir()})
+
+	if mi, err := e.MetaInfo(ctx, magnet.InfoHash); err != nil || mi != nil {
+		t.Errorf("MetaInfo of a magnet without metadata = %d bytes, %v; want nil, nil", len(mi), err)
+	}
+	if _, err := e.MetaInfo(ctx, Hash("unknown")); !errors.Is(err, engine.ErrNotFound) {
+		t.Errorf("MetaInfo of an unknown torrent error = %v, want ErrNotFound", err)
+	}
+
+	mi, err := e.MetaInfo(ctx, hash)
+	if err != nil || len(mi) == 0 {
+		t.Fatalf("MetaInfo of a .torrent = %d bytes, %v; want the metainfo", len(mi), err)
+	}
+	// The metainfo restores the same torrent in another engine.
+	st := mustAdd(t, newEngine(t), engine.AddRequest{Torrent: mi, SavePath: t.TempDir()})
+	if st.InfoHash != hash || st.Name != "meta.bin" || st.Size != 50_000 {
+		t.Errorf("Add of the metainfo = %s %q %d bytes, want %s %q %d bytes", st.InfoHash, st.Name, st.Size, hash, "meta.bin", 50_000)
 	}
 }

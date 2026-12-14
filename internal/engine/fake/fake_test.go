@@ -187,3 +187,46 @@ func TestCancelledContext(t *testing.T) {
 		t.Errorf("Get with a cancelled context: error = %v, want context.Canceled", err)
 	}
 }
+
+func TestGotMetadata(t *testing.T) {
+	ctx := t.Context()
+	e := fake.New()
+	defer e.Close() //nolint:errcheck // test cleanup
+	data, hash := enginetest.Torrent("Debian.iso", 4096)
+	if _, err := e.Add(ctx, engine.AddRequest{Magnet: enginetest.Magnet(hash, ""), SavePath: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	other, _ := enginetest.Torrent("other.iso", 4096)
+	if err := e.GotMetadata(hash, other); !errors.Is(err, engine.ErrInvalidInput) {
+		t.Errorf("GotMetadata() with another torrent's file error = %v, want ErrInvalidInput", err)
+	}
+	if err := e.GotMetadata(enginetest.Hash("unknown"), data); err == nil {
+		t.Error("GotMetadata() of an unknown torrent error = nil")
+	}
+
+	if err := e.GotMetadata(hash, data); err != nil {
+		t.Fatalf("GotMetadata() error = %v", err)
+	}
+	st, err := e.Get(ctx, hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.State != engine.StateDownloading || st.Name != "Debian.iso" || st.Size != 4096 {
+		t.Errorf("status after GotMetadata = %+v, want downloading Debian.iso of 4096 bytes", st)
+	}
+	if mi, err := e.MetaInfo(ctx, hash); err != nil || string(mi) != string(data) {
+		t.Errorf("MetaInfo() after GotMetadata = %d bytes, %v; want the .torrent file", len(mi), err)
+	}
+
+	// A paused magnet stays paused.
+	data2, hash2 := enginetest.Torrent("paused.iso", 4096)
+	if _, err := e.Add(ctx, engine.AddRequest{Magnet: enginetest.Magnet(hash2, ""), SavePath: t.TempDir(), Paused: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.GotMetadata(hash2, data2); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := e.Get(ctx, hash2); st.State != engine.StatePaused {
+		t.Errorf("state of a paused magnet after GotMetadata = %s, want paused", st.State)
+	}
+}

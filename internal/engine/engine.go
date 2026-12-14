@@ -42,6 +42,12 @@ type Engine interface {
 	// outside it.
 	Remove(ctx context.Context, hash InfoHash, deleteFiles bool) error
 
+	// MetaInfo returns the torrent's metainfo as the content of a .torrent
+	// file, from which Add can restore the torrent without waiting for the
+	// metadata. It returns nil, and no error, while a magnet link waits for
+	// its metadata.
+	MetaInfo(ctx context.Context, hash InfoHash) ([]byte, error)
+
 	// Close stops the engine and releases its resources. The engine must not
 	// be used after Close.
 	Close() error
