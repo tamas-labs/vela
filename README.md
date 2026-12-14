@@ -39,6 +39,8 @@ The daemon logs to stderr and stops on Ctrl+C (SIGINT) or SIGTERM with exit code
 
 At startup the daemon first opens its own database, `vela.db` in `DataDir` (SQLite), and brings its schema up to date. If the database cannot be opened, a schema migration fails (it is rolled back), or the schema is newer than this version of vela knows, the daemon does not start. Then the torrent client listens on `PeerPort` (TCP and UDP) and opens its piece completion database, `.torrent.bolt.db` in `DataDir`. If the port is taken or the database cannot be opened (for example because another vela uses the same `DataDir`), the daemon does not start. Port forwarding is not automatic: forward `PeerPort` on the router by hand.
 
+Last, the daemon puts the saved torrents back, in their order, with the save directories, the time they were added and the pauses they had. A torrent with saved metainfo needs no peer for its metadata. A completed torrent seeds at once, without checking its data again; if its files are gone from the disk, it stops with the error "files are missing", and nothing is downloaded until it is resumed. A saved torrent that cannot be restored (for example because its save directory is now a symbolic link) is reported with an error, and the others still start.
+
 ### Trying downloads without the API
 
 `vela-dev` runs the torrent engine and the service in one process, without the REST API. It reads the same configuration as `vela` (`-config` and the `VELA_` variables), so it cannot run next to a `vela` that uses the same `DataDir` or `PeerPort`.

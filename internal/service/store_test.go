@@ -194,13 +194,16 @@ func TestAddStoreFailureUndoes(t *testing.T) {
 	}
 }
 
+// TestAddAlreadySaved adds a torrent whose row is saved but which is not in
+// the engine, because it could not be restored: the store refuses it, and
+// the engine is put back as it was.
 func TestAddAlreadySaved(t *testing.T) {
 	eng := fake.New()
 	t.Cleanup(func() { _ = eng.Close() })
 	db := newStore(t)
 	src := magnet("stale")
 	hash := enginetest.Hash("stale")
-	if _, err := db.CreateTorrent(t.Context(), store.Torrent{InfoHash: hash, Magnet: src.Magnet, AddedAt: time.Now()}); err != nil {
+	if _, err := db.CreateTorrent(t.Context(), store.Torrent{InfoHash: hash, Magnet: src.Magnet, SavePath: "../outside", AddedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	svc, _ := newServiceWith(t, eng, db, service.Options{MaxActiveDownloads: 10})

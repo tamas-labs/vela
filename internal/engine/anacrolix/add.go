@@ -72,6 +72,12 @@ func (d *saveDirs) dir(baseDir string, _ *metainfo.Info, hash metainfo.Hash) str
 // a magnet link is in the metadata state until a peer sends the metadata, and
 // the download starts after that. Files are saved under req.SavePath. With
 // req.Paused the torrent is added as if Pause had been called right away.
+//
+// With req.Completed the files are checked once the metadata is there: for a
+// .torrent file before Add returns. If one is missing, the torrent is stopped
+// by an error that only Resume clears, and nothing is downloaded until then.
+// A complete torrent seeds at once: the piece completion database says which
+// pieces are there, so nothing is hashed again.
 func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status, error) {
 	if err := ctx.Err(); err != nil {
 		return engine.Status{}, err
@@ -79,12 +85,22 @@ func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status,
 	if err := req.Validate(); err != nil {
 		return engine.Status{}, err
 	}
-	spec, err := parseRequest(req)
+	spec, info, err := parseRequest(req)
 	if err != nil {
 		return engine.Status{}, err
 	}
 	hash := engine.InfoHash(spec.InfoHash)
 	savePath := filepath.Clean(req.SavePath)
+	addedAt := req.AddedAt
+	if addedAt.IsZero() {
+		addedAt = time.Now()
+	}
+	// The files of a .torrent file are checked now, outside the lock; those
+	// of a magnet link once the metadata is there.
+	var missing error
+	if req.Completed && info != nil {
+		missing = missingFiles(savePath, info)
+	}
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -99,6 +115,10 @@ func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status,
 		// No data moves from the start; the connections are closed below.
 		spec.DisallowDataDownload = true
 		spec.DisallowDataUpload = true
+	}
+	if missing != nil {
+		// What is missing is not downloaded again; Resume allows it.
+		spec.DisallowDataDownload = true
 	}
 	e.dirs.set(spec.InfoHash, savePath)
 	t, isNew, err := e.client.AddTorrentSpec(spec)
@@ -115,9 +135,13 @@ func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status,
 		t:           t,
 		hash:        hash,
 		savePath:    savePath,
-		addedAt:     time.Now(),
+		addedAt:     addedAt,
 		displayName: spec.DisplayName,
 		paused:      req.Paused,
+	}
+	if missing != nil {
+		ent.err = missing.Error()
+		e.logger.Error("torrent stopped", "hash", hash, "err", missing)
 	}
 	if req.Paused {
 		stopTorrent(t)
@@ -126,18 +150,27 @@ func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status,
 	e.order = append(e.order, ent)
 	// Replaces the client's default, which only logs and stops the download.
 	t.SetOnWriteChunkError(func(err error) { e.setError(ent, err) })
-	e.wg.Go(func() { downloadWhenReady(t) })
+	checkLater := req.Completed && info == nil
+	e.wg.Go(func() { e.downloadWhenReady(ent, checkLater) })
 	e.logger.Info("torrent added", "hash", hash, "name", ent.name(), "save_path", savePath)
 	return ent.status(ent.snapshot()), nil
 }
 
-// downloadWhenReady starts the download once the metadata is there. It
-// returns when the torrent is closed, at the latest when the client closes.
-func downloadWhenReady(t *torrent.Torrent) {
+// downloadWhenReady starts the download once the metadata is there; with
+// checkFiles it first checks that the files of a completed torrent are all
+// there, and stops the torrent if not. Until DownloadAll no piece is wanted,
+// so nothing is downloaded before the check. It returns when the torrent is
+// closed, at the latest when the client closes.
+func (e *Engine) downloadWhenReady(ent *entry, checkFiles bool) {
 	select {
-	case <-t.GotInfo():
-		t.DownloadAll()
-	case <-t.Closed():
+	case <-ent.t.GotInfo():
+		if checkFiles {
+			if err := missingFiles(ent.savePath, ent.t.Info()); err != nil {
+				e.setError(ent, err)
+			}
+		}
+		ent.t.DownloadAll()
+	case <-ent.t.Closed():
 	}
 }
 

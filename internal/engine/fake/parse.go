@@ -63,9 +63,17 @@ func parseBTIH(s string) (engine.InfoHash, error) {
 
 // metainfo is what the fake needs from a .torrent file.
 type metainfo struct {
-	hash engine.InfoHash
-	name string
-	size int64
+	hash  engine.InfoHash
+	name  string
+	size  int64
+	files []file
+}
+
+// file is a file of a torrent: its path under the save path, starting with
+// the torrent's name, and its length.
+type file struct {
+	path   []string
+	length int64
 }
 
 // parseTorrent reads a .torrent file: the info hash is the SHA-1 of the raw
@@ -115,36 +123,49 @@ func parseTorrent(data []byte) (metainfo, error) {
 	if pieces, _ := info["pieces"].(string); pieces == "" || len(pieces)%sha1.Size != 0 {
 		return invalid("no valid piece hashes")
 	}
-	size, err := infoSize(info)
+	files, err := infoFiles(name, info)
 	if err != nil {
 		return invalid(err.Error())
 	}
-	return metainfo{hash: sha1.Sum(rawInfo), name: name, size: size}, nil
-}
-
-// infoSize returns the length of a single-file torrent or the sum of the
-// lengths in a multi-file one.
-func infoSize(info map[string]any) (int64, error) {
-	if length, ok := info["length"].(int64); ok {
-		if length < 0 {
-			return 0, fmt.Errorf("negative length")
-		}
-		return length, nil
-	}
-	files, ok := info["files"].([]any)
-	if !ok || len(files) == 0 {
-		return 0, fmt.Errorf("neither length nor files")
-	}
 	var size int64
 	for _, f := range files {
-		file, _ := f.(map[string]any)
-		length, ok := file["length"].(int64)
-		if !ok || length < 0 {
-			return 0, fmt.Errorf("file without a valid length")
-		}
-		size += length
+		size += f.length
 	}
-	return size, nil
+	return metainfo{hash: sha1.Sum(rawInfo), name: name, size: size, files: files}, nil
+}
+
+// infoFiles returns the one file of a single-file torrent or the files of a
+// multi-file one.
+func infoFiles(name string, info map[string]any) ([]file, error) {
+	if length, ok := info["length"].(int64); ok {
+		if length < 0 {
+			return nil, fmt.Errorf("negative length")
+		}
+		return []file{{path: []string{name}, length: length}}, nil
+	}
+	list, ok := info["files"].([]any)
+	if !ok || len(list) == 0 {
+		return nil, fmt.Errorf("neither length nor files")
+	}
+	files := make([]file, 0, len(list))
+	for _, f := range list {
+		dict, _ := f.(map[string]any)
+		length, ok := dict["length"].(int64)
+		if !ok || length < 0 {
+			return nil, fmt.Errorf("file without a valid length")
+		}
+		parts, _ := dict["path"].([]any)
+		path := []string{name}
+		for _, p := range parts {
+			s, ok := p.(string)
+			if !ok {
+				return nil, fmt.Errorf("file path with a component that is not a string")
+			}
+			path = append(path, s)
+		}
+		files = append(files, file{path: path, length: length})
+	}
+	return files, nil
 }
 
 // maxDepth limits the nesting of lists and dictionaries.

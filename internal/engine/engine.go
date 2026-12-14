@@ -24,8 +24,8 @@ type Engine interface {
 	// Get returns the status of one torrent.
 	Get(ctx context.Context, hash InfoHash) (Status, error)
 
-	// List returns the status of every torrent, ordered by the time they were
-	// added, oldest first. It does not wait for the network.
+	// List returns the status of every torrent, in the order they were added
+	// to the engine. It does not wait for the network.
 	List(ctx context.Context) ([]Status, error)
 
 	// Pause stops downloading and uploading. Pausing a paused torrent is not
@@ -63,6 +63,10 @@ var (
 	// ErrInvalidInput means the request is invalid, e.g. a malformed magnet
 	// link or .torrent file, or a relative SavePath.
 	ErrInvalidInput = errors.New("invalid input")
+	// ErrFilesMissing is the reason a torrent added with
+	// AddRequest.Completed stops: some of its files are gone from the disk.
+	// Status.Error starts with its text.
+	ErrFilesMissing = errors.New("files are missing")
 )
 
 // State is the lifecycle state of a torrent.
@@ -97,6 +101,15 @@ type AddRequest struct {
 	SavePath string
 	// Paused adds the torrent without starting it.
 	Paused bool
+	// AddedAt is when the torrent was first added, for a torrent restored
+	// after a restart; zero means now. Status.AddedAt reports it.
+	AddedAt time.Time
+	// Completed says the torrent's download finished before, for a torrent
+	// restored after a restart. Once the engine has the metadata, it checks
+	// that every file is on the disk with its full length. If one is not,
+	// the engine downloads nothing: the torrent goes to StateError, with an
+	// Error that starts with the text of ErrFilesMissing.
+	Completed bool
 }
 
 // Validate checks the parts of the request that need no parsing: exactly one
@@ -141,7 +154,8 @@ type Status struct {
 	Peers int
 	// SavePath is the absolute directory the files are saved under.
 	SavePath string
-	// AddedAt is when the torrent was added to the engine.
+	// AddedAt is when the torrent was added: AddRequest.AddedAt, or the time
+	// of Add.
 	AddedAt time.Time
 	// Error describes the error that stopped the torrent; set only in
 	// StateError.

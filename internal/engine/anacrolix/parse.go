@@ -12,11 +12,13 @@ import (
 	"github.com/tamas-labs/vela/internal/engine"
 )
 
-// parseRequest turns the source of a validated request into a torrent spec.
-// Every error matches engine.ErrInvalidInput.
-func parseRequest(req engine.AddRequest) (*torrent.TorrentSpec, error) {
+// parseRequest turns the source of a validated request into a torrent spec,
+// with the info dictionary of a .torrent file (nil for a magnet link). Every
+// error matches engine.ErrInvalidInput.
+func parseRequest(req engine.AddRequest) (*torrent.TorrentSpec, *metainfo.Info, error) {
 	if req.Magnet != "" {
-		return parseMagnet(req.Magnet)
+		spec, err := parseMagnet(req.Magnet)
+		return spec, nil, err
 	}
 	return parseTorrentFile(req.Torrent)
 }
@@ -35,26 +37,26 @@ func parseMagnet(uri string) (*torrent.TorrentSpec, error) {
 	return spec, nil
 }
 
-func parseTorrentFile(data []byte) (*torrent.TorrentSpec, error) {
+func parseTorrentFile(data []byte) (*torrent.TorrentSpec, *metainfo.Info, error) {
 	mi, err := metainfo.Load(bytes.NewReader(data))
 	if err != nil {
-		return nil, fmt.Errorf("%w: .torrent file: %w", engine.ErrInvalidInput, err)
+		return nil, nil, fmt.Errorf("%w: .torrent file: %w", engine.ErrInvalidInput, err)
 	}
 	if len(mi.InfoBytes) == 0 {
-		return nil, fmt.Errorf("%w: .torrent file has no info dictionary", engine.ErrInvalidInput)
+		return nil, nil, fmt.Errorf("%w: .torrent file has no info dictionary", engine.ErrInvalidInput)
 	}
 	info, err := mi.UnmarshalInfo()
 	if err != nil {
-		return nil, fmt.Errorf("%w: .torrent file: info dictionary: %w", engine.ErrInvalidInput, err)
+		return nil, nil, fmt.Errorf("%w: .torrent file: info dictionary: %w", engine.ErrInvalidInput, err)
 	}
 	if err := validateInfo(&info); err != nil {
-		return nil, fmt.Errorf("%w: .torrent file: %w", engine.ErrInvalidInput, err)
+		return nil, nil, fmt.Errorf("%w: .torrent file: %w", engine.ErrInvalidInput, err)
 	}
 	spec, err := torrent.TorrentSpecFromMetaInfoErr(mi)
 	if err != nil {
-		return nil, fmt.Errorf("%w: .torrent file: %w", engine.ErrInvalidInput, err)
+		return nil, nil, fmt.Errorf("%w: .torrent file: %w", engine.ErrInvalidInput, err)
 	}
-	return spec, nil
+	return spec, &info, nil
 }
 
 // validateInfo rejects what the client cannot download, or would refuse

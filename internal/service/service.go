@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -56,7 +57,8 @@ type Options struct {
 //
 // Every change the user makes, and the metadata, completion and errors the
 // engine reports, are saved in the store at once, so a sudden stop loses
-// nothing. The writes run one at a time, under one lock.
+// nothing. The writes run one at a time, under one lock. New puts the saved
+// torrents back in the engine.
 type Service struct {
 	eng    engine.Engine
 	store  store.Store
@@ -86,6 +88,10 @@ type entry struct {
 	hasMeta   bool   // the metainfo
 	completed bool   // the completion time
 	lastErr   string // the last error
+
+	// broken is set for a saved torrent that could not be restored: it is
+	// not in the engine, and this is the status reported for it.
+	broken *engine.Status
 }
 
 // Source is a torrent to add: exactly one of Magnet and Torrent is set.
@@ -105,7 +111,11 @@ type Torrent struct {
 	Dir string
 }
 
-// New returns a service and starts its queue. The caller keeps ownership of
+// New returns a service and starts its queue. First it puts the torrents
+// saved in st back in eng, in their order: a paused torrent stays paused, a
+// completed one seeds, and the others go through the download queue. A
+// torrent that cannot be restored is reported in StateError (see
+// ErrNotRestored) and the others still start. The caller keeps ownership of
 // eng and st: Close closes neither.
 func New(ctx context.Context, eng engine.Engine, st store.Store, opts Options) (*Service, error) {
 	if opts.MaxActiveDownloads < 1 {
@@ -140,6 +150,9 @@ func New(ctx context.Context, eng engine.Engine, st store.Store, opts Options) (
 		torrents:  make(map[engine.InfoHash]*entry),
 		maxActive: maxActive,
 	}
+	if err := s.restore(ctx); err != nil {
+		return nil, errors.Join(err, s.closeRoot())
+	}
 	go s.poll(opts.PollInterval)
 	return s, nil
 }
@@ -171,6 +184,11 @@ func savedMaxActive(ctx context.Context, st store.Store, def int, logger *slog.L
 func (s *Service) Close() error {
 	close(s.stop)
 	<-s.done
+	return s.closeRoot()
+}
+
+// closeRoot releases the download root.
+func (s *Service) closeRoot() error {
 	if err := s.root.Close(); err != nil {
 		return fmt.Errorf("close download root: %w", err)
 	}
@@ -231,11 +249,10 @@ func (s *Service) Add(ctx context.Context, src Source, dir string) (Torrent, err
 		return Torrent{}, fmt.Errorf("save torrent: %w", err)
 	}
 
-	ent := &entry{dir: slashDir(rel), queued: queue, hasMeta: saved.HasMetaInfo}
+	ent := &entry{dir: slashDir(rel), hasMeta: saved.HasMetaInfo}
 	s.torrents[st.InfoHash] = ent
 	if queue {
-		s.queue = append(s.queue, st.InfoHash)
-		s.logger.Info("torrent queued", "hash", st.InfoHash, "name", st.Name, "position", len(s.queue))
+		s.queueLocked(st.InfoHash, st.Name)
 	}
 	return ent.torrent(st), nil
 }
@@ -245,6 +262,9 @@ func (s *Service) Add(ctx context.Context, src Source, dir string) (Torrent, err
 func (s *Service) Get(ctx context.Context, hash engine.InfoHash) (Torrent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if ent, ok := s.torrents[hash]; ok && ent.broken != nil {
+		return ent.torrent(*ent.broken), nil
+	}
 	st, err := s.eng.Get(ctx, hash)
 	if err != nil {
 		return Torrent{}, fmt.Errorf("get torrent: %w", err)
@@ -252,7 +272,8 @@ func (s *Service) Get(ctx context.Context, hash engine.InfoHash) (Torrent, error
 	return s.entryOf(hash).torrent(st), nil
 }
 
-// List returns every torrent, oldest first.
+// List returns every torrent, oldest first, with those that could not be
+// restored.
 func (s *Service) List(ctx context.Context) ([]Torrent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -263,6 +284,17 @@ func (s *Service) List(ctx context.Context) ([]Torrent, error) {
 	ts := make([]Torrent, len(sts))
 	for i, st := range sts {
 		ts[i] = s.entryOf(st.InfoHash).torrent(st)
+	}
+	n := len(ts)
+	for _, ent := range s.torrents {
+		if ent.broken != nil {
+			ts = append(ts, ent.torrent(*ent.broken))
+		}
+	}
+	if len(ts) > n {
+		// The engine keeps its torrents in the order they were restored and
+		// added; those it does not have go in by the time they were added.
+		slices.SortStableFunc(ts, func(a, b Torrent) int { return a.AddedAt.Compare(b.AddedAt) })
 	}
 	return ts, nil
 }
