@@ -52,6 +52,7 @@ MaxConnsPerTorrent: 40
 		"VELA_UNKNOWN":               "x",
 		"VELA_PEER_PORT":             "6881",
 		"VELA_MAX_CONNS_PER_TORRENT": "10",
+		"VELA_MAX_ACTIVE_DOWNLOADS":  "5",
 		"VELA_DHT":                   "false",
 	}))
 	if err != nil {
@@ -68,6 +69,7 @@ MaxConnsPerTorrent: 40
 		PeerPort:           6881,  // env over default
 		MaxConnsPerTorrent: 10,    // env over file
 		DHT:                false, // env over default
+		MaxActiveDownloads: 5,     // env over default
 	}
 	if got != want {
 		t.Errorf("Load() =\n %+v, want\n %+v", got, want)
@@ -158,6 +160,11 @@ func TestLoadInvalid(t *testing.T) {
 			name:    "MaxConnsPerTorrent below 1",
 			file:    "MaxConnsPerTorrent: 0\n",
 			wantErr: []string{"MaxConnsPerTorrent 0 is invalid, want at least 1"},
+		},
+		{
+			name:    "MaxActiveDownloads below 1",
+			file:    "MaxActiveDownloads: 0\n",
+			wantErr: []string{"MaxActiveDownloads 0 is invalid, want at least 1"},
 		},
 		{
 			name:    "DHT is not a boolean in the file",

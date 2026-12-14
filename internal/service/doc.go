@@ -5,4 +5,8 @@
 // service takes save directories relative to the root, checks them through an
 // os.Root so that neither ".." nor a symbolic link leads outside it, creates
 // the missing ones, and keeps the relative form, so the root can move later.
+//
+// The download queue lets at most MaxActiveDownloads torrents download at
+// once; seeding does not count. The rest wait paused in the engine, reported
+// as engine.StateQueued, and start first in first out when a slot frees up.
 package service

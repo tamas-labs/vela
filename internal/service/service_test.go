@@ -16,13 +16,22 @@ import (
 	"github.com/tamas-labs/vela/internal/service"
 )
 
-// newService returns a service on the fake engine with a fresh download root.
+// newService returns a service on the fake engine with a fresh download root
+// and room for 100 active downloads, so the queue stays out of the way.
 func newService(t *testing.T) (*service.Service, *fake.Engine, string) {
+	t.Helper()
+	return newServiceOpts(t, service.Options{MaxActiveDownloads: 100})
+}
+
+// newServiceOpts is newService with the given options; DownloadDir is set to
+// a fresh directory.
+func newServiceOpts(t *testing.T, opts service.Options) (*service.Service, *fake.Engine, string) {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "downloads")
 	mkdir(t, root)
+	opts.DownloadDir = root
 	eng := fake.New()
-	svc, err := service.New(eng, root)
+	svc, err := service.New(eng, opts)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -309,7 +318,7 @@ func TestListFolders(t *testing.T) {
 
 func TestNewMissingRoot(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
-	if _, err := service.New(fake.New(), missing); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := service.New(fake.New(), service.Options{DownloadDir: missing, MaxActiveDownloads: 1}); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("New() of a missing root error = %v, want ErrNotExist", err)
 	}
 	if _, err := os.Stat(missing); !errors.Is(err, fs.ErrNotExist) {
@@ -321,7 +330,7 @@ func TestRelativeRoot(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	mkdir(t, "downloads")
-	svc, err := service.New(fake.New(), "downloads")
+	svc, err := service.New(fake.New(), service.Options{DownloadDir: "downloads", MaxActiveDownloads: 1})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
