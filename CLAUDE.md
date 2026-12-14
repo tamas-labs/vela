@@ -46,7 +46,7 @@ make lint         # golangci-lint, check only
 make fmt          # golangci-lint fmt, fixes formatting
 ```
 
-Until the Makefile exists (issue #2), use `go build ./...`, `go test -race ./...` and `go vet ./...` directly.
+`make lint` and `make fmt` need golangci-lint at the version pinned in the `Makefile` (see README).
 
 ## Rules
 
@@ -65,7 +65,8 @@ Until the Makefile exists (issue #2), use `go build ./...`, `go test -race ./...
 - One issue = one branch = one PR. Branch name: `<type>/<phase>-<issue>-<slug>`, e.g. `feat/0-6-app-skeleton`, `ci/0-4-github-actions`.
 - Commits follow [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `docs:`, `build:`, `ci:`, `test:`, `refactor:`, `chore:`.
 - The PR description says what changed and why, ticks off the issue's acceptance criteria, and contains `Closes #N`. It carries the issue's labels and milestone.
-- Never merge a PR; the owner merges.
+- **Merging:** Claude merges a PR when the owner asks for it (e.g. "mehet a merge"), and only if `make lint`, `make test` and CI are green. Use a rebase merge (`gh pr merge N --rebase --delete-branch`) to keep `main` linear, then update the local `main` and check that the linked issue closed.
+- Changes that belong to no issue (e.g. this file) go in a small PR of their own, branch `<type>/<slug>`.
 - Do not widen the scope of an issue. If something else needs doing, say so and propose a follow-up issue.
 
 ## Definition of done
