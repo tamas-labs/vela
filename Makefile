@@ -3,6 +3,10 @@
 
 BINARY  := vela
 PKG     := ./cmd/vela
+# The developer CLI (engine and service without the API), for trying
+# downloads on the NAS.
+DEV_BINARY := vela-dev
+DEV_PKG    := ./cmd/vela-dev
 DIST    := dist
 
 # Version from git: the nearest tag, or the commit hash if there is none,
@@ -38,9 +42,10 @@ help: ## list the targets
 build: ## build the local binary (./vela)
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BINARY) $(PKG)
 
-build-arm64: ## build the NAS binary (dist/vela-linux-arm64)
+build-arm64: ## build the NAS binaries (dist/vela-linux-arm64, dist/vela-dev-linux-arm64)
 	@mkdir -p $(DIST)
 	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w $(LDFLAGS)" -o $(DIST)/$(BINARY)-linux-arm64 $(PKG)
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w $(LDFLAGS)" -o $(DIST)/$(DEV_BINARY)-linux-arm64 $(DEV_PKG)
 
 test: ## run the tests with the race detector (needs a C compiler)
 	CGO_ENABLED=1 $(GO) test -race -tags "$(TEST_TAGS)" ./...
@@ -54,4 +59,4 @@ fmt: ## fix the formatting (gofumpt, goimports)
 	$(GOLANGCI_LINT) fmt ./...
 
 clean: ## remove build output
-	rm -rf $(DIST) $(BINARY)
+	rm -rf $(DIST) $(BINARY) $(DEV_BINARY)
