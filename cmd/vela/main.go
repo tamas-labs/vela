@@ -9,10 +9,12 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"github.com/tamas-labs/vela/internal/config"
 	"github.com/tamas-labs/vela/internal/engine/anacrolix"
+	"github.com/tamas-labs/vela/internal/store/sqlite"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -64,6 +66,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 	logger := newLogger(stderr, cfg)
 	logger.Info("starting", "version", version, "config", cfg)
 
+	// The database comes first: a failed migration stops the daemon before
+	// the torrent client starts.
+	db, err := sqlite.Open(ctx, filepath.Join(cfg.DataDir, sqlite.FileName), logger.With("component", "store"))
+	if err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
+
 	eng, err := anacrolix.New(ctx, anacrolix.Options{
 		DataDir:            cfg.DataDir,
 		DownloadDir:        cfg.DownloadDir,
@@ -73,16 +82,27 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 		Logger:             logger.With("component", "torrent"),
 	})
 	if err != nil {
-		return fmt.Errorf("torrent client: %w", err)
+		return errors.Join(fmt.Errorf("torrent client: %w", err), closeDB(db))
 	}
 
 	<-ctx.Done()
 
 	logger.Info("stopping")
 	if err := eng.Close(); err != nil {
-		return fmt.Errorf("torrent client: %w", err)
+		return errors.Join(fmt.Errorf("torrent client: %w", err), closeDB(db))
+	}
+	if err := closeDB(db); err != nil {
+		return err
 	}
 	logger.Info("stopped")
+	return nil
+}
+
+// closeDB closes the database, after the torrent client.
+func closeDB(db *sqlite.DB) error {
+	if err := db.Close(); err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
 	return nil
 }
 

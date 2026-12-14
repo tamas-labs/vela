@@ -175,7 +175,7 @@ func TestRunStartsAndStops(t *testing.T) {
 	}
 
 	got := strings.Join(messages(stderr), ",")
-	if want := "starting,torrent client started,stopping,torrent client stopped,stopped"; got != want {
+	if want := "starting,database migrated,database opened,torrent client started,stopping,torrent client stopped,database closed,stopped"; got != want {
 		t.Fatalf("log messages = %s, want %s; log:\n%s", got, want, stderr)
 	}
 	first, _, _ := strings.Cut(stderr, "\n")
@@ -199,6 +199,45 @@ func TestRunStartsAndStops(t *testing.T) {
 	}
 	if _, err := os.Stat(vars["VELA_DATA_DIR"]); err != nil {
 		t.Errorf("DataDir was not created: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(vars["VELA_DATA_DIR"], "vela.db")); err != nil {
+		t.Errorf("the database was not created: %v", err)
+	}
+	if want := "component=store path=" + filepath.Join(vars["VELA_DATA_DIR"], "vela.db"); !strings.Contains(stderr, want) {
+		t.Errorf("log does not contain %q:\n%s", want, stderr)
+	}
+}
+
+func TestRunMigratesOnce(t *testing.T) {
+	vars := testEnv(t, nil)
+	if _, _, err := runUntilListening(t, nil, vars); err != nil {
+		t.Fatalf("first run() error = %v", err)
+	}
+	_, stderr, err := runUntilListening(t, nil, vars)
+	if err != nil {
+		t.Fatalf("second run() error = %v", err)
+	}
+	got := strings.Join(messages(stderr), ",")
+	if want := "starting,database opened,torrent client started,stopping,torrent client stopped,database closed,stopped"; got != want {
+		t.Fatalf("second run log messages = %s, want %s; log:\n%s", got, want, stderr)
+	}
+}
+
+func TestRunDatabaseCannotOpen(t *testing.T) {
+	vars := testEnv(t, nil)
+	if err := os.MkdirAll(vars["VELA_DATA_DIR"], 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vars["VELA_DATA_DIR"], "vela.db"), bytes.Repeat([]byte("not a database "), 100), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	err := run(context.Background(), nil, &stdout, &stderr, lookup(vars))
+	if err == nil || !strings.Contains(err.Error(), "database: open database") {
+		t.Fatalf("run() error = %v, want a database error", err)
+	}
+	if strings.Contains(stderr.String(), "torrent client started") {
+		t.Errorf("the torrent client started despite the database error:\n%s", stderr.String())
 	}
 }
 
@@ -237,7 +276,7 @@ func TestRunJSONLog(t *testing.T) {
 		}
 		msgs = append(msgs, rec.Msg)
 	}
-	if got, want := strings.Join(msgs, ","), "starting,torrent client started,stopping,torrent client stopped,stopped"; got != want {
+	if got, want := strings.Join(msgs, ","), "starting,database migrated,database opened,torrent client started,stopping,torrent client stopped,database closed,stopped"; got != want {
 		t.Errorf("log messages = %s, want %s", got, want)
 	}
 }
@@ -405,9 +444,11 @@ func TestShutdownOnSignal(t *testing.T) {
 			if err != nil || !strings.Contains(line, "msg=starting") {
 				t.Fatalf("first line = %q, %v; want the starting line", line, err)
 			}
-			line, err = out.ReadString('\n')
-			if err != nil || !strings.Contains(line, `msg="torrent client started"`) {
-				t.Fatalf("second line = %q, %v; want the torrent client started line", line, err)
+			// The database lines come before the torrent client's.
+			for !strings.Contains(line, `msg="torrent client started"`) {
+				if line, err = out.ReadString('\n'); err != nil {
+					t.Fatalf("reading the log up to the torrent client started line: %v", err)
+				}
 			}
 			if !listening(vars["VELA_PEER_PORT"]) {
 				t.Fatalf("the daemon does not listen on port %s", vars["VELA_PEER_PORT"])

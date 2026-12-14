@@ -37,7 +37,7 @@ cp config.example.yaml config.yaml   # config.yaml is git-ignored
 
 The daemon logs to stderr and stops on Ctrl+C (SIGINT) or SIGTERM with exit code 0; a second Ctrl+C ends it at once if the shutdown hangs. An invalid configuration stops it at startup with exit code 1 and a message naming every invalid field.
 
-At startup the torrent client listens on `PeerPort` (TCP and UDP) and opens its piece completion database, `.torrent.bolt.db` in `DataDir`. If the port is taken or the database cannot be opened (for example because another vela uses the same `DataDir`), the daemon does not start. Port forwarding is not automatic: forward `PeerPort` on the router by hand.
+At startup the daemon first opens its own database, `vela.db` in `DataDir` (SQLite), and brings its schema up to date. If the database cannot be opened, a schema migration fails (it is rolled back), or the schema is newer than this version of vela knows, the daemon does not start. Then the torrent client listens on `PeerPort` (TCP and UDP) and opens its piece completion database, `.torrent.bolt.db` in `DataDir`. If the port is taken or the database cannot be opened (for example because another vela uses the same `DataDir`), the daemon does not start. Port forwarding is not automatic: forward `PeerPort` on the router by hand.
 
 ### Trying downloads without the API
 

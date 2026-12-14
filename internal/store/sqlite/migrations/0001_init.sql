@@ -1,0 +1,2 @@
+-- The baseline of the schema version (PRAGMA user_version = 1). The tables
+-- come in the next migrations.
