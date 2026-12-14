@@ -51,6 +51,7 @@ remote() {
 	for arg in "$@"; do
 		cmd+="$(quote "$arg") "
 	done
+	# shellcheck disable=SC2029 # expanded here on purpose: cmd is already quoted for the remote shell
 	ssh "${ssh_opts[@]}" "$target" "$cmd"
 }
 
@@ -62,10 +63,12 @@ fi
 
 for bin in "${BINARIES[@]}"; do
 	echo "==> uploading $bin"
+	# shellcheck disable=SC2016 # $1 is for the remote sh
 	remote sh -c 'cat > "$1"' sh "$NAS_DIR/$bin.new" <"dist/$bin-linux-arm64"
 done
 
 echo "==> installing"
+# shellcheck disable=SC2016 # the script runs in the remote sh
 remote sh -c '
 	set -e
 	cd "$1"

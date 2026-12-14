@@ -53,7 +53,7 @@ deploy() {
 }
 
 # 1. Missing variables are reported.
-if out="$(NAS_USER=admin "$work/tree/scripts/deploy.sh" 2>&1)"; then
+if out="$(env -u NAS_HOST NAS_USER=admin "$work/tree/scripts/deploy.sh" 2>&1)"; then
 	fail "deploy.sh without NAS_HOST succeeded"
 fi
 grep -q "set NAS_HOST" <<<"$out" || fail "no NAS_HOST message: $out"
