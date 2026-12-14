@@ -26,6 +26,8 @@ The version comes from `git describe --tags --always --dirty`:
 
 Binaries are built with `CGO_ENABLED=0`.
 
+`scripts/deploy.sh` builds the NAS binaries and copies them to the NAS over SSH (`NAS_HOST=nas.local NAS_USER=admin scripts/deploy.sh`). The steps on the NAS are in [deploy/synology/README.md](deploy/synology/README.md). Its test, `bash scripts/deploy_test.sh`, runs without a NAS.
+
 ## Run
 
 ```sh

@@ -1,0 +1,127 @@
+# Running vela on the Synology NAS
+
+Manual steps for the first run on the DS218play (DSM 7.4). They put the binaries on the NAS and run them by hand. Starting vela at boot as a service comes later, in phase 4.
+
+The layout on the NAS:
+
+```
+/volume1/apps/vela/        # owned by your admin user; vela cannot change the binaries
+├── vela                   # the daemon
+├── vela-dev               # the developer CLI (engine without the API)
+├── config.yaml            # optional: the defaults are the NAS paths
+└── data/                  # owned by vela: piece completion, later the database
+/volume1/downloads/        # the "downloads" shared folder, the download root
+```
+
+## 1. Enable SSH
+
+In DSM: **Control Panel → Terminal & SNMP → Terminal**, tick **Enable SSH service**, and apply. Then log in with an administrator account:
+
+```sh
+ssh admin@nas.local
+```
+
+Here `admin` and `nas.local` stand for your administrator account and the NAS's address.
+
+## 2. The `downloads` shared folder
+
+**Control Panel → Shared Folder → Create**: name `downloads`, on volume 1, so its path is `/volume1/downloads`.
+
+vela does not create this folder and does not start without it. If the volume is missing or not mounted, it would otherwise write the downloads to the system disk.
+
+## 3. The `vela` user
+
+**Control Panel → User & Group → User → Create**:
+
+- **Name:** `vela`, with a long random password; nobody logs in with it.
+- **Groups:** only `users`, not `administrators`.
+- **Shared folder permissions:** read/write on `downloads`, no access to the others.
+- **Applications:** deny all (File Station, SMB, etc.).
+
+## 4. The install directory
+
+Over SSH, as the administrator:
+
+```sh
+sudo mkdir -p /volume1/apps/vela/data
+sudo chown "$(id -un)" /volume1/apps/vela      # you deploy the binaries
+sudo chmod 755 /volume1/apps/vela
+sudo chown vela /volume1/apps/vela/data        # vela writes its state here
+sudo chmod 750 /volume1/apps/vela/data
+uname -m                                       # expected: aarch64
+```
+
+## 5. Deploy
+
+On the development machine, from the repository root:
+
+```sh
+NAS_HOST=nas.local NAS_USER=admin scripts/deploy.sh
+```
+
+The script:
+
+- builds `dist/vela-linux-arm64` and `dist/vela-dev-linux-arm64`;
+- uploads them to `/volume1/apps/vela` as `vela` and `vela-dev`;
+- prints the NAS's architecture and `vela --version`.
+
+`NAS_PORT` (default 22) and `NAS_DIR` (default `/volume1/apps/vela`) change the target.
+
+The script uses one SSH connection, so the password is asked for once. It can be run again at any time. A running vela keeps its old binary until it restarts.
+
+The upload goes through `ssh … cat`, not `scp`, so the SFTP service of DSM can stay off.
+
+With an SSH key, no password is asked at all. The key goes in `~/.ssh/authorized_keys` of the admin user, which needs **Control Panel → User & Group → Advanced → Enable user home service**.
+
+## 6. First run
+
+On the NAS:
+
+```sh
+cd /volume1/apps/vela
+./vela --version
+sudo -u vela ./vela        # the defaults are the NAS paths, no config needed
+```
+
+The log goes to the terminal:
+
+- `starting` with the version and the configuration;
+- then `torrent client started` with the peer port.
+
+Ctrl+C stops it with the line `stopped`, and `echo $?` prints `0`.
+
+To change a setting, copy `config.example.yaml` to `/volume1/apps/vela/config.yaml`, edit it, and run `sudo -u vela ./vela --config config.yaml`.
+
+## 7. Idle memory (RSS)
+
+This is the baseline that later measurements are compared with. Measure the idle daemon with the default settings (DHT on) after a minute:
+
+```sh
+cd /volume1/apps/vela
+sudo -u vela ./vela 2>/tmp/vela.log &
+sleep 60
+pid="$(pgrep -u vela -x vela)"
+grep -E '^(VmRSS|VmHWM)' "/proc/$pid/status"     # now / peak, in kB
+sudo kill -INT "$pid"
+tail -n 3 /tmp/vela.log                           # ends with "stopped"
+```
+
+Record the two values in `docs/0. fázis – Projekt alapok.md`, in the table of section 0.7.
+
+## 8. Trying downloads (`vela-dev`)
+
+Stop `vela` first: `vela-dev` uses the same `DataDir` and peer port. For example, with a Debian installer image:
+
+```sh
+cd /volume1/apps/vela
+sudo -u vela ./vela-dev -dest Teszt/Egy "magnet:?xt=urn:btih:..."
+sha256sum /volume1/downloads/Teszt/Egy/*.iso   # compare with Debian's SHA256SUMS
+```
+
+`vela-dev`:
+
+- prints a status line every second;
+- ends with `complete in …` and `peak RSS …`;
+- takes several magnet links or `.torrent` files, for the test with three downloads at once.
+
+See the README of the repository for its flags.
