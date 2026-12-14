@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -223,7 +224,10 @@ func TestEnsureDirs(t *testing.T) {
 	root := t.TempDir()
 	cfg := Defaults()
 	cfg.DataDir = filepath.Join(root, "a", "data")
-	cfg.DownloadDir = filepath.Join(root, "b", "downloads")
+	cfg.DownloadDir = filepath.Join(root, "downloads")
+	if err := os.Mkdir(cfg.DownloadDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := cfg.EnsureDirs(); err != nil {
 		t.Fatalf("EnsureDirs() error = %v", err)
@@ -251,30 +255,70 @@ func TestEnsureDirsInvalid(t *testing.T) {
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-
 	readOnly := filepath.Join(root, "read-only")
 	if err := os.Mkdir(readOnly, 0o500); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(readOnly, 0o700) })
+	missing := filepath.Join(root, "missing")
 
-	cfg := Defaults()
-	cfg.DataDir = filepath.Join(file, "data") // parent is a regular file
-	cfg.DownloadDir = readOnly
+	tests := []struct {
+		name        string
+		dataDir     string
+		downloadDir string
+		want        string
+		skipRoot    bool // root can write to a read-only directory
+	}{
+		{
+			name:        "DataDir parent is a file",
+			dataDir:     filepath.Join(file, "data"),
+			downloadDir: root,
+			want:        "DataDir: create " + filepath.Join(file, "data"),
+		},
+		{
+			name:        "DataDir read-only",
+			dataDir:     readOnly,
+			downloadDir: root,
+			want:        "DataDir: " + readOnly + " is not writable",
+			skipRoot:    true,
+		},
+		{
+			name:        "DownloadDir missing",
+			dataDir:     filepath.Join(root, "data"),
+			downloadDir: missing,
+			want:        "DownloadDir: " + missing + " does not exist; create it",
+		},
+		{
+			name:        "DownloadDir is a file",
+			dataDir:     filepath.Join(root, "data"),
+			downloadDir: file,
+			want:        "DownloadDir: " + file + " is not a directory",
+		},
+		{
+			name:        "DownloadDir read-only",
+			dataDir:     filepath.Join(root, "data"),
+			downloadDir: readOnly,
+			want:        "DownloadDir: " + readOnly + " is not writable",
+			skipRoot:    true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.skipRoot && os.Geteuid() == 0 {
+				t.Skip("root can write to a read-only directory")
+			}
+			cfg := Defaults()
+			cfg.DataDir, cfg.DownloadDir = tt.dataDir, tt.downloadDir
+			err := cfg.EnsureDirs()
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("EnsureDirs() error = %v, want one containing %q", err, tt.want)
+			}
+		})
+	}
 
-	err := cfg.EnsureDirs()
-	if err == nil {
-		t.Fatal("EnsureDirs() error = nil, want an error")
-	}
-	if !strings.Contains(err.Error(), "DataDir: create") {
-		t.Errorf("EnsureDirs() error = %q, want a DataDir create error", err)
-	}
-	if os.Geteuid() == 0 {
-		t.Log("running as root: the read-only directory is writable, skipping that check")
-		return
-	}
-	if !strings.Contains(err.Error(), "DownloadDir: "+readOnly+" is not writable") {
-		t.Errorf("EnsureDirs() error = %q, want a DownloadDir not writable error", err)
+	// A missing DownloadDir is reported, not created.
+	if _, err := os.Stat(missing); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("missing DownloadDir after EnsureDirs: Stat error = %v, want ErrNotExist", err)
 	}
 }
 

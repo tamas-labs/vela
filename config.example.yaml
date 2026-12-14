@@ -12,7 +12,8 @@ ListenAddr: ":8090"
 # The daemon's own state. Created if missing. Env: VELA_DATA_DIR
 DataDir: /volume1/apps/vela/data
 
-# Root directory of the downloads. Created if missing. Env: VELA_DOWNLOAD_DIR
+# Root directory of the downloads. Must exist (on the NAS: a shared folder);
+# the daemon does not create it. Env: VELA_DOWNLOAD_DIR
 DownloadDir: /volume1/downloads
 
 # debug, info, warn or error. Env: VELA_LOG_LEVEL

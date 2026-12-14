@@ -1,0 +1,337 @@
+package service_test
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/tamas-labs/vela/internal/engine"
+	"github.com/tamas-labs/vela/internal/engine/enginetest"
+	"github.com/tamas-labs/vela/internal/engine/fake"
+	"github.com/tamas-labs/vela/internal/service"
+)
+
+// newService returns a service on the fake engine with a fresh download root.
+func newService(t *testing.T) (*service.Service, *fake.Engine, string) {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "downloads")
+	mkdir(t, root)
+	eng := fake.New()
+	svc, err := service.New(eng, root)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	t.Cleanup(func() {
+		if err := svc.Close(); err != nil {
+			t.Errorf("Close() error = %v", err)
+		}
+		_ = eng.Close()
+	})
+	return svc, eng, root
+}
+
+func mkdir(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(path, 0o750); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func symlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeFile(t *testing.T, path string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte("foreign"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func magnet(seed string) service.Source {
+	return service.Source{Magnet: enginetest.Magnet(enginetest.Hash(seed), seed)}
+}
+
+// checkWritable fails the test unless the daemon's user can create a file in
+// dir.
+func checkWritable(t *testing.T, dir string) {
+	t.Helper()
+	fi, err := os.Stat(dir)
+	if err != nil {
+		t.Fatalf("save directory: %v", err)
+	}
+	if !fi.IsDir() {
+		t.Fatalf("save directory %s is not a directory", dir)
+	}
+	f, err := os.CreateTemp(dir, "write-check-*")
+	if err != nil {
+		t.Fatalf("save directory %s is not writable: %v", dir, err)
+	}
+	_ = f.Close()
+	_ = os.Remove(f.Name())
+}
+
+func TestAddSaveDir(t *testing.T) {
+	svc, eng, root := newService(t)
+
+	// Next to the root, as a volume's other shared folder would be.
+	outside := filepath.Join(filepath.Dir(root), "outside")
+	mkdir(t, outside)
+	mkdir(t, filepath.Join(root, "Media", "Filmek"))
+	symlink(t, outside, filepath.Join(root, "out"))
+	symlink(t, "../outside", filepath.Join(root, "rel-out"))
+	symlink(t, "Media/Filmek", filepath.Join(root, "inside-link"))
+	writeFile(t, filepath.Join(root, "file"))
+
+	accepted := []struct {
+		dir  string
+		want string // the stored relative directory
+	}{
+		{"", ""},
+		{".", ""},
+		{"Filmek", "Filmek"},
+		{"Sorozatok/X/S01", "Sorozatok/X/S01"},
+		{"Filmek/", "Filmek"},
+		{"./Zene//Album", "Zene/Album"},
+		{"Filmek/../Sorozatok", "Sorozatok"},
+		{"Media/Filmek", "Media/Filmek"},
+		{"Nevek ékezettel/Á", "Nevek ékezettel/Á"},
+	}
+	for _, tt := range accepted {
+		t.Run("accept "+tt.dir, func(t *testing.T) {
+			got, err := svc.Add(t.Context(), magnet("accept "+tt.dir), tt.dir)
+			if err != nil {
+				t.Fatalf("Add(%q) error = %v", tt.dir, err)
+			}
+			if got.Dir != tt.want {
+				t.Errorf("Add(%q) Dir = %q, want %q", tt.dir, got.Dir, tt.want)
+			}
+			wantPath := filepath.Join(root, filepath.FromSlash(tt.want))
+			if got.SavePath != wantPath {
+				t.Errorf("Add(%q) SavePath = %q, want %q", tt.dir, got.SavePath, wantPath)
+			}
+			checkWritable(t, wantPath)
+		})
+	}
+
+	rejected := []struct {
+		dir  string
+		want string // in the error message
+	}{
+		{"../etc", "leads outside"},
+		{"/etc", "is absolute"},
+		{"Filmek/../../x", "leads outside"},
+		{"..", "leads outside"},
+		{"../downloads/Filmek", "leads outside"}, // back in, but through the parent
+		{"out", "out is a symbolic link"},        // to outside the root
+		{"out/sub", "out is a symbolic link"},
+		{"rel-out/sub", "rel-out is a symbolic link"},
+		{"inside-link", "inside-link is a symbolic link"}, // refused even inside the root
+		{"inside-link/new", "inside-link is a symbolic link"},
+		{"file", "file is not a directory"},
+		{"file/sub", "file is not a directory"},
+		{"a\x00b", "NUL byte"},
+	}
+	torrents, err := eng.List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := len(torrents)
+	for _, tt := range rejected {
+		t.Run("reject "+tt.dir, func(t *testing.T) {
+			_, err := svc.Add(t.Context(), magnet("reject "+tt.dir), tt.dir)
+			if !errors.Is(err, service.ErrInvalidPath) {
+				t.Fatalf("Add(%q) error = %v, want ErrInvalidPath", tt.dir, err)
+			}
+			if !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("Add(%q) error = %q, want it to contain %q", tt.dir, err, tt.want)
+			}
+		})
+	}
+
+	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+		t.Errorf("directory outside the root: entries %v, error %v; want it untouched", entries, err)
+	}
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(root), "x")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Filmek/../../x was created next to the root (Lstat error = %v)", err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "Media", "Filmek", "new")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a directory was created through a symbolic link (Lstat error = %v)", err)
+	}
+	torrents, err = eng.List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(torrents) != before {
+		t.Errorf("the engine has %d torrents, want %d: a rejected one was added", len(torrents), before)
+	}
+}
+
+func TestAddCreatesMissingDirs(t *testing.T) {
+	svc, _, root := newService(t)
+
+	if _, err := svc.Add(t.Context(), magnet("deep"), "Sorozatok/Valami/S01"); err != nil {
+		t.Fatalf("Add() error = %v", err)
+	}
+	for _, dir := range []string{"Sorozatok", "Sorozatok/Valami", "Sorozatok/Valami/S01"} {
+		path := filepath.Join(root, filepath.FromSlash(dir))
+		checkWritable(t, path)
+		fi, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if perm := fi.Mode().Perm(); perm&0o700 != 0o700 {
+			t.Errorf("%s has mode %v, want the owner to have rwx", dir, perm)
+		}
+	}
+
+	// An existing directory is used as it is.
+	if _, err := svc.Add(t.Context(), magnet("second"), "Sorozatok/Valami/S01"); err != nil {
+		t.Fatalf("Add() to an existing directory error = %v", err)
+	}
+}
+
+func TestAddKeepsRelativeDir(t *testing.T) {
+	svc, _, root := newService(t)
+	ctx := t.Context()
+
+	first, err := svc.Add(ctx, magnet("one"), "Filmek")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := service.Source{}
+	src.Torrent, _ = enginetest.Torrent("two.iso", 1<<20)
+	second, err := svc.Add(ctx, src, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := svc.Get(ctx, first.InfoHash)
+	if err != nil {
+		t.Fatalf("Get() error = %v", err)
+	}
+	if got.Dir != "Filmek" || got.SavePath != filepath.Join(root, "Filmek") {
+		t.Errorf("Get() Dir, SavePath = %q, %q; want %q, %q", got.Dir, got.SavePath, "Filmek", filepath.Join(root, "Filmek"))
+	}
+
+	list, err := svc.List(ctx)
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	var dirs []string
+	for _, tr := range list {
+		dirs = append(dirs, tr.InfoHash.String()+"="+tr.Dir)
+	}
+	want := []string{first.InfoHash.String() + "=Filmek", second.InfoHash.String() + "="}
+	if !slices.Equal(dirs, want) {
+		t.Errorf("List() dirs = %q, want %q", dirs, want)
+	}
+
+	// Adding the same torrent again fails and keeps its directory.
+	if _, err := svc.Add(ctx, magnet("one"), "Máshova"); !errors.Is(err, engine.ErrAlreadyExists) {
+		t.Fatalf("Add() of a duplicate error = %v, want ErrAlreadyExists", err)
+	}
+	if got, err := svc.Get(ctx, first.InfoHash); err != nil || got.Dir != "Filmek" {
+		t.Errorf("Get() after a duplicate Add = %q, %v; want Dir %q", got.Dir, err, "Filmek")
+	}
+}
+
+func TestEngineErrors(t *testing.T) {
+	svc, _, _ := newService(t)
+	ctx := t.Context()
+
+	if _, err := svc.Add(ctx, service.Source{Magnet: "magnet:?xt=urn:btih:nope"}, "Filmek"); !errors.Is(err, engine.ErrInvalidInput) {
+		t.Errorf("Add() of a bad magnet error = %v, want ErrInvalidInput", err)
+	}
+	if _, err := svc.Add(ctx, service.Source{}, "Filmek"); !errors.Is(err, engine.ErrInvalidInput) {
+		t.Errorf("Add() with no source error = %v, want ErrInvalidInput", err)
+	}
+	if _, err := svc.Get(ctx, enginetest.Hash("missing")); !errors.Is(err, engine.ErrNotFound) {
+		t.Errorf("Get() of a missing torrent error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestListFolders(t *testing.T) {
+	svc, _, root := newService(t)
+	ctx := t.Context()
+
+	for _, dir := range []string{"Filmek", "Sorozatok/X/S01", "Sorozatok/Y", "Zene", ".hidden", "@eaDir", "#recycle", "Sorozatok/@eaDir"} {
+		mkdir(t, filepath.Join(root, filepath.FromSlash(dir)))
+	}
+	writeFile(t, filepath.Join(root, "notes.txt"))
+	symlink(t, "Filmek", filepath.Join(root, "link"))
+	symlink(t, filepath.Dir(root), filepath.Join(root, "out"))
+
+	tests := []struct {
+		dir  string
+		want []string
+	}{
+		{"", []string{"Filmek", "Sorozatok", "Zene"}},
+		{".", []string{"Filmek", "Sorozatok", "Zene"}},
+		{"Sorozatok", []string{"X", "Y"}},
+		{"Sorozatok/X/", []string{"S01"}},
+		{"Sorozatok/X/S01", []string{}},
+	}
+	for _, tt := range tests {
+		got, err := svc.ListFolders(ctx, tt.dir)
+		if err != nil {
+			t.Errorf("ListFolders(%q) error = %v", tt.dir, err)
+			continue
+		}
+		if got == nil || !slices.Equal(got, tt.want) {
+			t.Errorf("ListFolders(%q) = %#v, want %#v", tt.dir, got, tt.want)
+		}
+	}
+
+	for _, dir := range []string{"..", "/", "../downloads", "Filmek/../..", "link", "out", "notes.txt"} {
+		if _, err := svc.ListFolders(ctx, dir); !errors.Is(err, service.ErrInvalidPath) {
+			t.Errorf("ListFolders(%q) error = %v, want ErrInvalidPath", dir, err)
+		}
+	}
+	if _, err := svc.ListFolders(ctx, "Hiányzik"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("ListFolders() of a missing directory error = %v, want ErrNotExist", err)
+	}
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := svc.ListFolders(cancelled, ""); !errors.Is(err, context.Canceled) {
+		t.Errorf("ListFolders() with a cancelled context error = %v, want context.Canceled", err)
+	}
+}
+
+func TestNewMissingRoot(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
+	if _, err := service.New(fake.New(), missing); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("New() of a missing root error = %v, want ErrNotExist", err)
+	}
+	if _, err := os.Stat(missing); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("New() created the missing root (Stat error = %v)", err)
+	}
+}
+
+func TestRelativeRoot(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	mkdir(t, "downloads")
+	svc, err := service.New(fake.New(), "downloads")
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	got, err := svc.Add(t.Context(), magnet("relative"), "Filmek")
+	if err != nil {
+		t.Fatalf("Add() error = %v", err)
+	}
+	if want := filepath.Join(dir, "downloads", "Filmek"); got.SavePath != want {
+		t.Errorf("SavePath = %q, want the absolute %q", got.SavePath, want)
+	}
+}
