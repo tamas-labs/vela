@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/tamas-labs/vela/internal/config"
+	"github.com/tamas-labs/vela/internal/engine/anacrolix"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -19,6 +20,9 @@ var version = "dev"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// After the first signal the default handling returns, so a second
+	// Ctrl+C ends the process even if the shutdown hangs.
+	context.AfterFunc(ctx, stop)
 	err := run(ctx, os.Args[1:], os.Stdout, os.Stderr, os.LookupEnv)
 	stop()
 	if err != nil {
@@ -60,8 +64,24 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 	logger := newLogger(stderr, cfg)
 	logger.Info("starting", "version", version, "config", cfg)
 
+	eng, err := anacrolix.New(ctx, anacrolix.Options{
+		DataDir:            cfg.DataDir,
+		DownloadDir:        cfg.DownloadDir,
+		PeerPort:           cfg.PeerPort,
+		MaxConnsPerTorrent: cfg.MaxConnsPerTorrent,
+		DHT:                cfg.DHT,
+		Logger:             logger.With("component", "torrent"),
+	})
+	if err != nil {
+		return fmt.Errorf("torrent client: %w", err)
+	}
+
 	<-ctx.Done()
 
+	logger.Info("stopping")
+	if err := eng.Close(); err != nil {
+		return fmt.Errorf("torrent client: %w", err)
+	}
 	logger.Info("stopped")
 	return nil
 }

@@ -12,6 +12,11 @@ LDFLAGS := -X main.version=$(VERSION)
 
 GO ?= go
 
+# The race detector needs cgo, and with cgo anacrolix would link the C libutp
+# and SQLite. These tags keep the test binary on the same pure Go code as the
+# CGO_ENABLED=0 release build.
+TEST_TAGS := nosqlite purego_utp
+
 # golangci-lint v2, pinned in .golangci-lint-version (CI reads the same file).
 # Install it as described in the README.
 GOLANGCI_LINT_VERSION := $(shell cat .golangci-lint-version)
@@ -38,7 +43,7 @@ build-arm64: ## build the NAS binary (dist/vela-linux-arm64)
 	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w $(LDFLAGS)" -o $(DIST)/$(BINARY)-linux-arm64 $(PKG)
 
 test: ## run the tests with the race detector (needs a C compiler)
-	CGO_ENABLED=1 $(GO) test -race ./...
+	CGO_ENABLED=1 $(GO) test -race -tags "$(TEST_TAGS)" ./...
 
 lint: ## check the code without changing it (golangci-lint)
 	@$(check_golangci_lint)

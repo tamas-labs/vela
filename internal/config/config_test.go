@@ -42,12 +42,16 @@ func TestLoadPrecedence(t *testing.T) {
 ListenAddr: "127.0.0.1:9000"
 LogLevel: debug
 LogFormat: json
+MaxConnsPerTorrent: 40
 `)
 	got, err := Load(path, env(map[string]string{
-		"VELA_LOG_LEVEL":    "warn",
-		"VELA_DOWNLOAD_DIR": "/srv/downloads",
-		"VELA_LOG_FORMAT":   "", // set but empty: ignored
-		"VELA_UNKNOWN":      "x",
+		"VELA_LOG_LEVEL":             "warn",
+		"VELA_DOWNLOAD_DIR":          "/srv/downloads",
+		"VELA_LOG_FORMAT":            "", // set but empty: ignored
+		"VELA_UNKNOWN":               "x",
+		"VELA_PEER_PORT":             "6881",
+		"VELA_MAX_CONNS_PER_TORRENT": "10",
+		"VELA_DHT":                   "false",
 	}))
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
@@ -59,6 +63,10 @@ LogFormat: json
 		DownloadDir: "/srv/downloads",   // env over default
 		LogLevel:    "warn",             // env over file
 		LogFormat:   "json",             // empty env leaves the file value
+
+		PeerPort:           6881,  // env over default
+		MaxConnsPerTorrent: 10,    // env over file
+		DHT:                false, // env over default
 	}
 	if got != want {
 		t.Errorf("Load() =\n %+v, want\n %+v", got, want)
@@ -136,13 +144,48 @@ func TestLoadInvalid(t *testing.T) {
 			wantErr: []string{"DataDir is empty", "DownloadDir is empty"},
 		},
 		{
+			name:    "PeerPort out of range",
+			file:    "PeerPort: 0\n",
+			wantErr: []string{"PeerPort 0 is invalid, want 1-65535"},
+		},
+		{
+			name:    "PeerPort too large in the env",
+			env:     map[string]string{"VELA_PEER_PORT": "65536"},
+			wantErr: []string{"PeerPort 65536 is invalid"},
+		},
+		{
+			name:    "MaxConnsPerTorrent below 1",
+			file:    "MaxConnsPerTorrent: 0\n",
+			wantErr: []string{"MaxConnsPerTorrent 0 is invalid, want at least 1"},
+		},
+		{
+			name:    "DHT is not a boolean in the file",
+			file:    "DHT: maybe\n",
+			wantErr: []string{"parse config file"},
+		},
+		{
+			name: "env values that do not parse",
+			env: map[string]string{
+				"VELA_PEER_PORT":             "http",
+				"VELA_MAX_CONNS_PER_TORRENT": "1.5",
+				"VELA_DHT":                   "on",
+			},
+			wantErr: []string{
+				`VELA_PEER_PORT "http" is not an integer`,
+				`VELA_MAX_CONNS_PER_TORRENT "1.5" is not an integer`,
+				`VELA_DHT "on" is not a boolean`,
+			},
+		},
+		{
 			name: "every invalid field is reported",
 			env: map[string]string{
-				"VELA_LISTEN_ADDR": "nope",
-				"VELA_LOG_LEVEL":   "loud",
-				"VELA_LOG_FORMAT":  "xml",
+				"VELA_LISTEN_ADDR":           "nope",
+				"VELA_LOG_LEVEL":             "loud",
+				"VELA_LOG_FORMAT":            "xml",
+				"VELA_PEER_PORT":             "-1",
+				"VELA_MAX_CONNS_PER_TORRENT": "0",
 			},
-			wantErr: []string{"ListenAddr", "LogLevel", "LogFormat"},
+			wantErr: []string{"ListenAddr", "LogLevel", "LogFormat", "PeerPort", "MaxConnsPerTorrent"},
 		},
 	}
 
@@ -264,7 +307,7 @@ func configFields() []reflect.StructField {
 func TestEveryFieldHasEnvVar(t *testing.T) {
 	var cfg Config
 	vars := envVars(&cfg)
-	byField := make(map[*string]string, len(vars))
+	byField := make(map[any]string, len(vars))
 	for _, v := range vars {
 		byField[v.field] = v.name
 	}
@@ -275,7 +318,7 @@ func TestEveryFieldHasEnvVar(t *testing.T) {
 	}
 	val := reflect.ValueOf(&cfg).Elem()
 	for i, f := range fields {
-		name, ok := byField[val.Field(i).Addr().Interface().(*string)]
+		name, ok := byField[val.Field(i).Addr().Interface()]
 		if !ok {
 			t.Errorf("field %s has no environment variable", f.Name)
 			continue
@@ -286,16 +329,51 @@ func TestEveryFieldHasEnvVar(t *testing.T) {
 	}
 }
 
-// upperSnake turns ListenAddr into LISTEN_ADDR.
+// upperSnake turns ListenAddr into LISTEN_ADDR and keeps an acronym such as
+// DHT together.
 func upperSnake(s string) string {
 	var b strings.Builder
-	for i, r := range s {
-		if i > 0 && r >= 'A' && r <= 'Z' {
+	prevLower := false
+	for _, r := range s {
+		upper := r >= 'A' && r <= 'Z'
+		if upper && prevLower {
 			b.WriteByte('_')
 		}
 		b.WriteRune(r)
+		prevLower = !upper
 	}
 	return strings.ToUpper(b.String())
+}
+
+func TestUpperSnake(t *testing.T) {
+	for in, want := range map[string]string{
+		"ListenAddr":         "LISTEN_ADDR",
+		"MaxConnsPerTorrent": "MAX_CONNS_PER_TORRENT",
+		"DHT":                "DHT",
+	} {
+		if got := upperSnake(in); got != want {
+			t.Errorf("upperSnake(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestEnvVarTypes makes sure every field type that envVars uses can be set.
+func TestEnvVarTypes(t *testing.T) {
+	var cfg Config
+	for _, v := range envVars(&cfg) {
+		var val string
+		switch v.field.(type) {
+		case *int:
+			val = "1"
+		case *bool:
+			val = "true"
+		default:
+			val = "x"
+		}
+		if err := v.set(val); err != nil {
+			t.Errorf("%s: set(%q) error = %v", v.name, val, err)
+		}
+	}
 }
 
 // TestLogValueHasEveryField makes sure a new field shows up in the startup log line.

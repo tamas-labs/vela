@@ -6,12 +6,12 @@ Status: early development (phase 0, project foundations). The plan is in [docs/]
 
 ## Build
 
-Requires Go (the version is pinned in `go.mod`), `make` and git. `make test` uses the race detector, which also needs a C compiler (e.g. `build-essential`). `make lint` and `make fmt` need golangci-lint, see [Lint and formatting](#lint-and-formatting).
+Requires Go (the version is pinned in `go.mod`), `make` and git. `make test` uses the race detector, which also needs a C compiler (e.g. `build-essential`). Run the tests through `make test`: with cgo on, anacrolix/torrent would link the C libutp and SQLite, so `make test` sets the build tags `nosqlite purego_utp` and the tests run the same pure Go code as the `CGO_ENABLED=0` release binary. A plain `go test -race ./...` fails `TestReleaseCode`. `make lint` and `make fmt` need golangci-lint, see [Lint and formatting](#lint-and-formatting).
 
 ```sh
 make build         # ./vela for this machine
 make build-arm64   # dist/vela-linux-arm64, static binary for the NAS
-make test          # go test -race ./...
+make test          # go test -race ./... with the release build tags
 make lint          # check only
 make fmt           # fix formatting
 make clean         # remove dist/ and ./vela
@@ -33,7 +33,9 @@ cp config.example.yaml config.yaml   # config.yaml is git-ignored
 ./vela --config config.yaml
 ```
 
-The daemon logs to stderr and stops on Ctrl+C (SIGINT) or SIGTERM with exit code 0. An invalid configuration stops it at startup with exit code 1 and a message naming every invalid field.
+The daemon logs to stderr and stops on Ctrl+C (SIGINT) or SIGTERM with exit code 0; a second Ctrl+C ends it at once if the shutdown hangs. An invalid configuration stops it at startup with exit code 1 and a message naming every invalid field.
+
+At startup the torrent client listens on `PeerPort` (TCP and UDP) and opens its piece completion database, `.torrent.bolt.db` in `DataDir`. If the port is taken or the database cannot be opened (for example because another vela uses the same `DataDir`), the daemon does not start. Port forwarding is not automatic: forward `PeerPort` on the router by hand.
 
 ## Configuration
 
@@ -46,6 +48,9 @@ Every field is optional. Order of precedence: built-in defaults < the YAML file 
 | `DownloadDir` | `VELA_DOWNLOAD_DIR` | `/volume1/downloads` | root directory of the downloads |
 | `LogLevel` | `VELA_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
 | `LogFormat` | `VELA_LOG_FORMAT` | `text` | `text` or `json` |
+| `PeerPort` | `VELA_PEER_PORT` | `51413` | TCP and UDP port of the BitTorrent protocol; forward it on the router |
+| `MaxConnsPerTorrent` | `VELA_MAX_CONNS_PER_TORRENT` | `25` | most peer connections per torrent; each costs memory |
+| `DHT` | `VELA_DHT` | `true` | find peers through the DHT as well as trackers (`true` or `false`) |
 
 `DataDir` and `DownloadDir` are created at startup if missing and must be writable. The defaults are the NAS paths; on a development machine point them elsewhere, e.g. `VELA_DATA_DIR=./data VELA_DOWNLOAD_DIR=/tmp/vela ./vela`.
 

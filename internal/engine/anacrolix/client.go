@@ -1,0 +1,166 @@
+package anacrolix
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"sync"
+
+	"github.com/anacrolix/torrent"
+	"github.com/anacrolix/torrent/storage"
+)
+
+// Options configures the torrent client.
+type Options struct {
+	// DataDir holds the piece completion database. It must exist.
+	DataDir string
+	// DownloadDir is the base directory of the default storage. Each torrent
+	// gets its own save path later; this is only the fallback.
+	DownloadDir string
+	// PeerPort is the TCP and UDP port of the BitTorrent protocol. 0 picks a
+	// free port (tests); Port reports the one in use.
+	PeerPort int
+	// ListenHost is the address to listen on; empty means every interface.
+	// An IPv4 address turns IPv6 off, so tests can stay on 127.0.0.1.
+	ListenHost string
+	// MaxConnsPerTorrent limits the established peer connections of one
+	// torrent.
+	MaxConnsPerTorrent int
+	// DHT enables the distributed hash table.
+	DHT bool
+	// Logger receives the client's logs; nil discards them.
+	Logger *slog.Logger
+}
+
+func (o Options) validate() error {
+	var errs []error
+	if o.DataDir == "" {
+		errs = append(errs, errors.New("DataDir is empty"))
+	}
+	if o.DownloadDir == "" {
+		errs = append(errs, errors.New("DownloadDir is empty"))
+	}
+	if o.PeerPort < 0 || o.PeerPort > 65535 {
+		errs = append(errs, fmt.Errorf("PeerPort %d is out of range", o.PeerPort))
+	}
+	if o.MaxConnsPerTorrent < 1 {
+		errs = append(errs, fmt.Errorf("MaxConnsPerTorrent %d is less than 1", o.MaxConnsPerTorrent))
+	}
+	if o.ListenHost != "" && net.ParseIP(o.ListenHost) == nil {
+		errs = append(errs, fmt.Errorf("ListenHost %q is not an IP address", o.ListenHost))
+	}
+	return errors.Join(errs...)
+}
+
+// Engine runs an anacrolix/torrent client. The torrent operations of the
+// engine.Engine interface are added by the following issues.
+type Engine struct {
+	client  *torrent.Client
+	storage storage.ClientImplCloser
+	logger  *slog.Logger
+
+	closeOnce sync.Once
+	closeErr  error
+}
+
+// New starts the client: it opens the piece completion database in DataDir
+// and listens on PeerPort. ctx is checked before each step; starting the
+// client itself cannot be cancelled. Close releases everything.
+func New(ctx context.Context, opts Options) (*Engine, error) {
+	if err := opts.validate(); err != nil {
+		return nil, fmt.Errorf("torrent client options: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+
+	// The piece completion database is opened explicitly. The anacrolix
+	// default depends on build tags and falls back to an in-memory map with
+	// only a warning; after a restart every piece would be hashed again.
+	completion, err := storage.NewBoltPieceCompletion(opts.DataDir)
+	if err != nil {
+		return nil, fmt.Errorf("open piece completion database in %s: %w", opts.DataDir, err)
+	}
+	store := storage.NewFileOpts(storage.NewFileClientOpts{
+		ClientBaseDir:   opts.DownloadDir,
+		PieceCompletion: completion,
+		// Classic file I/O instead of mmap: mapped pages count towards the
+		// RSS of the daemon, and a file changed by another process on the
+		// NAS (SMB, indexing) would crash it with SIGBUS.
+		DisableMmap: true,
+		Logger:      logger,
+	})
+	if err := ctx.Err(); err != nil {
+		return nil, errors.Join(err, closeStorage(store))
+	}
+
+	client, err := torrent.NewClient(clientConfig(opts, store, logger))
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("start torrent client: %w", err), closeStorage(store))
+	}
+
+	e := &Engine{client: client, storage: store, logger: logger}
+	logger.Info("torrent client started", "port", e.Port(), "dht", opts.DHT)
+	return e, nil
+}
+
+// clientConfig builds the anacrolix configuration from opts.
+func clientConfig(opts Options, store storage.ClientImpl, logger *slog.Logger) *torrent.ClientConfig {
+	cfg := torrent.NewDefaultClientConfig()
+	cfg.DefaultStorage = store
+	cfg.Slogger = logger
+
+	cfg.ListenPort = opts.PeerPort
+	if host := opts.ListenHost; host != "" {
+		cfg.ListenHost = func(string) string { return host }
+		if ip := net.ParseIP(host); ip.To4() != nil {
+			cfg.DisableIPv6 = true
+		}
+	}
+	// Port forwarding (UPnP, NAT-PMP) is configured by hand on the router.
+	cfg.NoDefaultPortForwarding = true
+
+	// Keep uploading after a torrent is complete.
+	cfg.Seed = true
+
+	cfg.EstablishedConnsPerTorrent = opts.MaxConnsPerTorrent
+	cfg.HalfOpenConnsPerTorrent = min(cfg.HalfOpenConnsPerTorrent, opts.MaxConnsPerTorrent)
+
+	cfg.NoDHT = !opts.DHT
+	return cfg
+}
+
+// Port returns the BitTorrent port the client listens on.
+func (e *Engine) Port() int {
+	return e.client.LocalPort()
+}
+
+// Close stops the client, closes every peer connection and the piece
+// completion database. Calling it again returns the first result.
+func (e *Engine) Close() error {
+	e.closeOnce.Do(func() {
+		var errs []error
+		for _, err := range e.client.Close() {
+			errs = append(errs, fmt.Errorf("close torrent client: %w", err))
+		}
+		<-e.client.Closed()
+		// The client does not close a storage it was given.
+		errs = append(errs, closeStorage(e.storage))
+		e.closeErr = errors.Join(errs...)
+		e.logger.Info("torrent client stopped")
+	})
+	return e.closeErr
+}
+
+func closeStorage(s storage.ClientImplCloser) error {
+	if err := s.Close(); err != nil {
+		return fmt.Errorf("close piece completion database: %w", err)
+	}
+	return nil
+}

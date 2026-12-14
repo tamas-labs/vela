@@ -41,16 +41,16 @@ Dependencies point one way: `api` → `service` → `engine` / `store`. The serv
 ```sh
 make build        # local binary
 make build-arm64  # dist/vela-linux-arm64 for the NAS
-make test         # go test -race ./... (the race detector needs a C compiler)
+make test         # go test -race ./... with the release build tags (the race detector needs a C compiler)
 make lint         # golangci-lint, check only
 make fmt          # golangci-lint fmt, fixes formatting
 ```
 
-`make lint` and `make fmt` need golangci-lint at the version pinned in `.golangci-lint-version` (see README). CI (`.github/workflows/ci.yml`) runs `go vet`, golangci-lint, `go test -race` and `make build-arm64` on every PR and on `main`.
+`make lint` and `make fmt` need golangci-lint at the version pinned in `.golangci-lint-version` (see README). CI (`.github/workflows/ci.yml`) runs `go vet`, golangci-lint, `make test` and `make build-arm64` on every PR and on `main`.
 
 ## Rules
 
-- **No CGO.** The binary builds with `CGO_ENABLED=0`; pick pure-Go libraries. The only cgo use is the race detector in tests.
+- **No CGO.** The binary builds with `CGO_ENABLED=0`; pick pure-Go libraries. The only cgo use is the race detector in tests; run them with `make test`, whose build tags (`nosqlite purego_utp`) keep anacrolix on the same pure Go code as the release build.
 - **New dependencies** only with a justification in the PR description (why it is needed, why this one, its license). The standard library comes first.
 - **Every change comes with tests.** The engine is mocked through the `Engine` interface with the in-memory `internal/engine/fake` (its `Update` method moves a torrent through states); tests do not touch the network. Every `Engine` implementation runs the contract test `enginetest.Run`; a behaviour the service relies on belongs there.
 - `context.Context` is the first parameter of any function that does I/O, blocks or can be cancelled.

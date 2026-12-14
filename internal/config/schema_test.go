@@ -50,7 +50,7 @@ func TestSchemaMatchesConfig(t *testing.T) {
 	var schema struct {
 		AdditionalProperties *bool `json:"additionalProperties"`
 		Properties           map[string]struct {
-			Default any `json:"default"`
+			Default json.RawMessage `json:"default"`
 		} `json:"properties"`
 	}
 	if err := json.Unmarshal(raw, &schema); err != nil {
@@ -71,8 +71,12 @@ func TestSchemaMatchesConfig(t *testing.T) {
 			t.Errorf("field %s (key %q) is missing from %s", f.Name, key, schemaPath)
 			continue
 		}
-		if want := defaults.Field(i).Interface(); prop.Default != want {
-			t.Errorf("schema default of %s = %v, want %v as in Defaults()", key, prop.Default, want)
+		want, err := json.Marshal(defaults.Field(i).Interface())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(prop.Default) != string(want) {
+			t.Errorf("schema default of %s = %s, want %s as in Defaults()", key, prop.Default, want)
 		}
 	}
 	for key := range schema.Properties {
@@ -135,6 +139,11 @@ func TestSchemaRejectsInvalid(t *testing.T) {
 		"no port":       "ListenAddr: localhost\n",
 		"empty DataDir": "DataDir: \"\"\n",
 		"wrong type":    "ListenAddr: 8090\n",
+		"PeerPort 0":    "PeerPort: 0\n",
+		"PeerPort big":  "PeerPort: 65536\n",
+		"PeerPort text": "PeerPort: \"51413\"\n",
+		"no conns":      "MaxConnsPerTorrent: 0\n",
+		"DHT string":    "DHT: \"yes\"\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := sch.Validate(yamlValue(t, content)); err == nil {

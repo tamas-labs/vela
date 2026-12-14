@@ -7,11 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -33,13 +37,16 @@ func TestMain(m *testing.M) {
 }
 
 // testEnv returns a valid environment with the directories in a temporary
-// directory, plus the extra variables.
+// directory, a free peer port and no DHT (no network traffic), plus the extra
+// variables.
 func testEnv(t *testing.T, extra map[string]string) map[string]string {
 	t.Helper()
 	root := t.TempDir()
 	vars := map[string]string{
 		"VELA_DATA_DIR":     filepath.Join(root, "data"),
 		"VELA_DOWNLOAD_DIR": filepath.Join(root, "downloads"),
+		"VELA_PEER_PORT":    strconv.Itoa(freePort(t)),
+		"VELA_DHT":          "false",
 	}
 	for k, v := range extra {
 		vars[k] = v
@@ -54,12 +61,91 @@ func lookup(vars map[string]string) config.LookupEnvFunc {
 	}
 }
 
-// cancelled returns a context that is already cancelled, so run returns right
-// after starting.
-func cancelled() context.Context {
+// freePort returns a TCP port that was free a moment ago.
+func freePort(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close() //nolint:errcheck // only the port number is needed
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+// syncBuffer is a bytes.Buffer that the daemon's goroutines can log into.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// listening reports whether something accepts TCP connections on port.
+func listening(port string) bool {
+	c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", port), time.Second)
+	if err != nil {
+		return false
+	}
+	_ = c.Close()
+	return true
+}
+
+// runUntilListening runs the daemon until it accepts connections on its peer
+// port, then cancels it like a signal would, and returns its output.
+func runUntilListening(t *testing.T, args []string, vars map[string]string) (stdout, stderr string, err error) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var outBuf, errBuf syncBuffer
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, args, &outBuf, &errBuf, lookup(vars)) }()
+
+	deadline := time.After(10 * time.Second)
+	for !listening(vars["VELA_PEER_PORT"]) {
+		select {
+		case err := <-done:
+			return outBuf.String(), errBuf.String(), fmt.Errorf("run returned before listening: %w", err)
+		case <-deadline:
+			t.Fatalf("the daemon does not listen on port %s after 10s:\n%s", vars["VELA_PEER_PORT"], errBuf.String())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 	cancel()
-	return ctx
+	select {
+	case err = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("run did not return within 10s after cancel")
+	}
+	return outBuf.String(), errBuf.String(), err
+}
+
+// messages returns the msg values of text log lines, in order.
+func messages(log string) []string {
+	var msgs []string
+	for _, line := range strings.Split(strings.TrimSpace(log), "\n") {
+		_, rest, ok := strings.Cut(line, " msg=")
+		if !ok {
+			continue
+		}
+		if msg, ok := strings.CutPrefix(rest, `"`); ok {
+			msg, _, _ = strings.Cut(msg, `"`)
+			msgs = append(msgs, msg)
+		} else {
+			msg, _, _ = strings.Cut(rest, " ")
+			msgs = append(msgs, msg)
+		}
+	}
+	return msgs
 }
 
 func TestRunVersion(t *testing.T) {
@@ -79,31 +165,33 @@ func TestRunVersion(t *testing.T) {
 
 func TestRunStartsAndStops(t *testing.T) {
 	vars := testEnv(t, nil)
-	var stdout, stderr bytes.Buffer
-	if err := run(cancelled(), nil, &stdout, &stderr, lookup(vars)); err != nil {
+	stdout, stderr, err := runUntilListening(t, nil, vars)
+	if err != nil {
 		t.Fatalf("run() error = %v", err)
 	}
 
-	lines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("got %d log lines, want 2:\n%s", len(lines), stderr.String())
+	got := strings.Join(messages(stderr), ",")
+	if want := "starting,torrent client started,stopping,torrent client stopped,stopped"; got != want {
+		t.Fatalf("log messages = %s, want %s; log:\n%s", got, want, stderr)
 	}
+	first, _, _ := strings.Cut(stderr, "\n")
 	for _, want := range []string{
-		"msg=starting",
 		"version=dev",
 		"config.ListenAddr=:8090",
 		"config.DataDir=" + vars["VELA_DATA_DIR"],
 		"config.LogLevel=info",
+		"config.PeerPort=" + vars["VELA_PEER_PORT"],
+		"config.DHT=false",
 	} {
-		if !strings.Contains(lines[0], want) {
-			t.Errorf("first log line %q does not contain %q", lines[0], want)
+		if !strings.Contains(first, want) {
+			t.Errorf("first log line %q does not contain %q", first, want)
 		}
 	}
-	if !strings.Contains(lines[1], "msg=stopped") {
-		t.Errorf("last log line = %q, want msg=stopped", lines[1])
+	if want := "component=torrent port=" + vars["VELA_PEER_PORT"]; !strings.Contains(stderr, want) {
+		t.Errorf("log does not contain %q:\n%s", want, stderr)
 	}
-	if stdout.Len() != 0 {
-		t.Errorf("stdout = %q, want empty", stdout.String())
+	if stdout != "" {
+		t.Errorf("stdout = %q, want empty", stdout)
 	}
 	for _, dir := range []string{vars["VELA_DATA_DIR"], vars["VELA_DOWNLOAD_DIR"]} {
 		if _, err := os.Stat(dir); err != nil {
@@ -117,24 +205,24 @@ func TestRunConfigFile(t *testing.T) {
 	if err := os.WriteFile(path, []byte("ListenAddr: \":9999\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var stdout, stderr bytes.Buffer
-	if err := run(cancelled(), []string{"--config", path}, &stdout, &stderr, lookup(testEnv(t, nil))); err != nil {
+	_, stderr, err := runUntilListening(t, []string{"--config", path}, testEnv(t, nil))
+	if err != nil {
 		t.Fatalf("run() error = %v", err)
 	}
-	if !strings.Contains(stderr.String(), "config.ListenAddr=:9999") {
-		t.Errorf("log does not show the ListenAddr from the file:\n%s", stderr.String())
+	if !strings.Contains(stderr, "config.ListenAddr=:9999") {
+		t.Errorf("log does not show the ListenAddr from the file:\n%s", stderr)
 	}
 }
 
 func TestRunJSONLog(t *testing.T) {
 	vars := testEnv(t, map[string]string{"VELA_LOG_FORMAT": "json"})
-	var stdout, stderr bytes.Buffer
-	if err := run(cancelled(), nil, &stdout, &stderr, lookup(vars)); err != nil {
+	_, stderr, err := runUntilListening(t, nil, vars)
+	if err != nil {
 		t.Fatalf("run() error = %v", err)
 	}
 
 	var msgs []string
-	for _, line := range strings.Split(strings.TrimSpace(stderr.String()), "\n") {
+	for _, line := range strings.Split(strings.TrimSpace(stderr), "\n") {
 		var rec struct {
 			Msg    string         `json:"msg"`
 			Config map[string]any `json:"config"`
@@ -147,19 +235,19 @@ func TestRunJSONLog(t *testing.T) {
 		}
 		msgs = append(msgs, rec.Msg)
 	}
-	if got := strings.Join(msgs, ","); got != "starting,stopped" {
-		t.Errorf("log messages = %s, want starting,stopped", got)
+	if got, want := strings.Join(msgs, ","), "starting,torrent client started,stopping,torrent client stopped,stopped"; got != want {
+		t.Errorf("log messages = %s, want %s", got, want)
 	}
 }
 
 func TestRunLogLevel(t *testing.T) {
 	vars := testEnv(t, map[string]string{"VELA_LOG_LEVEL": "warn"})
-	var stdout, stderr bytes.Buffer
-	if err := run(cancelled(), nil, &stdout, &stderr, lookup(vars)); err != nil {
+	_, stderr, err := runUntilListening(t, nil, vars)
+	if err != nil {
 		t.Fatalf("run() error = %v", err)
 	}
-	if stderr.Len() != 0 {
-		t.Errorf("info lines logged at level warn:\n%s", stderr.String())
+	if stderr != "" {
+		t.Errorf("info lines logged at level warn, the torrent client's included:\n%s", stderr)
 	}
 }
 
@@ -173,6 +261,7 @@ func TestRunInvalid(t *testing.T) {
 		{"invalid log level", nil, map[string]string{"VELA_LOG_LEVEL": "verbose"}, `config: LogLevel "verbose" is invalid`},
 		{"missing config file", []string{"--config", "/nonexistent/vela.yaml"}, nil, "config: open config file"},
 		{"extra argument", []string{"serve"}, nil, "unexpected arguments"},
+		{"invalid peer port", nil, map[string]string{"VELA_PEER_PORT": "0"}, "config: PeerPort 0 is invalid"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -202,6 +291,33 @@ func TestRunUnwritableDir(t *testing.T) {
 	err := run(context.Background(), nil, &stdout, &stderr, lookup(testEnv(t, map[string]string{"VELA_DOWNLOAD_DIR": dir})))
 	if err == nil || !strings.Contains(err.Error(), "DownloadDir: "+dir+" is not writable") {
 		t.Fatalf("run() error = %v, want a not writable error", err)
+	}
+}
+
+func TestRunPeerPortInUse(t *testing.T) {
+	l, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close() //nolint:errcheck // test cleanup
+	port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+
+	var stdout, stderr bytes.Buffer
+	err = run(context.Background(), nil, &stdout, &stderr, lookup(testEnv(t, map[string]string{"VELA_PEER_PORT": port})))
+	if err == nil || !strings.Contains(err.Error(), "torrent client: start torrent client") {
+		t.Fatalf("run() error = %v, want a torrent client start error", err)
+	}
+}
+
+func TestRunPieceCompletionCannotOpen(t *testing.T) {
+	vars := testEnv(t, nil)
+	if err := os.MkdirAll(filepath.Join(vars["VELA_DATA_DIR"], ".torrent.bolt.db"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	err := run(context.Background(), nil, &stdout, &stderr, lookup(vars))
+	if err == nil || !strings.Contains(err.Error(), "torrent client: open piece completion database") {
+		t.Fatalf("run() error = %v, want a piece completion database error", err)
 	}
 }
 
@@ -265,11 +381,19 @@ func waitExit(t *testing.T, cmd *exec.Cmd, out io.Reader) (exitCode int, rest st
 func TestShutdownOnSignal(t *testing.T) {
 	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
 		t.Run(sig.String(), func(t *testing.T) {
-			cmd, out := startDaemon(t, testEnv(t, nil))
+			vars := testEnv(t, nil)
+			cmd, out := startDaemon(t, vars)
 
 			line, err := out.ReadString('\n')
 			if err != nil || !strings.Contains(line, "msg=starting") {
 				t.Fatalf("first line = %q, %v; want the starting line", line, err)
+			}
+			line, err = out.ReadString('\n')
+			if err != nil || !strings.Contains(line, `msg="torrent client started"`) {
+				t.Fatalf("second line = %q, %v; want the torrent client started line", line, err)
+			}
+			if !listening(vars["VELA_PEER_PORT"]) {
+				t.Fatalf("the daemon does not listen on port %s", vars["VELA_PEER_PORT"])
 			}
 
 			sent := time.Now()
@@ -282,9 +406,10 @@ func TestShutdownOnSignal(t *testing.T) {
 			if code != 0 {
 				t.Errorf("exit code = %d, want 0; output:\n%s", code, rest)
 			}
-			if elapsed > time.Second {
-				t.Errorf("stopped %v after the signal, want within 1s", elapsed)
+			if elapsed > 5*time.Second {
+				t.Errorf("stopped %v after the signal, want within 5s", elapsed)
 			}
+			t.Logf("stopped %v after the signal", elapsed)
 			if !strings.Contains(rest, "msg=stopped") {
 				t.Errorf("output after the signal = %q, want msg=stopped", rest)
 			}

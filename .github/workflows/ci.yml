@@ -36,8 +36,8 @@ jobs:
         with:
           version-file: .golangci-lint-version
 
-      - name: go test -race
-        run: go test -race ./...
+      - name: make test
+        run: make test
 
       - name: make build-arm64
         run: make build-arm64

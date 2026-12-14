@@ -34,6 +34,24 @@
       "description": "Log output format: text for reading, json for log collectors. Env: VELA_LOG_FORMAT.",
       "enum": ["text", "json"],
       "default": "text"
+    },
+    "PeerPort": {
+      "description": "TCP and UDP port of the BitTorrent protocol. Forward it on the router so that peers can connect. Env: VELA_PEER_PORT.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535,
+      "default": 51413
+    },
+    "MaxConnsPerTorrent": {
+      "description": "Most established peer connections per torrent. Each connection costs memory; raise it only if the NAS has room. Env: VELA_MAX_CONNS_PER_TORRENT.",
+      "type": "integer",
+      "minimum": 1,
+      "default": 25
+    },
+    "DHT": {
+      "description": "Find peers through the distributed hash table as well as trackers; needed for magnet links without trackers. Env: VELA_DHT.",
+      "type": "boolean",
+      "default": true
     }
   }
 }
