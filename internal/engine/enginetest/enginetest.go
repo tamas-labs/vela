@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -34,6 +36,8 @@ func Run(t *testing.T, newEngine NewEngine) {
 		{"PauseResume", testPauseResume},
 		{"Remove", testRemove},
 		{"Concurrent", testConcurrent},
+		{"AddedAt", testAddedAt},
+		{"Completed", testCompleted},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -373,5 +377,91 @@ func testMetaInfo(t *testing.T, newEngine NewEngine) {
 	st := mustAdd(t, newEngine(t), engine.AddRequest{Torrent: mi, SavePath: t.TempDir()})
 	if st.InfoHash != hash || st.Name != "meta.bin" || st.Size != 50_000 {
 		t.Errorf("Add of the metainfo = %s %q %d bytes, want %s %q %d bytes", st.InfoHash, st.Name, st.Size, hash, "meta.bin", 50_000)
+	}
+}
+
+func testAddedAt(t *testing.T, e engine.Engine) {
+	at := time.Date(2024, 3, 1, 12, 30, 0, 0, time.UTC)
+	data, _ := Torrent("restored.bin", 1000)
+	for _, req := range []engine.AddRequest{
+		{Torrent: data, SavePath: t.TempDir(), AddedAt: at},
+		{Magnet: Magnet(Hash(t.Name()), ""), SavePath: t.TempDir(), AddedAt: at, Paused: true},
+	} {
+		st := mustAdd(t, e, req)
+		if !st.AddedAt.Equal(at) {
+			t.Errorf("Add(%s).AddedAt = %v, want %v", describe(req), st.AddedAt, at)
+		}
+		if got := mustGet(t, e, st.InfoHash).AddedAt; !got.Equal(at) {
+			t.Errorf("Get after Add(%s): AddedAt = %v, want %v", describe(req), got, at)
+		}
+	}
+}
+
+// testCompleted adds torrents whose download finished before: the engine
+// downloads nothing for one whose files are gone.
+func testCompleted(t *testing.T, e engine.Engine) {
+	const size = 50_000
+	wantMissing := func(t *testing.T, st engine.Status, file string) {
+		t.Helper()
+		if st.State != engine.StateError || !strings.HasPrefix(st.Error, engine.ErrFilesMissing.Error()) {
+			t.Errorf("State, Error = %s, %q; want %s and an error that starts with %q", st.State, st.Error, engine.StateError, engine.ErrFilesMissing)
+		}
+		if !strings.Contains(st.Error, file) {
+			t.Errorf("Error = %q, want it to name %s", st.Error, file)
+		}
+		if st.BytesCompleted != 0 {
+			t.Errorf("BytesCompleted = %d, want 0", st.BytesCompleted)
+		}
+	}
+
+	t.Run("files gone", func(t *testing.T) {
+		for _, paused := range []bool{false, true} {
+			name := fmt.Sprintf("gone-%v.bin", paused)
+			data, hash := Torrent(name, size)
+			st := mustAdd(t, e, engine.AddRequest{Torrent: data, SavePath: t.TempDir(), Completed: true, Paused: paused})
+			wantMissing(t, st, name)
+			wantMissing(t, mustGet(t, e, hash), name)
+		}
+	})
+
+	t.Run("file too short", func(t *testing.T) {
+		dir := t.TempDir()
+		data, hash := Torrent("short.bin", size)
+		writeSparse(t, filepath.Join(dir, "short.bin"), size-1)
+		wantMissing(t, mustAdd(t, e, engine.AddRequest{Torrent: data, SavePath: dir, Completed: true}), "short.bin")
+		wantMissing(t, mustGet(t, e, hash), "short.bin")
+	})
+
+	t.Run("files there", func(t *testing.T) {
+		dir := t.TempDir()
+		data, hash := Torrent("there.bin", size)
+		writeSparse(t, filepath.Join(dir, "there.bin"), size)
+		mustAdd(t, e, engine.AddRequest{Torrent: data, SavePath: dir, Completed: true})
+		if st := mustGet(t, e, hash); st.State == engine.StateError {
+			t.Errorf("State = %s (%s), want no error: every file is there", st.State, st.Error)
+		}
+	})
+
+	t.Run("magnet", func(t *testing.T) {
+		// The files are checked once the metadata is there.
+		st := mustAdd(t, e, engine.AddRequest{Magnet: Magnet(Hash(t.Name()), ""), SavePath: t.TempDir(), Completed: true})
+		if st.State != engine.StateMetadata {
+			t.Errorf("State = %s, want %s", st.State, engine.StateMetadata)
+		}
+	})
+}
+
+// writeSparse creates a file of size bytes that takes no space on the disk.
+func writeSparse(t *testing.T, path string, size int64) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(size); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

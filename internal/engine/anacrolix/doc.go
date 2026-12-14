@@ -7,5 +7,7 @@
 // the daemon does not start without it. All torrents share one file storage;
 // each torrent's files go under its own save path. A paused torrent has no
 // peer connections. Remove deletes files only through an os.Root on the save
-// path, so nothing outside it can be touched.
+// path, so nothing outside it can be touched. A torrent added with
+// AddRequest.Completed has its files checked first; if one is missing, the
+// torrent stops instead of downloading it again.
 package anacrolix

@@ -1,6 +1,8 @@
 // Package fake is an in-memory engine.Engine for the tests of the service and
 // the API. It downloads nothing: torrents stay in the state Add and the
 // Pause/Resume calls leave them in, unless a test changes them with Update.
+// It touches the disk only to check the files of a torrent added with
+// AddRequest.Completed, as the real engine does.
 package fake
 
 import (
@@ -27,6 +29,8 @@ type torrent struct {
 	status      engine.Status
 	hasMetadata bool
 	metainfo    []byte // the .torrent file; nil until the metadata is there
+	files       []file // the files of the metadata
+	completed   bool   // AddRequest.Completed
 }
 
 var _ engine.Engine = (*Engine)(nil)
@@ -42,6 +46,12 @@ func New() *Engine {
 // Add parses the magnet link or .torrent file and adds the torrent. A magnet
 // starts in StateMetadata, a .torrent file in StateDownloading, either in
 // StatePaused if req.Paused is set.
+//
+// With req.Completed the files are checked once the metadata is there: for a
+// .torrent file in Add, for a magnet link in GotMetadata. If every file is
+// under SavePath with its length, every byte counts as downloaded and the
+// torrent seeds (unless paused); if not, it goes to StateError, which Resume
+// does not clear.
 func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status, error) {
 	if err := ctx.Err(); err != nil {
 		return engine.Status{}, err
@@ -50,7 +60,7 @@ func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status,
 		return engine.Status{}, err
 	}
 
-	t := &torrent{status: engine.Status{SavePath: req.SavePath}}
+	t := &torrent{status: engine.Status{SavePath: req.SavePath}, completed: req.Completed}
 	if req.Magnet != "" {
 		hash, name, err := parseMagnet(req.Magnet)
 		if err != nil {
@@ -65,10 +75,14 @@ func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status,
 		t.status.InfoHash, t.status.Name, t.status.Size = meta.hash, meta.name, meta.size
 		t.hasMetadata = true
 		t.metainfo = bytes.Clone(req.Torrent)
+		t.files = meta.files
 	}
 	t.status.State = t.runningState()
 	if req.Paused {
 		t.status.State = engine.StatePaused
+	}
+	if t.completed && t.hasMetadata {
+		t.checkFiles()
 	}
 
 	e.mu.Lock()
@@ -79,10 +93,30 @@ func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status,
 	if _, ok := e.torrents[t.status.InfoHash]; ok {
 		return engine.Status{}, fmt.Errorf("add %s: %w", t.status.InfoHash, engine.ErrAlreadyExists)
 	}
-	t.status.AddedAt = time.Now()
+	t.status.AddedAt = req.AddedAt
+	if t.status.AddedAt.IsZero() {
+		t.status.AddedAt = time.Now()
+	}
 	e.torrents[t.status.InfoHash] = t
 	e.order = append(e.order, t.status.InfoHash)
 	return t.status, nil
+}
+
+// checkFiles checks the files of a completed torrent: if they are all there,
+// so is every byte; if not, the torrent goes to StateError.
+func (t *torrent) checkFiles() {
+	if err := missingFiles(t.status.SavePath, t.files); err != nil {
+		t.status.State = engine.StateError
+		t.status.Error = err.Error()
+		return
+	}
+	t.status.BytesCompleted = t.status.Size
+	if t.status.Size > 0 {
+		t.status.Progress = 1
+	}
+	if t.status.State != engine.StatePaused {
+		t.status.State = t.runningState()
+	}
 }
 
 // runningState is the state of a torrent that is not paused.
@@ -196,7 +230,8 @@ func (e *Engine) MetaInfo(ctx context.Context, hash engine.InfoHash) ([]byte, er
 // GotMetadata lets a test deliver the metadata of a magnet link, as a peer
 // would: data is a .torrent file with the torrent's info hash (see
 // enginetest.Torrent). The torrent takes its name and size, MetaInfo returns
-// data, and a torrent in StateMetadata goes on to StateDownloading.
+// data, and a torrent in StateMetadata goes on to StateDownloading. The files
+// of a torrent added with AddRequest.Completed are checked, as in Add.
 func (e *Engine) GotMetadata(hash engine.InfoHash, data []byte) error {
 	meta, err := parseTorrent(data)
 	if err != nil {
@@ -213,9 +248,13 @@ func (e *Engine) GotMetadata(hash engine.InfoHash, data []byte) error {
 	}
 	t.hasMetadata = true
 	t.metainfo = bytes.Clone(data)
+	t.files = meta.files
 	t.status.Name, t.status.Size = meta.name, meta.size
 	if t.status.State == engine.StateMetadata {
 		t.status.State = t.runningState()
+	}
+	if t.completed {
+		t.checkFiles()
 	}
 	return nil
 }

@@ -188,7 +188,7 @@ func TestRunStartsAndStops(t *testing.T) {
 	}
 
 	msgs, migrated := withoutMigrations(messages(stderr))
-	if want := "starting,database opened,torrent client started,stopping,torrent client stopped,database closed,stopped"; strings.Join(msgs, ",") != want {
+	if want := "starting,database opened,torrent client started,torrents restored,stopping,torrent client stopped,database closed,stopped"; strings.Join(msgs, ",") != want {
 		t.Fatalf("log messages = %s, want %s (besides the migrations); log:\n%s", strings.Join(msgs, ","), want, stderr)
 	}
 	if migrated == 0 {
@@ -234,7 +234,7 @@ func TestRunMigratesOnce(t *testing.T) {
 		t.Fatalf("second run() error = %v", err)
 	}
 	got := strings.Join(messages(stderr), ",")
-	if want := "starting,database opened,torrent client started,stopping,torrent client stopped,database closed,stopped"; got != want {
+	if want := "starting,database opened,torrent client started,torrents restored,stopping,torrent client stopped,database closed,stopped"; got != want {
 		t.Fatalf("second run log messages = %s, want %s; log:\n%s", got, want, stderr)
 	}
 }
@@ -293,7 +293,7 @@ func TestRunJSONLog(t *testing.T) {
 		msgs = append(msgs, rec.Msg)
 	}
 	msgs, migrated := withoutMigrations(msgs)
-	if got, want := strings.Join(msgs, ","), "starting,database opened,torrent client started,stopping,torrent client stopped,database closed,stopped"; got != want || migrated == 0 {
+	if got, want := strings.Join(msgs, ","), "starting,database opened,torrent client started,torrents restored,stopping,torrent client stopped,database closed,stopped"; got != want || migrated == 0 {
 		t.Errorf("log messages = %s and %d migrations, want %s and at least one migration", got, migrated, want)
 	}
 }

@@ -16,11 +16,12 @@ import (
 // downloading one frees its slot for the next in the queue. The pause is
 // saved first, so it holds after a restart; if the engine then fails, the
 // saved flag is put back. Pausing a paused torrent is not an error. It
-// returns an error matching engine.ErrNotFound for an unknown torrent.
+// returns an error matching engine.ErrNotFound for an unknown torrent, and
+// one matching ErrNotRestored for a torrent that could not be restored.
 func (s *Service) Pause(ctx context.Context, hash engine.InfoHash) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ent, err := s.lookupLocked(hash)
+	ent, err := s.runningLocked(hash)
 	if err != nil {
 		return err
 	}
@@ -46,11 +47,12 @@ func (s *Service) Pause(ctx context.Context, hash engine.InfoHash) error {
 // download is queued if MaxActiveDownloads torrents are already downloading.
 // The end of the pause is saved first; if the engine then fails, the saved
 // flag is put back. Resuming a running or queued torrent is not an error. It
-// returns an error matching engine.ErrNotFound for an unknown torrent.
+// returns an error matching engine.ErrNotFound for an unknown torrent, and
+// one matching ErrNotRestored for a torrent that could not be restored.
 func (s *Service) Resume(ctx context.Context, hash engine.InfoHash) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ent, err := s.lookupLocked(hash)
+	ent, err := s.runningLocked(hash)
 	if err != nil {
 		return err
 	}
@@ -90,9 +92,8 @@ func (s *Service) Resume(ctx context.Context, hash engine.InfoHash) error {
 					return fail(fmt.Errorf("queue torrent: %w", err))
 				}
 			}
-			ent.paused, ent.queued = false, true
-			s.queue = append(s.queue, hash)
-			s.logger.Info("torrent queued", "hash", hash, "name", st.Name, "position", len(s.queue))
+			ent.paused = false
+			s.queueLocked(hash, st.Name)
 			return nil
 		}
 	}
@@ -168,6 +169,19 @@ func (s *Service) lookupLocked(hash engine.InfoHash) (*entry, error) {
 	ent, ok := s.torrents[hash]
 	if !ok {
 		return nil, fmt.Errorf("%s: %w", hash, engine.ErrNotFound)
+	}
+	return ent, nil
+}
+
+// runningLocked returns the entry of a torrent that is in the engine: it
+// fails for one that could not be restored. The caller holds s.mu.
+func (s *Service) runningLocked(hash engine.InfoHash) (*entry, error) {
+	ent, err := s.lookupLocked(hash)
+	if err != nil {
+		return nil, err
+	}
+	if ent.broken != nil {
+		return nil, fmt.Errorf("%s: %w; only Remove works on it", hash, ErrNotRestored)
 	}
 	return ent, nil
 }
@@ -271,11 +285,11 @@ func (s *Service) watchLocked(ctx context.Context) {
 	}
 }
 
-// anyRunningLocked reports whether a torrent is neither paused nor queued.
-// The caller holds s.mu.
+// anyRunningLocked reports whether a torrent in the engine is neither paused
+// nor queued. The caller holds s.mu.
 func (s *Service) anyRunningLocked() bool {
 	for _, ent := range s.torrents {
-		if !ent.paused && !ent.queued {
+		if !ent.paused && !ent.queued && ent.broken == nil {
 			return true
 		}
 	}

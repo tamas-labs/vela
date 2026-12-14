@@ -5,6 +5,8 @@ import (
 	"crypto/sha1"
 	"encoding/base32"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -228,5 +230,102 @@ func TestGotMetadata(t *testing.T) {
 	}
 	if st, _ := e.Get(ctx, hash2); st.State != engine.StatePaused {
 		t.Errorf("state of a paused magnet after GotMetadata = %s, want paused", st.State)
+	}
+}
+
+// writeSized creates the file rel under dir with size bytes.
+func writeSized(t *testing.T, dir, rel string, size int) {
+	t.Helper()
+	path := filepath.Join(dir, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, make([]byte, size), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAddCompleted(t *testing.T) {
+	info := "d5:filesld6:lengthi300e4:pathl5:a.txteed6:lengthi700e4:pathl3:sub5:b.txteee" +
+		"4:name3:dir12:piece lengthi16384e6:pieces20:" + strings.Repeat("\x00", 20) + "e"
+	data := []byte("d4:info" + info + "e")
+
+	for _, tt := range []struct {
+		name    string
+		files   map[string]int // path under the save path: size
+		paused  bool
+		want    engine.State
+		missing string // the file the error names
+	}{
+		{name: "all there", files: map[string]int{"dir/a.txt": 300, "dir/sub/b.txt": 700}, want: engine.StateSeeding},
+		{name: "paused", files: map[string]int{"dir/a.txt": 300, "dir/sub/b.txt": 700}, paused: true, want: engine.StatePaused},
+		{name: "part file", files: map[string]int{"dir/a.txt": 300, "dir/sub/b.txt.part": 700}, want: engine.StateSeeding},
+		{name: "one gone", files: map[string]int{"dir/a.txt": 300}, want: engine.StateError, missing: "dir/sub/b.txt"},
+		{name: "one short", files: map[string]int{"dir/a.txt": 299, "dir/sub/b.txt": 700}, want: engine.StateError, missing: "dir/a.txt"},
+		{name: "paused and gone", paused: true, want: engine.StateError, missing: "dir/a.txt"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for rel, size := range tt.files {
+				writeSized(t, dir, rel, size)
+			}
+			st, err := fake.New().Add(t.Context(), engine.AddRequest{Torrent: data, SavePath: dir, Paused: tt.paused, Completed: true})
+			if err != nil {
+				t.Fatalf("Add() error = %v", err)
+			}
+			if st.State != tt.want {
+				t.Errorf("State = %s (%s), want %s", st.State, st.Error, tt.want)
+			}
+			if tt.missing == "" {
+				if st.BytesCompleted != 1000 || st.Progress != 1 || st.Error != "" {
+					t.Errorf("BytesCompleted, Progress, Error = %d, %v, %q; want 1000, 1, none", st.BytesCompleted, st.Progress, st.Error)
+				}
+				return
+			}
+			if want := engine.ErrFilesMissing.Error() + ": " + tt.missing; !strings.HasPrefix(st.Error, want) {
+				t.Errorf("Error = %q, want it to start with %q", st.Error, want)
+			}
+			if st.BytesCompleted != 0 {
+				t.Errorf("BytesCompleted = %d, want 0", st.BytesCompleted)
+			}
+		})
+	}
+}
+
+func TestGotMetadataCompleted(t *testing.T) {
+	data, hash := enginetest.Torrent("film.mkv", 1000)
+	for _, tt := range []struct {
+		name  string
+		size  int // of the file on the disk; 0: none
+		want  engine.State
+		bytes int64
+	}{
+		{name: "files there", size: 1000, want: engine.StateSeeding, bytes: 1000},
+		{name: "files gone", want: engine.StateError},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tt.size > 0 {
+				writeSized(t, dir, "film.mkv", tt.size)
+			}
+			e := fake.New()
+			st, err := e.Add(t.Context(), engine.AddRequest{Magnet: enginetest.Magnet(hash, ""), SavePath: dir, Completed: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.State != engine.StateMetadata {
+				t.Fatalf("State before the metadata = %s, want %s", st.State, engine.StateMetadata)
+			}
+			if err := e.GotMetadata(hash, data); err != nil {
+				t.Fatal(err)
+			}
+			st, err = e.Get(t.Context(), hash)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.State != tt.want || st.BytesCompleted != tt.bytes {
+				t.Errorf("after GotMetadata: State %s (%s), %d bytes; want %s, %d bytes", st.State, st.Error, st.BytesCompleted, tt.want, tt.bytes)
+			}
+		})
 	}
 }

@@ -92,7 +92,8 @@ func (e *Engine) sample(now time.Time) {
 }
 
 // setError puts the torrent in the error state, keeping the first error,
-// and stops its download. The client calls it on a failed write.
+// and stops its download. The client calls it on a failed write, and
+// downloadWhenReady when the files of a completed torrent are missing.
 func (e *Engine) setError(ent *entry, err error) {
 	e.mu.Lock()
 	first := ent.err == ""
@@ -101,7 +102,7 @@ func (e *Engine) setError(ent *entry, err error) {
 	}
 	e.mu.Unlock()
 	if first {
-		e.logger.Error("torrent stopped: storage error", "hash", ent.hash, "err", err)
+		e.logger.Error("torrent stopped", "hash", ent.hash, "err", err)
 	}
 	ent.t.DisallowDataDownload()
 }
