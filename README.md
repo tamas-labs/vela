@@ -28,7 +28,7 @@ Binaries are built with `CGO_ENABLED=0`.
 
 ## Lint and formatting
 
-[golangci-lint](https://golangci-lint.run) v2, pinned to **v2.16.0** (`GOLANGCI_LINT_VERSION` in the `Makefile`; `make lint` warns on a different version). The configuration is [.golangci.yml](.golangci.yml): linters `errcheck`, `govet`, `ineffassign`, `misspell`, `staticcheck`, `unused`; formatters `gofumpt` and `goimports` (own packages grouped last).
+[golangci-lint](https://golangci-lint.run) v2, pinned to **v2.16.0** in [.golangci-lint-version](.golangci-lint-version), which both `make` and CI read; `make lint` warns on a different version. The configuration is [.golangci.yml](.golangci.yml): linters `errcheck`, `govet`, `ineffassign`, `misspell`, `staticcheck`, `unused`; formatters `gofumpt` and `goimports` (own packages grouped last).
 
 Install the prebuilt binary into `$(go env GOPATH)/bin`, which should be on your `PATH`:
 

@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A new push to the same branch or PR cancels the run still in progress.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Full history and tags, so `git describe` gives the real version.
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version-file: .golangci-lint-version
+
+      - name: go test -race
+        run: go test -race ./...
+
+      - name: make build-arm64
+        run: make build-arm64
+
+      - name: Version of the built binary
+        run: |
+          git describe --tags --always --dirty
+          file dist/vela-linux-arm64
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vela-linux-arm64
+          path: dist/vela-linux-arm64
+          if-no-files-found: error
+          retention-days: 14
