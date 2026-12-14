@@ -10,6 +10,8 @@ import (
 
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/storage"
+
+	"github.com/tamas-labs/vela/internal/engine"
 )
 
 // Options configures the torrent client.
@@ -54,12 +56,19 @@ func (o Options) validate() error {
 	return errors.Join(errs...)
 }
 
-// Engine runs an anacrolix/torrent client. The torrent operations of the
-// engine.Engine interface are added by the following issues.
+// Engine runs an anacrolix/torrent client. The rest of the engine.Engine
+// interface is added by the following issues.
 type Engine struct {
 	client  *torrent.Client
 	storage storage.ClientImplCloser
+	dirs    *saveDirs
 	logger  *slog.Logger
+
+	mu       sync.Mutex
+	torrents map[engine.InfoHash]*entry
+	closed   bool
+	// wg tracks the goroutines that wait for the metadata of a torrent.
+	wg sync.WaitGroup
 
 	closeOnce sync.Once
 	closeErr  error
@@ -87,8 +96,12 @@ func New(ctx context.Context, opts Options) (*Engine, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open piece completion database in %s: %w", opts.DataDir, err)
 	}
+	dirs := newSaveDirs()
 	store := storage.NewFileOpts(storage.NewFileClientOpts{
-		ClientBaseDir:   opts.DownloadDir,
+		ClientBaseDir: opts.DownloadDir,
+		// Every torrent is saved under its own SavePath, given to Add. One
+		// storage serves them all, so they share the piece completion.
+		TorrentDirMaker: dirs.dir,
 		PieceCompletion: completion,
 		// Classic file I/O instead of mmap: mapped pages count towards the
 		// RSS of the daemon, and a file changed by another process on the
@@ -105,7 +118,13 @@ func New(ctx context.Context, opts Options) (*Engine, error) {
 		return nil, errors.Join(fmt.Errorf("start torrent client: %w", err), closeStorage(store))
 	}
 
-	e := &Engine{client: client, storage: store, logger: logger}
+	e := &Engine{
+		client:   client,
+		storage:  store,
+		dirs:     dirs,
+		logger:   logger,
+		torrents: make(map[engine.InfoHash]*entry),
+	}
 	logger.Info("torrent client started", "port", e.Port(), "dht", opts.DHT)
 	return e, nil
 }
@@ -145,11 +164,18 @@ func (e *Engine) Port() int {
 // completion database. Calling it again returns the first result.
 func (e *Engine) Close() error {
 	e.closeOnce.Do(func() {
+		e.mu.Lock()
+		e.closed = true
+		e.mu.Unlock()
+
 		var errs []error
 		for _, err := range e.client.Close() {
 			errs = append(errs, fmt.Errorf("close torrent client: %w", err))
 		}
 		<-e.client.Closed()
+		// Closing the client closes every torrent, which ends the goroutines
+		// waiting for metadata.
+		e.wg.Wait()
 		// The client does not close a storage it was given.
 		errs = append(errs, closeStorage(e.storage))
 		e.closeErr = errors.Join(errs...)
