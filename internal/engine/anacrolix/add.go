@@ -70,18 +70,14 @@ func (d *saveDirs) dir(baseDir string, _ *metainfo.Info, hash metainfo.Hash) str
 
 // Add adds a torrent from a magnet link or .torrent file. It returns at once:
 // a magnet link is in the metadata state until a peer sends the metadata, and
-// the download starts after that. Files are saved under req.SavePath.
-//
-// Adding a paused torrent is not supported yet.
+// the download starts after that. Files are saved under req.SavePath. With
+// req.Paused the torrent is added as if Pause had been called right away.
 func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status, error) {
 	if err := ctx.Err(); err != nil {
 		return engine.Status{}, err
 	}
 	if err := req.Validate(); err != nil {
 		return engine.Status{}, err
-	}
-	if req.Paused {
-		return engine.Status{}, fmt.Errorf("add a paused torrent: %w", errors.ErrUnsupported)
 	}
 	spec, err := parseRequest(req)
 	if err != nil {
@@ -99,6 +95,11 @@ func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status,
 		return engine.Status{}, fmt.Errorf("%w: %s", engine.ErrAlreadyExists, hash)
 	}
 
+	if req.Paused {
+		// No data moves from the start; the connections are closed below.
+		spec.DisallowDataDownload = true
+		spec.DisallowDataUpload = true
+	}
 	e.dirs.set(spec.InfoHash, savePath)
 	t, isNew, err := e.client.AddTorrentSpec(spec)
 	if err != nil {
@@ -116,6 +117,10 @@ func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status,
 		savePath:    savePath,
 		addedAt:     time.Now(),
 		displayName: spec.DisplayName,
+		paused:      req.Paused,
+	}
+	if req.Paused {
+		stopTorrent(t)
 	}
 	e.torrents[hash] = ent
 	e.order = append(e.order, ent)

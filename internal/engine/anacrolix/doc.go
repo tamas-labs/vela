@@ -1,8 +1,11 @@
-// Package anacrolix runs the github.com/anacrolix/torrent client behind the
-// engine.Engine interface. Only this package may import anacrolix.
+// Package anacrolix implements engine.Engine with the
+// github.com/anacrolix/torrent client. Only this package may import
+// anacrolix.
 //
-// New starts the client from the daemon configuration and Close stops it. The
-// piece completion database (bolt, in DataDir) is opened explicitly, and the
-// daemon does not start without it. The torrent operations follow in the
-// issues after 1.2.
+// New starts the client from the daemon configuration and Close stops it.
+// The piece completion database (bolt, in DataDir) is opened explicitly, and
+// the daemon does not start without it. All torrents share one file storage;
+// each torrent's files go under its own save path. A paused torrent has no
+// peer connections. Remove deletes files only through an os.Root on the save
+// path, so nothing outside it can be touched.
 package anacrolix

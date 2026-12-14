@@ -158,10 +158,14 @@ type snapshot struct {
 	paused   bool
 }
 
-// snapshot copies the guarded fields; the caller holds Engine.mu.
+// snapshot copies the guarded fields; the caller holds Engine.mu. A paused
+// torrent moves no data, so its rates are zero.
 func (ent *entry) snapshot() snapshot {
-	down, up := ent.meter.rates()
-	return snapshot{down: down, up: up, err: ent.err, paused: ent.paused}
+	snap := snapshot{err: ent.err, paused: ent.paused}
+	if !ent.paused {
+		snap.down, snap.up = ent.meter.rates()
+	}
+	return snap
 }
 
 // status combines snap with what the client knows of the torrent. It does
@@ -188,10 +192,10 @@ func (ent *entry) status(snap snapshot) engine.Status {
 	switch {
 	case snap.err != "":
 		st.State = engine.StateError
-	case info == nil:
-		st.State = engine.StateMetadata
 	case snap.paused:
 		st.State = engine.StatePaused
+	case info == nil:
+		st.State = engine.StateMetadata
 	case ent.t.Complete().Bool():
 		st.State = engine.StateSeeding
 	default:
