@@ -1,0 +1,75 @@
+# CLAUDE.md
+
+Rules for Claude Code in this repository. They apply to every session and every issue; issues do not repeat them.
+
+## Project
+
+Vela is a lightweight torrent daemon (binary: `vela`) for a Synology DS218play NAS, replacing Download Station, which does not work under DSM 7.4.1. It is controlled over a REST API; the client is a React Native app in a separate repo. The torrent engine is [anacrolix/torrent](https://pkg.go.dev/github.com/anacrolix/torrent).
+
+The plan is in `docs/` (Hungarian):
+
+- `docs/NAS torrent kliens – fejlesztői terv.md`: goals, platform, architecture, stack, API sketch
+- `docs/<n>. fázis – *.md`: one file per phase, broken down into issues
+- `docs/issues/`: the text of the issues already opened on GitHub
+
+Read the phase document of the issue you work on before starting.
+
+## Target platform
+
+DS218play: arm64 (Realtek RTD1296), **1 GB RAM**, DSM 7.4.1, native binary (no Docker). The daemon should stay under 150 MB RSS. So:
+
+- write memory-conscious code: no large buffers, stream instead of reading whole files into memory
+- no unbounded goroutines, channels or queues: every fan-out has a limit
+- measure memory when a change can affect it (the idle RSS baseline is recorded in the phase 0 document)
+
+## Architecture
+
+```
+cmd/vela            entry point: config, logging, signal handling, wiring
+internal/api        HTTP handlers, middleware, DTOs (net/http, no framework)
+internal/service    business logic: add, pause, resume, remove, limits
+internal/engine     anacrolix/torrent wrapper behind the Engine interface
+internal/store      own state (SQLite via modernc.org/sqlite)
+internal/config     defaults < YAML file < VELA_ env vars
+api/openapi.yaml    the API contract
+```
+
+Dependencies point one way: `api` → `service` → `engine` / `store`. The service reaches the torrent client only through the `Engine` interface, so it and the API can be tested without a real torrent. Lower layers never import higher ones.
+
+## Commands
+
+```sh
+make build        # local binary
+make build-arm64  # dist/vela-linux-arm64 for the NAS
+make test         # go test ./...
+make lint         # golangci-lint, check only
+make fmt          # golangci-lint fmt, fixes formatting
+```
+
+Until the Makefile exists (issue #2), use `go build ./...`, `go test ./...` and `go vet ./...` directly. CI also runs `go test -race ./...`; the race detector needs cgo and a C compiler, so it may not run locally.
+
+## Rules
+
+- **No CGO.** The binary builds with `CGO_ENABLED=0`; pick pure-Go libraries. The only cgo use is the race detector in tests.
+- **New dependencies** only with a justification in the PR description (why it is needed, why this one, its license). The standard library comes first.
+- **Every change comes with tests.** The engine is mocked through the `Engine` interface; tests do not touch the network.
+- `context.Context` is the first parameter of any function that does I/O, blocks or can be cancelled.
+- **Errors** are wrapped with `fmt.Errorf("...: %w", err)` when passed up; do not log and return the same error.
+- **Logging** with `log/slog` only, structured key-value pairs; the logger is passed in, not taken from a global.
+- **No global state.** No package-level mutable variables or `init()` side effects; dependencies are passed explicitly. The only exception is `main.version`, set by `-ldflags`.
+- **Contracts change with the code:** `api/openapi.yaml` and `config.schema.json` are updated in the same PR as the code they describe. Generated code is never edited by hand; change the source and regenerate.
+- **Language:** code, comments, commit messages and PRs in English; the documents in `docs/` stay in Hungarian.
+
+## Workflow
+
+- One issue = one branch = one PR. Branch name: `<type>/<phase>-<issue>-<slug>`, e.g. `feat/0-6-app-skeleton`, `ci/0-4-github-actions`.
+- Commits follow [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `docs:`, `build:`, `ci:`, `test:`, `refactor:`, `chore:`.
+- The PR description says what changed and why, ticks off the issue's acceptance criteria, and contains `Closes #N`. It carries the issue's labels and milestone.
+- Never merge a PR; the owner merges.
+- Do not widen the scope of an issue. If something else needs doing, say so and propose a follow-up issue.
+
+## Definition of done
+
+- `make lint` and `make test` are green locally and in CI
+- the issue's acceptance criteria are met and ticked off in the PR
+- the affected docs are updated: README, `docs/` (phase document, `docs/issues/`), the OpenAPI spec and the config schema where relevant
