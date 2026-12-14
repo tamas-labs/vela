@@ -1,0 +1,351 @@
+package enginetest
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/tamas-labs/vela/internal/engine"
+)
+
+// NewEngine creates a fresh, empty engine for one test. It registers the
+// engine's Close with t.Cleanup.
+type NewEngine func(t *testing.T) engine.Engine
+
+// Run runs the contract test against the engines made by newEngine. The
+// tests use only magnet links and .torrent files without peers, so they need
+// no network.
+func Run(t *testing.T, newEngine NewEngine) {
+	t.Helper()
+	tests := []struct {
+		name string
+		fn   func(*testing.T, engine.Engine)
+	}{
+		{"AddMagnet", testAddMagnet},
+		{"AddTorrent", testAddTorrent},
+		{"AddPaused", testAddPaused},
+		{"GetAndList", testGetAndList},
+		{"AddDuplicate", testAddDuplicate},
+		{"AddInvalid", testAddInvalid},
+		{"NotFound", testNotFound},
+		{"PauseResume", testPauseResume},
+		{"Remove", testRemove},
+		{"Concurrent", testConcurrent},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.fn(t, newEngine(t))
+		})
+	}
+}
+
+func mustAdd(t *testing.T, e engine.Engine, req engine.AddRequest) engine.Status {
+	t.Helper()
+	st, err := e.Add(t.Context(), req)
+	if err != nil {
+		t.Fatalf("Add(%s) error = %v", describe(req), err)
+	}
+	return st
+}
+
+func mustGet(t *testing.T, e engine.Engine, hash engine.InfoHash) engine.Status {
+	t.Helper()
+	st, err := e.Get(t.Context(), hash)
+	if err != nil {
+		t.Fatalf("Get(%s) error = %v", hash, err)
+	}
+	return st
+}
+
+func describe(req engine.AddRequest) string {
+	src := req.Magnet
+	if len(req.Torrent) > 0 {
+		src = fmt.Sprintf("%d-byte .torrent", len(req.Torrent))
+	}
+	return fmt.Sprintf("%s, SavePath %q, Paused %v", src, req.SavePath, req.Paused)
+}
+
+func hashes(list []engine.Status) []engine.InfoHash {
+	out := make([]engine.InfoHash, len(list))
+	for i, st := range list {
+		out[i] = st.InfoHash
+	}
+	return out
+}
+
+func testAddMagnet(t *testing.T, e engine.Engine) {
+	hash := Hash(t.Name())
+	dir := t.TempDir()
+	before := time.Now()
+	st := mustAdd(t, e, engine.AddRequest{Magnet: Magnet(hash, "Magnet name"), SavePath: dir})
+	after := time.Now()
+
+	if st.InfoHash != hash {
+		t.Errorf("InfoHash = %s, want %s", st.InfoHash, hash)
+	}
+	if st.State != engine.StateMetadata {
+		t.Errorf("State = %s, want %s: Add must not wait for the metadata", st.State, engine.StateMetadata)
+	}
+	if st.Name != "Magnet name" {
+		t.Errorf("Name = %q, want the display name of the magnet link", st.Name)
+	}
+	if st.Size != 0 || st.BytesCompleted != 0 || st.Progress != 0 {
+		t.Errorf("Size, BytesCompleted, Progress = %d, %d, %v; want zeros before the metadata", st.Size, st.BytesCompleted, st.Progress)
+	}
+	if st.SavePath != dir {
+		t.Errorf("SavePath = %q, want %q", st.SavePath, dir)
+	}
+	if st.AddedAt.Before(before.Truncate(time.Second)) || st.AddedAt.After(after) {
+		t.Errorf("AddedAt = %v, want between %v and %v", st.AddedAt, before, after)
+	}
+}
+
+func testAddTorrent(t *testing.T, e engine.Engine) {
+	data, hash := Torrent("file.bin", 100_000)
+	st := mustAdd(t, e, engine.AddRequest{Torrent: data, SavePath: t.TempDir()})
+
+	if st.InfoHash != hash {
+		t.Errorf("InfoHash = %s, want %s", st.InfoHash, hash)
+	}
+	if st.State != engine.StateDownloading {
+		t.Errorf("State = %s, want %s: a .torrent carries the metadata", st.State, engine.StateDownloading)
+	}
+	if st.Name != "file.bin" || st.Size != 100_000 {
+		t.Errorf("Name, Size = %q, %d; want %q, %d", st.Name, st.Size, "file.bin", 100_000)
+	}
+	if st.BytesCompleted != 0 || st.Progress != 0 {
+		t.Errorf("BytesCompleted, Progress = %d, %v; want zeros", st.BytesCompleted, st.Progress)
+	}
+}
+
+func testAddPaused(t *testing.T, e engine.Engine) {
+	data, _ := Torrent("paused.bin", 1000)
+	for _, req := range []engine.AddRequest{
+		{Magnet: Magnet(Hash(t.Name()), ""), SavePath: t.TempDir(), Paused: true},
+		{Torrent: data, SavePath: t.TempDir(), Paused: true},
+	} {
+		st := mustAdd(t, e, req)
+		if st.State != engine.StatePaused {
+			t.Errorf("Add(%s): State = %s, want %s", describe(req), st.State, engine.StatePaused)
+		}
+		if got := mustGet(t, e, st.InfoHash).State; got != engine.StatePaused {
+			t.Errorf("Get after Add(%s): State = %s, want %s", describe(req), got, engine.StatePaused)
+		}
+	}
+}
+
+func testGetAndList(t *testing.T, e engine.Engine) {
+	list, err := e.List(t.Context())
+	if err != nil || len(list) != 0 {
+		t.Fatalf("List() on an empty engine = %v, %v; want empty", list, err)
+	}
+
+	dir := t.TempDir()
+	first := mustAdd(t, e, engine.AddRequest{Magnet: Magnet(Hash(t.Name()), "first"), SavePath: dir})
+	data, _ := Torrent("second.bin", 5000)
+	second := mustAdd(t, e, engine.AddRequest{Torrent: data, SavePath: dir})
+
+	for _, added := range []engine.Status{first, second} {
+		got := mustGet(t, e, added.InfoHash)
+		if got.InfoHash != added.InfoHash || got.Name != added.Name || got.SavePath != added.SavePath || got.State != added.State {
+			t.Errorf("Get(%s) = %+v, want it to match the result of Add %+v", added.InfoHash, got, added)
+		}
+		if !got.AddedAt.Equal(added.AddedAt) {
+			t.Errorf("Get(%s).AddedAt = %v, want %v as returned by Add", added.InfoHash, got.AddedAt, added.AddedAt)
+		}
+	}
+
+	list, err = e.List(t.Context())
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	if got, want := hashes(list), []engine.InfoHash{first.InfoHash, second.InfoHash}; !equalHashes(got, want) {
+		t.Errorf("List() = %v, want %v (in the order they were added)", got, want)
+	}
+}
+
+func equalHashes(a, b []engine.InfoHash) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func testAddDuplicate(t *testing.T, e engine.Engine) {
+	dir := t.TempDir()
+	magnet := Magnet(Hash(t.Name()), "")
+	mustAdd(t, e, engine.AddRequest{Magnet: magnet, SavePath: dir})
+	if _, err := e.Add(t.Context(), engine.AddRequest{Magnet: magnet, SavePath: dir}); !errors.Is(err, engine.ErrAlreadyExists) {
+		t.Errorf("Add of the same magnet again: error = %v, want ErrAlreadyExists", err)
+	}
+
+	// The same info hash as a .torrent file and then as a magnet link.
+	data, hash := Torrent("dup.bin", 1000)
+	mustAdd(t, e, engine.AddRequest{Torrent: data, SavePath: dir})
+	if _, err := e.Add(t.Context(), engine.AddRequest{Magnet: Magnet(hash, ""), SavePath: t.TempDir()}); !errors.Is(err, engine.ErrAlreadyExists) {
+		t.Errorf("Add of a magnet for an added .torrent: error = %v, want ErrAlreadyExists", err)
+	}
+
+	list, err := e.List(t.Context())
+	if err != nil || len(list) != 2 {
+		t.Errorf("List() after duplicates = %d torrents, %v; want 2", len(list), err)
+	}
+}
+
+func testAddInvalid(t *testing.T, e engine.Engine) {
+	dir := t.TempDir()
+	magnet := Magnet(Hash(t.Name()), "")
+	data, _ := Torrent("x.bin", 1000)
+
+	for name, req := range map[string]engine.AddRequest{
+		"no source":               {SavePath: dir},
+		"both sources":            {Magnet: magnet, Torrent: data, SavePath: dir},
+		"empty SavePath":          {Magnet: magnet},
+		"relative SavePath":       {Magnet: magnet, SavePath: "downloads"},
+		"not a magnet link":       {Magnet: "https://example.com/x.torrent", SavePath: dir},
+		"magnet without xt":       {Magnet: "magnet:?dn=x", SavePath: dir},
+		"magnet with a bad hash":  {Magnet: "magnet:?xt=urn:btih:xyz", SavePath: dir},
+		"not bencoded":            {Torrent: []byte("not a torrent"), SavePath: dir},
+		"torrent without info":    {Torrent: []byte("d3:foo3:bare"), SavePath: dir},
+		"truncated .torrent file": {Torrent: data[:len(data)-10], SavePath: dir},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := e.Add(t.Context(), req); !errors.Is(err, engine.ErrInvalidInput) {
+				t.Errorf("Add(%s) error = %v, want ErrInvalidInput", describe(req), err)
+			}
+		})
+	}
+
+	list, err := e.List(t.Context())
+	if err != nil || len(list) != 0 {
+		t.Errorf("List() after invalid adds = %d torrents, %v; want none", len(list), err)
+	}
+}
+
+func testNotFound(t *testing.T, e engine.Engine) {
+	ctx := t.Context()
+	hash := Hash(t.Name())
+	mustAdd(t, e, engine.AddRequest{Magnet: Magnet(Hash("another"), ""), SavePath: t.TempDir()})
+
+	if _, err := e.Get(ctx, hash); !errors.Is(err, engine.ErrNotFound) {
+		t.Errorf("Get error = %v, want ErrNotFound", err)
+	}
+	if err := e.Pause(ctx, hash); !errors.Is(err, engine.ErrNotFound) {
+		t.Errorf("Pause error = %v, want ErrNotFound", err)
+	}
+	if err := e.Resume(ctx, hash); !errors.Is(err, engine.ErrNotFound) {
+		t.Errorf("Resume error = %v, want ErrNotFound", err)
+	}
+	for _, deleteFiles := range []bool{false, true} {
+		if err := e.Remove(ctx, hash, deleteFiles); !errors.Is(err, engine.ErrNotFound) {
+			t.Errorf("Remove(deleteFiles=%v) error = %v, want ErrNotFound", deleteFiles, err)
+		}
+	}
+}
+
+func testPauseResume(t *testing.T, e engine.Engine) {
+	ctx := t.Context()
+	data, hash := Torrent("pause.bin", 1000)
+	mustAdd(t, e, engine.AddRequest{Torrent: data, SavePath: t.TempDir()})
+
+	for i := range 2 { // the second call must be a no-op
+		if err := e.Pause(ctx, hash); err != nil {
+			t.Fatalf("Pause #%d error = %v", i+1, err)
+		}
+		if got := mustGet(t, e, hash).State; got != engine.StatePaused {
+			t.Errorf("State after Pause #%d = %s, want %s", i+1, got, engine.StatePaused)
+		}
+	}
+	for i := range 2 {
+		if err := e.Resume(ctx, hash); err != nil {
+			t.Fatalf("Resume #%d error = %v", i+1, err)
+		}
+		if got := mustGet(t, e, hash).State; got != engine.StateDownloading {
+			t.Errorf("State after Resume #%d = %s, want %s", i+1, got, engine.StateDownloading)
+		}
+	}
+
+	// A paused magnet goes back to waiting for its metadata.
+	magnet := mustAdd(t, e, engine.AddRequest{Magnet: Magnet(Hash(t.Name()), ""), SavePath: t.TempDir(), Paused: true})
+	if err := e.Resume(ctx, magnet.InfoHash); err != nil {
+		t.Fatalf("Resume of a paused magnet error = %v", err)
+	}
+	if got := mustGet(t, e, magnet.InfoHash).State; got != engine.StateMetadata {
+		t.Errorf("State of a resumed magnet = %s, want %s", got, engine.StateMetadata)
+	}
+}
+
+func testRemove(t *testing.T, e engine.Engine) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	kept := mustAdd(t, e, engine.AddRequest{Magnet: Magnet(Hash(t.Name()), ""), SavePath: dir})
+	data, _ := Torrent("remove.bin", 1000)
+	removed := mustAdd(t, e, engine.AddRequest{Torrent: data, SavePath: dir})
+	data2, _ := Torrent("remove-files.bin", 1000)
+	removedFiles := mustAdd(t, e, engine.AddRequest{Torrent: data2, SavePath: dir})
+
+	if err := e.Remove(ctx, removed.InfoHash, false); err != nil {
+		t.Fatalf("Remove(deleteFiles=false) error = %v", err)
+	}
+	if err := e.Remove(ctx, removedFiles.InfoHash, true); err != nil {
+		t.Fatalf("Remove(deleteFiles=true) error = %v", err)
+	}
+
+	for _, hash := range []engine.InfoHash{removed.InfoHash, removedFiles.InfoHash} {
+		if _, err := e.Get(ctx, hash); !errors.Is(err, engine.ErrNotFound) {
+			t.Errorf("Get after Remove: error = %v, want ErrNotFound", err)
+		}
+		if err := e.Remove(ctx, hash, false); !errors.Is(err, engine.ErrNotFound) {
+			t.Errorf("second Remove: error = %v, want ErrNotFound", err)
+		}
+	}
+	list, err := e.List(ctx)
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	if got, want := hashes(list), []engine.InfoHash{kept.InfoHash}; !equalHashes(got, want) {
+		t.Errorf("List() after Remove = %v, want %v", got, want)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Errorf("SavePath after Remove(deleteFiles=true): %v; it must never be deleted", err)
+	}
+
+	// A removed torrent can be added again.
+	mustAdd(t, e, engine.AddRequest{Torrent: data, SavePath: dir})
+}
+
+func testConcurrent(t *testing.T, e engine.Engine) {
+	const n = 8
+	dir := t.TempDir()
+	var wg sync.WaitGroup
+	errs := make(chan error, 2*n)
+	for i := range n {
+		wg.Go(func() {
+			hash := Hash(fmt.Sprintf("%s-%d", t.Name(), i))
+			if _, err := e.Add(t.Context(), engine.AddRequest{Magnet: Magnet(hash, ""), SavePath: dir}); err != nil {
+				errs <- fmt.Errorf("add #%d: %w", i, err)
+			}
+			if _, err := e.List(t.Context()); err != nil {
+				errs <- fmt.Errorf("list #%d: %w", i, err)
+			}
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+
+	list, err := e.List(t.Context())
+	if err != nil || len(list) != n {
+		t.Errorf("List() after %d concurrent adds = %d torrents, %v", n, len(list), err)
+	}
+}

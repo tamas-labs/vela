@@ -1,0 +1,189 @@
+package fake_test
+
+import (
+	"context"
+	"crypto/sha1"
+	"encoding/base32"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/tamas-labs/vela/internal/engine"
+	"github.com/tamas-labs/vela/internal/engine/enginetest"
+	"github.com/tamas-labs/vela/internal/engine/fake"
+)
+
+func newEngine(t *testing.T) engine.Engine {
+	e := fake.New()
+	t.Cleanup(func() { _ = e.Close() })
+	return e
+}
+
+func TestContract(t *testing.T) {
+	enginetest.Run(t, newEngine)
+}
+
+func TestAddBase32Magnet(t *testing.T) {
+	e := fake.New()
+	hash := enginetest.Hash(t.Name())
+	for _, encoded := range []string{
+		base32.StdEncoding.EncodeToString(hash[:]),
+		strings.ToLower(base32.StdEncoding.EncodeToString(hash[:])),
+	} {
+		st, err := e.Add(t.Context(), engine.AddRequest{Magnet: "magnet:?xt=urn:btih:" + encoded, SavePath: "/dl"})
+		if err != nil {
+			t.Fatalf("Add(base32 %s) error = %v", encoded, err)
+		}
+		if st.InfoHash != hash {
+			t.Errorf("InfoHash = %s, want %s", st.InfoHash, hash)
+		}
+		if err := e.Remove(t.Context(), hash, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestAddMagnetWithSeveralXT(t *testing.T) {
+	e := fake.New()
+	hash := enginetest.Hash(t.Name())
+	magnet := "magnet:?xt=urn:btmh:1220" + strings.Repeat("ab", 32) + "&xt=urn:btih:" + hash.String()
+	st, err := e.Add(t.Context(), engine.AddRequest{Magnet: magnet, SavePath: "/dl"})
+	if err != nil || st.InfoHash != hash {
+		t.Errorf("Add() = %s, %v; want %s", st.InfoHash, err, hash)
+	}
+}
+
+func TestAddMultiFileTorrent(t *testing.T) {
+	info := "d5:filesld6:lengthi300e4:pathl5:a.txteed6:lengthi700e4:pathl3:sub5:b.txteee" +
+		"4:name3:dir12:piece lengthi16384e6:pieces20:" + strings.Repeat("\x00", 20) + "e"
+	data := []byte("d8:announce14:http://tracker4:info" + info + "e")
+
+	e := fake.New()
+	st, err := e.Add(t.Context(), engine.AddRequest{Torrent: data, SavePath: "/dl"})
+	if err != nil {
+		t.Fatalf("Add() error = %v", err)
+	}
+	if want := engine.InfoHash(sha1.Sum([]byte(info))); st.InfoHash != want {
+		t.Errorf("InfoHash = %s, want %s", st.InfoHash, want)
+	}
+	if st.Name != "dir" || st.Size != 1000 {
+		t.Errorf("Name, Size = %q, %d; want dir, 1000", st.Name, st.Size)
+	}
+}
+
+func TestAddInvalidTorrent(t *testing.T) {
+	pieces := "6:pieces20:" + strings.Repeat("\x00", 20)
+	for name, data := range map[string]string{
+		"empty info":          "d4:infodee",
+		"no name":             "d4:infod6:lengthi1e12:piece lengthi1e" + pieces + "ee",
+		"no piece length":     "d4:infod6:lengthi1e4:name1:x" + pieces + "ee",
+		"bad pieces length":   "d4:infod6:lengthi1e4:name1:x12:piece lengthi1e6:pieces3:abcee",
+		"negative length":     "d4:infod6:lengthi-1e4:name1:x12:piece lengthi1e" + pieces + "ee",
+		"no length nor files": "d4:infod4:name1:x12:piece lengthi1e" + pieces + "ee",
+		"file without length": "d4:infod5:filesld4:pathl1:aeee4:name1:x12:piece lengthi1e" + pieces + "ee",
+		"trailing data":       "d4:infod6:lengthi1e4:name1:x12:piece lengthi1e" + pieces + "eeXX",
+		"string too long":     "d4:info99:x",
+		"bad integer":         "d4:infod6:lengthi1x2e4:name1:x12:piece lengthi1e" + pieces + "ee",
+		"too deep":            "d4:info" + strings.Repeat("l", 100) + strings.Repeat("e", 100) + "e",
+		"not a dictionary":    "l4:infoe",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := fake.New().Add(t.Context(), engine.AddRequest{Torrent: []byte(data), SavePath: "/dl"})
+			if !errors.Is(err, engine.ErrInvalidInput) {
+				t.Errorf("Add(%q) error = %v, want ErrInvalidInput", data, err)
+			}
+		})
+	}
+}
+
+func TestUpdate(t *testing.T) {
+	ctx := t.Context()
+	e := fake.New()
+	hash := enginetest.Hash(t.Name())
+	added, err := e.Add(ctx, engine.AddRequest{Magnet: enginetest.Magnet(hash, ""), SavePath: "/dl"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The metadata arrives and the download finishes.
+	err = e.Update(hash, func(st *engine.Status) {
+		st.Name, st.Size, st.BytesCompleted, st.Progress = "done.iso", 100, 100, 1
+		st.State = engine.StateSeeding
+		st.SavePath, st.AddedAt = "/elsewhere", added.AddedAt.Add(1) // ignored
+	})
+	if err != nil {
+		t.Fatalf("Update() error = %v", err)
+	}
+	st, _ := e.Get(ctx, hash)
+	if st.State != engine.StateSeeding || st.Name != "done.iso" || st.Progress != 1 {
+		t.Errorf("after Update: %+v", st)
+	}
+	if st.SavePath != "/dl" || !st.AddedAt.Equal(added.AddedAt) {
+		t.Errorf("Update changed SavePath or AddedAt: %q, %v", st.SavePath, st.AddedAt)
+	}
+
+	// With the metadata and every byte there, Resume after Pause gives seeding.
+	if err := e.Pause(ctx, hash); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Resume(ctx, hash); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := e.Get(ctx, hash); st.State != engine.StateSeeding {
+		t.Errorf("State after Pause and Resume = %s, want seeding", st.State)
+	}
+
+	if err := e.Update(enginetest.Hash("missing"), func(*engine.Status) {}); !errors.Is(err, engine.ErrNotFound) {
+		t.Errorf("Update of a missing torrent error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestPauseZeroesRates(t *testing.T) {
+	ctx := t.Context()
+	e := fake.New()
+	data, hash := enginetest.Torrent("rates.bin", 1000)
+	if _, err := e.Add(ctx, engine.AddRequest{Torrent: data, SavePath: "/dl"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = e.Update(hash, func(st *engine.Status) { st.DownloadRate, st.UploadRate = 500, 200 })
+	if err := e.Pause(ctx, hash); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := e.Get(ctx, hash); st.DownloadRate != 0 || st.UploadRate != 0 {
+		t.Errorf("rates after Pause = %d, %d; want 0, 0", st.DownloadRate, st.UploadRate)
+	}
+}
+
+func TestClosed(t *testing.T) {
+	ctx := t.Context()
+	e := fake.New()
+	if err := e.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	hash := enginetest.Hash(t.Name())
+	if _, err := e.Add(ctx, engine.AddRequest{Magnet: enginetest.Magnet(hash, ""), SavePath: "/dl"}); err == nil {
+		t.Error("Add after Close: error = nil")
+	}
+	if _, err := e.List(ctx); err == nil {
+		t.Error("List after Close: error = nil")
+	}
+	if _, err := e.Get(ctx, hash); err == nil || errors.Is(err, engine.ErrNotFound) {
+		t.Errorf("Get after Close: error = %v, want a closed error", err)
+	}
+}
+
+func TestCancelledContext(t *testing.T) {
+	e := fake.New()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	hash := enginetest.Hash(t.Name())
+	if _, err := e.Add(ctx, engine.AddRequest{Magnet: enginetest.Magnet(hash, ""), SavePath: "/dl"}); !errors.Is(err, context.Canceled) {
+		t.Errorf("Add with a cancelled context: error = %v, want context.Canceled", err)
+	}
+	if _, err := e.List(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("List with a cancelled context: error = %v, want context.Canceled", err)
+	}
+	if _, err := e.Get(ctx, hash); !errors.Is(err, context.Canceled) {
+		t.Errorf("Get with a cancelled context: error = %v, want context.Canceled", err)
+	}
+}
