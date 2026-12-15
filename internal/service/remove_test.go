@@ -9,7 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/tamas-labs/vela/internal/engine"
 	"github.com/tamas-labs/vela/internal/engine/enginetest"
@@ -61,41 +61,45 @@ func wantRemovePending(t *testing.T, svc *service.Service, eng engine.Engine, ha
 // caller gets the error, the torrent is reported as a pending removal, and
 // the poll deletes the row once the store works again.
 func TestRemoveDeleteFails(t *testing.T) {
-	eng := fake.New()
-	t.Cleanup(func() { _ = eng.Close() })
-	db := newStore(t)
-	healed := new(atomic.Bool)
-	st := failingStore{Store: db, fail: "DeleteTorrent", healed: healed}
-	svc, _ := newServiceWith(t, eng, st, service.Options{MaxActiveDownloads: 1, PollInterval: fastPoll})
-	removed := add(t, svc, "removed")
-	queued := add(t, svc, "queued")
-	name, err := svc.Get(t.Context(), removed)
-	if err != nil {
-		t.Fatal(err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		eng := fake.New()
+		t.Cleanup(func() { _ = eng.Close() })
+		db := newStore(t)
+		healed := new(atomic.Bool)
+		st := failingStore{Store: db, fail: "DeleteTorrent", healed: healed}
+		svc, _ := newServiceWith(t, eng, st, service.Options{MaxActiveDownloads: 1, PollInterval: pollInterval})
+		removed := add(t, svc, "removed")
+		queued := add(t, svc, "queued")
+		name, err := svc.Get(t.Context(), removed)
+		if err != nil {
+			t.Fatal(err)
+		}
 
-	if err := svc.Remove(t.Context(), removed, true); !errors.Is(err, errInjected) {
-		t.Fatalf("Remove() error = %v, want the store's error", err)
-	}
-	wantRemovePending(t, svc, eng, removed, name.Name)
-	if row := saved(t, db, removed); !row.Removing || !row.DeleteFiles {
-		t.Errorf("saved Removing, DeleteFiles = %v, %v; want true, true", row.Removing, row.DeleteFiles)
-	}
-	// The slot it freed went to the queue.
-	wantStates(t, svc, map[engine.InfoHash]engine.State{queued: engine.StateMetadata})
+		if err := svc.Remove(t.Context(), removed, true); !errors.Is(err, errInjected) {
+			t.Fatalf("Remove() error = %v, want the store's error", err)
+		}
+		wantRemovePending(t, svc, eng, removed, name.Name)
+		if row := saved(t, db, removed); !row.Removing || !row.DeleteFiles {
+			t.Errorf("saved Removing, DeleteFiles = %v, %v; want true, true", row.Removing, row.DeleteFiles)
+		}
+		// The slot it freed went to the queue.
+		wantStates(t, svc, map[engine.InfoHash]engine.State{queued: engine.StateMetadata})
 
-	// The poll tries again; the row stays while the store fails.
-	time.Sleep(5 * fastPoll)
-	if rowGone(t, db, removed) {
-		t.Fatal("row deleted while the store fails")
-	}
-	healed.Store(true)
-	waitFor(t, func() bool { return rowGone(t, db, removed) })
-	waitFor(t, func() bool {
-		_, err := svc.Get(t.Context(), removed)
-		return errors.Is(err, engine.ErrNotFound)
+		// The poll tries again; the row stays while the store fails.
+		nextPoll()
+		if rowGone(t, db, removed) {
+			t.Fatal("row deleted while the store fails")
+		}
+		healed.Store(true)
+		nextPoll()
+		if !rowGone(t, db, removed) {
+			t.Error("row still saved after the store healed")
+		}
+		if _, err := svc.Get(t.Context(), removed); !errors.Is(err, engine.ErrNotFound) {
+			t.Errorf("Get() after the row was deleted: error = %v, want ErrNotFound", err)
+		}
+		saved(t, db, queued)
 	})
-	saved(t, db, queued)
 }
 
 // TestRemoveAgainWhilePending removes a pending removal again: Remove deletes
@@ -219,62 +223,66 @@ func (r *recordingEngine) Remove(ctx context.Context, hash engine.InfoHash, dele
 // downloaded again; it deletes the files of the one removed with its files,
 // and the rows once the store works.
 func TestRemovePendingAcrossRestart(t *testing.T) {
-	d := newDaemon(t)
-	healed := new(atomic.Bool)
-	st := failingStore{Store: d.db, fail: "DeleteTorrent", healed: healed}
-	opts := service.Options{DownloadDir: d.root, MaxActiveDownloads: 10, PollInterval: fastPoll}
+	synctest.Test(t, func(t *testing.T) {
+		d := newDaemon(t)
+		healed := new(atomic.Bool)
+		st := failingStore{Store: d.db, fail: "DeleteTorrent", healed: healed}
+		opts := service.Options{DownloadDir: d.root, MaxActiveDownloads: 10, PollInterval: pollInterval}
 
-	first := fake.New()
-	t.Cleanup(func() { _ = first.Close() })
-	svc, err := service.New(t.Context(), first, st, opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, withFiles := enginetest.Torrent("Debian.iso", 4096)
-	if _, err := svc.Add(t.Context(), service.Source{Torrent: data}, "Filmek"); err != nil {
-		t.Fatal(err)
-	}
-	keepFiles := add(t, svc, "keep the files")
-	keepName := saved(t, d.db, keepFiles).Name
-	if err := svc.Remove(t.Context(), withFiles, true); !errors.Is(err, errInjected) {
-		t.Fatalf("Remove(deleteFiles) error = %v, want the store's error", err)
-	}
-	if err := svc.Remove(t.Context(), keepFiles, false); !errors.Is(err, errInjected) {
-		t.Fatalf("Remove() error = %v, want the store's error", err)
-	}
-	if err := svc.Close(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+		first := fake.New()
+		t.Cleanup(func() { _ = first.Close() })
+		svc, err := service.New(t.Context(), first, st, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, withFiles := enginetest.Torrent("Debian.iso", 4096)
+		if _, err := svc.Add(t.Context(), service.Source{Torrent: data}, "Filmek"); err != nil {
+			t.Fatal(err)
+		}
+		keepFiles := add(t, svc, "keep the files")
+		keepName := saved(t, d.db, keepFiles).Name
+		if err := svc.Remove(t.Context(), withFiles, true); !errors.Is(err, errInjected) {
+			t.Fatalf("Remove(deleteFiles) error = %v, want the store's error", err)
+		}
+		if err := svc.Remove(t.Context(), keepFiles, false); !errors.Is(err, errInjected) {
+			t.Fatalf("Remove() error = %v, want the store's error", err)
+		}
+		if err := svc.Close(context.Background()); err != nil {
+			t.Fatal(err)
+		}
 
-	// The store still fails at the start.
-	eng := &recordingEngine{Engine: fake.New()}
-	t.Cleanup(func() { _ = eng.Close() })
-	svc, err = service.New(t.Context(), eng, st, opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = svc.Close(context.Background()) })
-	if list, err := eng.List(t.Context()); err != nil || len(list) != 0 {
-		t.Errorf("engine after the restart = %v, %v; want empty", list, err)
-	}
-	wantCalls := []string{
-		fmt.Sprintf("Add %s paused=true", withFiles),
-		fmt.Sprintf("Remove %s deleteFiles=true", withFiles),
-	}
-	eng.mu.Lock()
-	calls := slices.Clone(eng.calls)
-	eng.mu.Unlock()
-	if !slices.Equal(calls, wantCalls) {
-		t.Errorf("engine calls at the restart = %q, want %q", calls, wantCalls)
-	}
-	wantRemovePending(t, svc, eng, withFiles, "Debian.iso")
-	wantRemovePending(t, svc, eng, keepFiles, keepName)
+		// The store still fails at the start.
+		eng := &recordingEngine{Engine: fake.New()}
+		t.Cleanup(func() { _ = eng.Close() })
+		svc, err = service.New(t.Context(), eng, st, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = svc.Close(context.Background()) })
+		if list, err := eng.List(t.Context()); err != nil || len(list) != 0 {
+			t.Errorf("engine after the restart = %v, %v; want empty", list, err)
+		}
+		wantCalls := []string{
+			fmt.Sprintf("Add %s paused=true", withFiles),
+			fmt.Sprintf("Remove %s deleteFiles=true", withFiles),
+		}
+		eng.mu.Lock()
+		calls := slices.Clone(eng.calls)
+		eng.mu.Unlock()
+		if !slices.Equal(calls, wantCalls) {
+			t.Errorf("engine calls at the restart = %q, want %q", calls, wantCalls)
+		}
+		wantRemovePending(t, svc, eng, withFiles, "Debian.iso")
+		wantRemovePending(t, svc, eng, keepFiles, keepName)
 
-	healed.Store(true)
-	waitFor(t, func() bool { return rowGone(t, d.db, withFiles) && rowGone(t, d.db, keepFiles) })
-	waitFor(t, func() bool {
-		ts, err := svc.List(t.Context())
-		return err == nil && len(ts) == 0
+		healed.Store(true)
+		nextPoll()
+		if !rowGone(t, d.db, withFiles) || !rowGone(t, d.db, keepFiles) {
+			t.Error("rows still saved after the store healed")
+		}
+		if ts, err := svc.List(t.Context()); err != nil || len(ts) != 0 {
+			t.Errorf("List() after the rows were deleted = %v, %v; want empty", ts, err)
+		}
 	})
 }
 

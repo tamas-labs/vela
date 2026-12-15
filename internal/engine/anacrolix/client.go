@@ -152,7 +152,7 @@ func New(ctx context.Context, opts Options) (*Engine, error) {
 	}
 	go func() {
 		defer close(e.samplerDone)
-		e.runSampler(interval, e.stopSampler)
+		every(interval, e.stopSampler, e.sample)
 	}()
 	logger.Info("torrent client started", "port", e.Port(), "dht", opts.DHT)
 	return e, nil
