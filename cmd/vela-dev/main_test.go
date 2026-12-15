@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/rand/v2"
 	"net"
 	"os"
@@ -27,6 +28,7 @@ import (
 	"github.com/tamas-labs/vela/internal/engine"
 	"github.com/tamas-labs/vela/internal/engine/anacrolix"
 	"github.com/tamas-labs/vela/internal/service"
+	"github.com/tamas-labs/vela/internal/store/sqlite"
 )
 
 func TestMain(m *testing.M) {
@@ -235,6 +237,51 @@ func TestDownload(t *testing.T) {
 				t.Errorf("stdout does not contain %q:\n%s", want, out)
 			}
 		}
+	}
+	// Without -persist the daemon's database is left alone.
+	if _, err := os.Stat(filepath.Join(vars["VELA_DATA_DIR"], sqlite.FileName)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("database in DataDir: stat error = %v, want not exist", err)
+	}
+}
+
+// TestPersist adds a torrent with -persist: it is saved in the daemon's
+// database, so the daemon restores it, and a second run restores it too and
+// refuses to add it again.
+func TestPersist(t *testing.T) {
+	s := startSeeder(t, 1<<20)
+	vars := testEnv(t, nil)
+
+	stdout, stderr, done := start(t.Context(), []string{"-persist", "-dest", "Teszt", "-interval", "50ms", s.magnet}, vars)
+	if err := wait(t, done, 30*time.Second, stdout, stderr); err != nil {
+		t.Fatalf("run() error = %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+	}
+	if got := fileSHA256(t, filepath.Join(vars["VELA_DOWNLOAD_DIR"], "Teszt", s.name)); got != s.sha256 {
+		t.Errorf("SHA-256 of the download = %s, want %s", got, s.sha256)
+	}
+
+	db, err := sqlite.Open(t.Context(), filepath.Join(vars["VELA_DATA_DIR"], sqlite.FileName), slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.ListTorrents(t.Context())
+	if cerr := db.Close(); cerr != nil {
+		t.Errorf("close the database: %v", cerr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Magnet != s.magnet || rows[0].SavePath != "Teszt" {
+		t.Fatalf("saved torrents = %+v, want one with the magnet link and save path Teszt", rows)
+	}
+
+	vars["VELA_LOG_LEVEL"] = "info" // for the "torrents restored" line
+	stdout, stderr, done = start(t.Context(), []string{"-persist", "-interval", "50ms", s.magnet}, vars)
+	err = wait(t, done, 30*time.Second, stdout, stderr)
+	if !errors.Is(err, engine.ErrAlreadyExists) || !strings.Contains(err.Error(), "vela resumes it") {
+		t.Fatalf("second run() error = %v, want ErrAlreadyExists with a hint\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+	}
+	if !strings.Contains(stderr.String(), "count=1") {
+		t.Errorf("the second run did not restore the saved torrent; stderr:\n%s", stderr)
 	}
 }
 

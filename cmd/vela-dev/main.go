@@ -6,6 +6,10 @@
 //
 //	vela-dev -dest Filmek/Teszt "magnet:?xt=urn:btih:..."
 //	vela-dev -dest ISO a.torrent b.torrent c.torrent
+//
+// By default it keeps no state between runs. With -persist it uses the
+// daemon's database instead, so vela restores the torrents at its next start
+// (to try a restart by hand before the REST API exists).
 package main
 
 import (
@@ -56,6 +60,7 @@ type options struct {
 	configPath string
 	dest       string
 	seed       bool
+	persist    bool
 	interval   time.Duration
 	sources    []service.Source
 }
@@ -84,18 +89,24 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 	// rather than failing a step halfway.
 	startCtx := context.WithoutCancel(ctx)
 
-	// vela-dev keeps no state between runs: its database is a temporary
-	// file, so it neither reads nor changes the daemon's vela.db.
-	tmp, err := os.MkdirTemp("", "vela-dev-*")
-	if err != nil {
-		return fmt.Errorf("database: %w", err)
-	}
-	defer func() {
-		if rerr := os.RemoveAll(tmp); rerr != nil {
-			err = errors.Join(err, fmt.Errorf("database: %w", rerr))
+	// Without -persist vela-dev keeps no state between runs: its database
+	// is a temporary file, so it neither reads nor changes the daemon's
+	// vela.db. With -persist it is the daemon's vela.db: the torrents saved
+	// there are restored here too, and the ones added here stay for vela.
+	dbDir := cfg.DataDir
+	if !opts.persist {
+		tmp, err := os.MkdirTemp("", "vela-dev-*")
+		if err != nil {
+			return fmt.Errorf("database: %w", err)
 		}
-	}()
-	db, err := sqlite.Open(startCtx, filepath.Join(tmp, sqlite.FileName), logger.With("component", "store"))
+		defer func() {
+			if rerr := os.RemoveAll(tmp); rerr != nil {
+				err = errors.Join(err, fmt.Errorf("database: %w", rerr))
+			}
+		}()
+		dbDir = tmp
+	}
+	db, err := sqlite.Open(startCtx, filepath.Join(dbDir, sqlite.FileName), logger.With("component", "store"))
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
 	}
@@ -142,6 +153,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 	for _, src := range opts.sources {
 		t, err := svc.Add(startCtx, src, opts.dest)
 		if err != nil {
+			if opts.persist && errors.Is(err, engine.ErrAlreadyExists) {
+				return fmt.Errorf("%w (it is saved in the database of vela already; vela resumes it)", err)
+			}
 			return err
 		}
 		hashes = append(hashes, t.InfoHash)
@@ -169,6 +183,7 @@ func parseArgs(args []string, stdout, stderr io.Writer) (*options, error) {
 	fs.StringVar(&opts.configPath, "config", "", "path to the YAML config `file` (optional; VELA_ environment variables override it)")
 	fs.StringVar(&opts.dest, "dest", "", "save `directory` relative to DownloadDir, created if missing (default: DownloadDir itself)")
 	fs.BoolVar(&opts.seed, "seed", false, "keep seeding after the downloads complete, until interrupted")
+	fs.BoolVar(&opts.persist, "persist", false, "save the torrents in the database of vela (in DataDir), so vela restores them; vela must not be running")
 	fs.DurationVar(&opts.interval, "interval", time.Second, "time between status lines")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
