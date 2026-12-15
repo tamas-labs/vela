@@ -45,7 +45,7 @@ func queueService(t *testing.T, limit int, poll time.Duration) (*service.Service
 }
 
 // add adds a magnet link derived from seed to the root and returns its hash.
-func add(t *testing.T, svc *service.Service, seed string) engine.InfoHash {
+func add(t testing.TB, svc *service.Service, seed string) engine.InfoHash {
 	t.Helper()
 	tr, err := svc.Add(t.Context(), magnet(seed), "")
 	if err != nil {
@@ -75,7 +75,7 @@ func wantStates(t *testing.T, svc *service.Service, want map[engine.InfoHash]eng
 }
 
 // finish makes a running torrent complete in the fake engine: it seeds.
-func finish(t *testing.T, eng *fake.Engine, hash engine.InfoHash) {
+func finish(t testing.TB, eng *fake.Engine, hash engine.InfoHash) {
 	t.Helper()
 	err := eng.Update(hash, func(st *engine.Status) {
 		st.Size, st.BytesCompleted, st.Progress = 100, 100, 1

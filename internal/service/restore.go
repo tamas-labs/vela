@@ -31,8 +31,8 @@ func (s *Service) restore(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("read the saved torrents: %w", err)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lock()
+	defer s.unlock()
 	active, restored, failed := 0, 0, 0
 	for _, row := range rows {
 		if row.Removing {
@@ -55,7 +55,7 @@ func (s *Service) restore(ctx context.Context) error {
 // removed before the daemon stopped: it is not put back in the engine, its
 // files are deleted if the user asked for that, and its row is deleted. If
 // the row cannot be deleted, the poll loop tries again. The caller holds
-// s.mu.
+// mu too.
 func (s *Service) finishRemovalLocked(ctx context.Context, row store.Torrent) {
 	if row.DeleteFiles {
 		if err := s.deleteFilesLocked(ctx, row); err != nil {
@@ -73,8 +73,7 @@ func (s *Service) finishRemovalLocked(ctx context.Context, row store.Torrent) {
 // may not have done before the daemon stopped. Only the engine knows the
 // files, so the torrent goes into it paused, from its saved metainfo, and
 // out again with its files; the save directory is checked first, as Remove
-// checks it. Without metainfo the files are not known and stay. The caller
-// holds s.mu.
+// checks it. Without metainfo the files are not known and stay.
 func (s *Service) deleteFilesLocked(ctx context.Context, row store.Torrent) error {
 	if !row.HasMetaInfo {
 		return nil
@@ -117,7 +116,7 @@ func (s *Service) deleteFilesLocked(ctx context.Context, row store.Torrent) erro
 // from its magnet link. A paused torrent stays paused and a completed one
 // seeds, unless the engine finds its files missing. The others take the free
 // download slots in their order and queue after that; active counts the
-// slots taken so far. The caller holds s.mu.
+// slots taken so far. The caller holds mu too.
 func (s *Service) restoreLocked(ctx context.Context, row store.Torrent, active *int) error {
 	// The directory is checked as in Add: it may have been replaced by a
 	// symbolic link or a file since.
@@ -183,6 +182,7 @@ func (s *Service) restoreLocked(ctx context.Context, row store.Torrent, active *
 		s.queueLocked(row.InfoHash, st.Name)
 		return nil
 	}
+	ent.downloading = takesSlot
 	if takesSlot {
 		*active++
 	}
@@ -190,7 +190,7 @@ func (s *Service) restoreLocked(ctx context.Context, row store.Torrent, active *
 }
 
 // queueLocked puts a torrent that is paused in the engine at the end of the
-// queue. The caller holds s.mu.
+// queue. The caller holds mu too.
 func (s *Service) queueLocked(hash engine.InfoHash, name string) {
 	s.torrents[hash].queued = true
 	s.queue = append(s.queue, hash)
@@ -199,7 +199,7 @@ func (s *Service) queueLocked(hash engine.InfoHash, name string) {
 
 // notRestoredLocked keeps a saved torrent that could not be restored: the
 // service reports it in StateError with the reason, which is also saved as
-// its last error. The caller holds s.mu.
+// its last error. The caller holds mu too.
 func (s *Service) notRestoredLocked(ctx context.Context, row store.Torrent, err error) {
 	reason := fmt.Errorf("%w: %w", ErrNotRestored, err).Error()
 	s.logger.Error("torrent not restored", "hash", row.InfoHash, "name", row.Name, "err", err)

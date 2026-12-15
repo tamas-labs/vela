@@ -27,7 +27,7 @@ func newService(t *testing.T) (*service.Service, *fake.Engine, string) {
 
 // newServiceOpts is newService with the given options; DownloadDir is set to
 // a fresh directory.
-func newServiceOpts(t *testing.T, opts service.Options) (*service.Service, *fake.Engine, string) {
+func newServiceOpts(t testing.TB, opts service.Options) (*service.Service, *fake.Engine, string) {
 	t.Helper()
 	eng := fake.New()
 	t.Cleanup(func() { _ = eng.Close() })
@@ -37,7 +37,7 @@ func newServiceOpts(t *testing.T, opts service.Options) (*service.Service, *fake
 
 // newStore returns a fresh SQLite store in a temporary file, closed when the
 // test ends.
-func newStore(t *testing.T) *sqlite.DB {
+func newStore(t testing.TB) *sqlite.DB {
 	t.Helper()
 	db, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), sqlite.FileName), nil)
 	if err != nil {
@@ -50,7 +50,7 @@ func newStore(t *testing.T) *sqlite.DB {
 // newServiceWith returns a service on eng and st with the given options,
 // closed when the test ends; DownloadDir is set to a fresh directory, which
 // it returns too.
-func newServiceWith(t *testing.T, eng engine.Engine, st store.Store, opts service.Options) (*service.Service, string) {
+func newServiceWith(t testing.TB, eng engine.Engine, st store.Store, opts service.Options) (*service.Service, string) {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "downloads")
 	mkdir(t, root)
@@ -67,7 +67,7 @@ func newServiceWith(t *testing.T, eng engine.Engine, st store.Store, opts servic
 	return svc, root
 }
 
-func mkdir(t *testing.T, path string) {
+func mkdir(t testing.TB, path string) {
 	t.Helper()
 	if err := os.MkdirAll(path, 0o750); err != nil {
 		t.Fatal(err)

@@ -57,9 +57,10 @@ type Options struct {
 //
 // Every change the user makes, and the metadata, completion and errors the
 // engine reports, are saved in the store at once, so a sudden stop loses
-// nothing. The writes run one at a time, under one lock. New puts the saved
-// torrents back in the engine. Close waits for the running operations and
-// refuses new ones with ErrShuttingDown.
+// nothing. The changes and the writes run one at a time; Get and List do not
+// wait for the writes of the poll loop. New puts the saved torrents back in
+// the engine. Close waits for the running operations and refuses new ones
+// with ErrShuttingDown.
 type Service struct {
 	eng    engine.Engine
 	store  store.Store
@@ -81,13 +82,35 @@ type Service struct {
 	abort       context.Context
 	cancelAbort context.CancelFunc
 
-	// mu guards the fields below. It is held across the engine calls that
-	// start or hold back a torrent, so two calls cannot both take the last
-	// free slot.
-	mu        sync.Mutex
+	// opMu serializes the operations that change torrents and the rounds
+	// of the poll loop, across their engine and store calls: each finds the
+	// engine, the store and the entries in agreement, and two calls cannot
+	// both take the last free slot.
+	opMu sync.Mutex
+	// mu guards what Get and List read: the torrents map, and the dir,
+	// queued and broken fields of an entry. Those change only under opMu
+	// and mu both, the other fields below and of an entry under opMu alone.
+	// An operation that changes torrents holds both for its whole run; the
+	// poll loop takes mu only while it starts queued torrents or changes
+	// what mu guards, so Get and List, which read-lock it, do not wait for
+	// the poll's store writes. A function named ...Locked runs with opMu
+	// held, and with mu too if it changes what mu guards.
+	mu        sync.RWMutex
 	torrents  map[engine.InfoHash]*entry
 	queue     []engine.InfoHash // the queued torrents, the next to start first
 	maxActive int
+}
+
+// lock takes opMu and mu, for an operation that changes torrents; unlock
+// releases them.
+func (s *Service) lock() {
+	s.opMu.Lock()
+	s.mu.Lock()
+}
+
+func (s *Service) unlock() {
+	s.mu.Unlock()
+	s.opMu.Unlock()
 }
 
 // entry is what the service knows about a torrent beyond the engine.
@@ -95,6 +118,12 @@ type entry struct {
 	dir    string // save directory relative to the root, slash-separated
 	queued bool   // held back by the queue; paused in the engine
 	paused bool   // paused by the user; the queue does not start it
+
+	// downloading is set while the torrent was last seen in StateMetadata
+	// or StateDownloading: neither paused nor queued, it takes a download
+	// slot. The poll loop and the calls that start or stop the torrent keep
+	// it, so the queue asks the engine only about these torrents.
+	downloading bool
 
 	// What the store has, so each is saved once.
 	hasMeta   bool   // the metainfo
@@ -229,8 +258,8 @@ func (s *Service) Add(ctx context.Context, src Source, dir string) (Torrent, err
 		return Torrent{}, err
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lock()
+	defer s.unlock()
 	active, err := s.activeLocked(ctx)
 	if err != nil {
 		return Torrent{}, err
@@ -266,7 +295,7 @@ func (s *Service) Add(ctx context.Context, src Source, dir string) (Torrent, err
 		return Torrent{}, fmt.Errorf("save torrent: %w", err)
 	}
 
-	ent := &entry{dir: slashDir(rel), hasMeta: saved.HasMetaInfo}
+	ent := &entry{dir: slashDir(rel), hasMeta: saved.HasMetaInfo, downloading: isDownloading(st.State)}
 	s.torrents[st.InfoHash] = ent
 	if queue {
 		s.queueLocked(st.InfoHash, st.Name)
@@ -282,8 +311,8 @@ func (s *Service) Get(ctx context.Context, hash engine.InfoHash) (Torrent, error
 		return Torrent{}, err
 	}
 	defer end()
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if ent, ok := s.torrents[hash]; ok && ent.broken != nil {
 		return ent.torrent(*ent.broken), nil
 	}
@@ -302,8 +331,8 @@ func (s *Service) List(ctx context.Context) ([]Torrent, error) {
 		return nil, err
 	}
 	defer end()
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	sts, err := s.eng.List(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list torrents: %w", err)
@@ -327,7 +356,7 @@ func (s *Service) List(ctx context.Context) ([]Torrent, error) {
 }
 
 // entryOf returns the entry of hash, or an empty one for a torrent the
-// service did not add. The caller holds s.mu.
+// service did not add. The caller holds mu, read-locked at least.
 func (s *Service) entryOf(hash engine.InfoHash) *entry {
 	if ent, ok := s.torrents[hash]; ok {
 		return ent

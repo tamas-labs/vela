@@ -24,8 +24,8 @@ func (s *Service) Pause(ctx context.Context, hash engine.InfoHash) error {
 		return err
 	}
 	defer end()
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lock()
+	defer s.unlock()
 	ent, err := s.runningLocked(hash)
 	if err != nil {
 		return err
@@ -60,8 +60,8 @@ func (s *Service) Resume(ctx context.Context, hash engine.InfoHash) error {
 		return err
 	}
 	defer end()
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lock()
+	defer s.unlock()
 	ent, err := s.runningLocked(hash)
 	if err != nil {
 		return err
@@ -111,6 +111,7 @@ func (s *Service) Resume(ctx context.Context, hash engine.InfoHash) error {
 		return fail(fmt.Errorf("resume torrent: %w", err))
 	}
 	ent.paused = false
+	ent.downloading = !complete(st)
 	return nil
 }
 
@@ -152,8 +153,8 @@ func (s *Service) Remove(ctx context.Context, hash engine.InfoHash, deleteFiles 
 		return err
 	}
 	defer end()
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lock()
+	defer s.unlock()
 	ent, err := s.lookupLocked(hash)
 	if err != nil {
 		return err
@@ -196,7 +197,7 @@ func (s *Service) Remove(ctx context.Context, hash engine.InfoHash, deleteFiles 
 
 // statusLocked returns the status of a torrent the service has, for the
 // report of a removal that has not finished: the one of a torrent not in the
-// engine, or the engine's. The caller holds s.mu.
+// engine, or the engine's.
 func (s *Service) statusLocked(ctx context.Context, hash engine.InfoHash, ent *entry) engine.Status {
 	if ent.broken != nil {
 		return *ent.broken
@@ -210,7 +211,7 @@ func (s *Service) statusLocked(ctx context.Context, hash engine.InfoHash, ent *e
 
 // removePendingLocked keeps a torrent that is out of the engine but whose
 // saved row could not be deleted: it is reported in StateError with the
-// reason, and the poll loop deletes the row. The caller holds s.mu.
+// reason, and the poll loop deletes the row. The caller holds mu too.
 func (s *Service) removePendingLocked(hash engine.InfoHash, dir string, st engine.Status, err error) {
 	reason := fmt.Errorf("%w: %w", ErrRemovePending, err).Error()
 	s.logger.Warn("removal not finished, trying again", "hash", hash, "name", st.Name, "err", err)
@@ -229,7 +230,8 @@ func (s *Service) removePendingLocked(hash engine.InfoHash, dir string, st engin
 
 // finishRemovalsLocked deletes the saved rows of the removals that have not
 // finished. A failure is logged when its reason changes, and tried again at
-// the next poll. The caller holds s.mu.
+// the next poll. It takes mu only to change what Get and List report, not
+// across the store calls.
 func (s *Service) finishRemovalsLocked(ctx context.Context) {
 	for hash, ent := range s.torrents {
 		if !ent.removing {
@@ -237,12 +239,16 @@ func (s *Service) finishRemovalsLocked(ctx context.Context) {
 		}
 		if err := s.store.DeleteTorrent(ctx, hash); err != nil && !errors.Is(err, store.ErrNotFound) {
 			if reason := fmt.Errorf("%w: %w", ErrRemovePending, err).Error(); reason != ent.broken.Error {
+				s.mu.Lock()
 				ent.broken.Error = reason
+				s.mu.Unlock()
 				s.logger.Warn("removal not finished, trying again", "hash", hash, "name", ent.broken.Name, "err", err)
 			}
 			continue
 		}
+		s.mu.Lock()
 		delete(s.torrents, hash)
+		s.mu.Unlock()
 		s.logger.Info("removal finished", "hash", hash, "name", ent.broken.Name)
 	}
 }
@@ -260,8 +266,8 @@ func (s *Service) SetMaxActiveDownloads(ctx context.Context, n int) error {
 	if n < 1 {
 		return fmt.Errorf("%w: MaxActiveDownloads %d, want at least 1", engine.ErrInvalidInput, n)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lock()
+	defer s.unlock()
 	if err := s.store.SetSetting(ctx, settingMaxActiveDownloads, strconv.Itoa(n)); err != nil {
 		return fmt.Errorf("save the download limit: %w", err)
 	}
@@ -271,8 +277,7 @@ func (s *Service) SetMaxActiveDownloads(ctx context.Context, n int) error {
 	return nil
 }
 
-// lookupLocked returns the entry of a torrent the service added. The caller
-// holds s.mu.
+// lookupLocked returns the entry of a torrent the service added.
 func (s *Service) lookupLocked(hash engine.InfoHash) (*entry, error) {
 	ent, ok := s.torrents[hash]
 	if !ok {
@@ -283,7 +288,7 @@ func (s *Service) lookupLocked(hash engine.InfoHash) (*entry, error) {
 
 // runningLocked returns the entry of a torrent that is in the engine: it
 // fails for one that could not be restored or whose removal has not
-// finished. The caller holds s.mu.
+// finished.
 func (s *Service) runningLocked(hash engine.InfoHash) (*entry, error) {
 	ent, err := s.lookupLocked(hash)
 	if err != nil {
@@ -298,35 +303,48 @@ func (s *Service) runningLocked(hash engine.InfoHash) (*entry, error) {
 	return ent, nil
 }
 
-// dequeueLocked takes hash out of the queue. The caller holds s.mu.
+// dequeueLocked takes hash out of the queue.
 func (s *Service) dequeueLocked(hash engine.InfoHash) {
 	s.queue = slices.DeleteFunc(s.queue, func(h engine.InfoHash) bool { return h == hash })
 }
 
 // activeLocked counts the torrents that take a download slot: running (not
 // queued, not paused by the user) and in StateMetadata or StateDownloading.
-// The caller holds s.mu.
+// It asks the engine only about the torrents last seen downloading, as a
+// download ends on its own but starts only through the service; so the
+// seeding torrents cost nothing. One that starts downloading again on its
+// own, after its files were damaged, counts from the next poll on.
 func (s *Service) activeLocked(ctx context.Context) (int, error) {
-	sts, err := s.eng.List(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("count active downloads: %w", err)
-	}
 	n := 0
-	for _, st := range sts {
-		ent, ok := s.torrents[st.InfoHash]
-		if !ok || ent.queued || ent.paused {
+	for hash, ent := range s.torrents {
+		if !ent.downloading || ent.queued || ent.paused {
 			continue
 		}
-		if st.State == engine.StateMetadata || st.State == engine.StateDownloading {
+		st, err := s.eng.Get(ctx, hash)
+		if errors.Is(err, engine.ErrNotFound) {
+			ent.downloading = false
+			continue
+		}
+		if err != nil {
+			return 0, fmt.Errorf("count active downloads: %w", err)
+		}
+		ent.downloading = isDownloading(st.State)
+		if ent.downloading {
 			n++
 		}
 	}
 	return n, nil
 }
 
+// isDownloading reports whether a torrent in state takes a download slot,
+// unless it is paused or queued.
+func isDownloading(state engine.State) bool {
+	return state == engine.StateMetadata || state == engine.StateDownloading
+}
+
 // startQueuedLocked starts queued torrents, oldest first, while there are
 // free slots. A failure is logged, not returned: the call that freed the slot
-// has succeeded, and the next poll tries again. The caller holds s.mu.
+// has succeeded, and the next poll tries again. The caller holds mu too.
 func (s *Service) startQueuedLocked(ctx context.Context) {
 	if len(s.queue) == 0 {
 		return
@@ -346,7 +364,8 @@ func (s *Service) startQueuedLocked(ctx context.Context) {
 			// Gone from the engine: drop it and go on with the next.
 			delete(s.torrents, hash)
 		} else {
-			s.torrents[hash].queued = false
+			ent := s.torrents[hash]
+			ent.queued, ent.downloading = false, true
 			active++
 			s.logger.Info("torrent started from the queue", "hash", hash, "waiting", len(s.queue)-1)
 		}
@@ -359,7 +378,9 @@ func (s *Service) startQueuedLocked(ctx context.Context) {
 // torrents, and starts queued torrents when a download finishes or fails. It
 // also deletes the saved rows that Remove could not. It
 // returns when Close is called, after the round it is in. Its calls run on
-// abort, so Close can cancel the round when it stops waiting.
+// abort, so Close can cancel the round when it stops waiting. A round holds
+// opMu, and mu only while it starts queued torrents or changes what Get and
+// List report: they do not wait for its List and store writes.
 func (s *Service) poll(interval time.Duration) {
 	defer close(s.done)
 	ctx := s.abort
@@ -370,11 +391,13 @@ func (s *Service) poll(interval time.Duration) {
 		case <-s.stop:
 			return
 		case <-ticker.C:
-			s.mu.Lock()
+			s.opMu.Lock()
 			s.watchLocked(ctx)
+			s.mu.Lock()
 			s.startQueuedLocked(ctx)
-			s.finishRemovalsLocked(ctx)
 			s.mu.Unlock()
+			s.finishRemovalsLocked(ctx)
+			s.opMu.Unlock()
 		}
 	}
 }
@@ -382,7 +405,8 @@ func (s *Service) poll(interval time.Duration) {
 // watchLocked saves what changed in the running torrents: the metainfo once
 // the metadata is there, the completion time once, and a new error. Paused
 // and queued torrents do not change, so with only those it does nothing. A
-// failure is logged and tried again at the next poll. The caller holds s.mu.
+// failure is logged and tried again at the next poll. It runs without mu:
+// what it changes, Get and List do not read.
 func (s *Service) watchLocked(ctx context.Context) {
 	if !s.anyRunningLocked() {
 		return
@@ -400,7 +424,7 @@ func (s *Service) watchLocked(ctx context.Context) {
 }
 
 // anyRunningLocked reports whether a torrent in the engine is neither paused
-// nor queued. The caller holds s.mu.
+// nor queued.
 func (s *Service) anyRunningLocked() bool {
 	for _, ent := range s.torrents {
 		if !ent.paused && !ent.queued && ent.broken == nil {
@@ -410,10 +434,11 @@ func (s *Service) anyRunningLocked() bool {
 	return false
 }
 
-// saveChangesLocked saves what changed in one torrent since the last poll.
-// The caller holds s.mu.
+// saveChangesLocked saves what changed in one torrent since the last poll,
+// and notes whether it still downloads.
 func (s *Service) saveChangesLocked(ctx context.Context, ent *entry, st engine.Status) {
 	hash := st.InfoHash
+	ent.downloading = isDownloading(st.State)
 	if !ent.hasMeta && st.Size > 0 {
 		// The metadata is there; the metainfo may still be on its way in a
 		// test engine, so nil is tried again.
