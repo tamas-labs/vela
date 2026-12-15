@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // ErrShuttingDown means the service is shutting down: Close has begun, and
@@ -33,12 +34,20 @@ func (s *Service) begin(ctx context.Context) (opCtx context.Context, end func(),
 	}, nil
 }
 
+// abortWait is how long Close waits for the operations and the poll loop
+// after it cancelled them. One that has not returned by then is in a call
+// that ignores its context, or waits for the lock such a call holds: Close
+// leaves it running rather than hold up the shutdown.
+const abortWait = 2 * time.Second
+
 // Close shuts the service down. From then on every operation fails with
-// ErrShuttingDown. Close waits for the operations already running until ctx
-// is done; then it cancels their contexts and waits for them to return,
-// which they do as soon as the engine or store call they are in returns.
-// Last it stops the queue and releases the download root. It closes neither
-// the engine nor the store. Calling Close again returns ErrShuttingDown.
+// ErrShuttingDown, and the poll loop stops after its current round. Close
+// waits for the operations already running and for that round until ctx is
+// done; then it cancels their contexts and waits at most abortWait more for
+// them to return, which they do as soon as the engine or store call they are
+// in returns. If some still run after that, it logs a warning and returns
+// without them. Last it releases the download root. It closes neither the
+// engine nor the store. Calling Close again returns ErrShuttingDown.
 func (s *Service) Close(ctx context.Context) error {
 	s.opsMu.Lock()
 	if s.closing {
@@ -51,24 +60,54 @@ func (s *Service) Close(ctx context.Context) error {
 		close(s.drained)
 	}
 	s.opsMu.Unlock()
+	close(s.stop)
 
 	if running > 0 {
 		s.logger.Info("waiting for running operations", "count", running)
-		select {
-		case <-s.drained:
-		case <-ctx.Done():
-			s.opsMu.Lock()
-			running = s.running
-			s.opsMu.Unlock()
-			if running > 0 {
-				s.logger.Warn("cancelling the operations still running", "count", running, "err", ctx.Err())
-			}
-			s.cancelAbort()
-			<-s.drained
+	}
+	if !s.wait(ctx.Done()) {
+		s.logger.Warn("cancelling the operations still running", "count", s.unfinished(), "err", ctx.Err())
+		s.cancelAbort()
+		abortCtx, cancel := context.WithTimeout(context.Background(), abortWait)
+		defer cancel()
+		if !s.wait(abortCtx.Done()) {
+			s.logger.Warn("operations did not return after cancelling, closing without them",
+				"count", s.unfinished(), "waited", abortWait)
 		}
 	}
 	s.cancelAbort()
-	close(s.stop)
-	<-s.done
 	return s.closeRoot()
+}
+
+// wait waits until the running operations and the poll loop have returned,
+// or until stop is closed. It reports whether they returned.
+func (s *Service) wait(stop <-chan struct{}) bool {
+	for _, ch := range []<-chan struct{}{s.drained, s.done} {
+		// Already returned counts even if stop is closed too.
+		select {
+		case <-ch:
+			continue
+		default:
+		}
+		select {
+		case <-ch:
+		case <-stop:
+			return false
+		}
+	}
+	return true
+}
+
+// unfinished is the number of operations still running, the round of the
+// poll loop included.
+func (s *Service) unfinished() int {
+	s.opsMu.Lock()
+	n := s.running
+	s.opsMu.Unlock()
+	select {
+	case <-s.done:
+	default:
+		n++
+	}
+	return n
 }

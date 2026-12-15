@@ -265,11 +265,11 @@ func (s *Service) startQueuedLocked(ctx context.Context) {
 // poll does what the engine does not announce: it saves the metadata of
 // magnet links, the completion of downloads and the errors that stop
 // torrents, and starts queued torrents when a download finishes or fails. It
-// returns when Close is called.
+// returns when Close is called, after the round it is in. Its calls run on
+// abort, so Close can cancel the round when it stops waiting.
 func (s *Service) poll(interval time.Duration) {
 	defer close(s.done)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := s.abort
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
