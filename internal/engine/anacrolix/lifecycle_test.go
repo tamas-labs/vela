@@ -85,6 +85,70 @@ func counters(t *testing.T, e *Engine, hash engine.InfoHash) (down, up int64) {
 	return stats.BytesReadData.Int64(), stats.BytesWrittenData.Int64()
 }
 
+// Data already in flight when a torrent stops can still arrive, so the
+// tests that check that a stopped torrent moves no data first let the
+// transfer settle, then watch it for quietPeriod: the 5 seconds of the
+// acceptance criteria of issue 1.5.
+const (
+	settleTime  = 200 * time.Millisecond // the counters must not change this long to have settled
+	quietPeriod = 5 * time.Second
+)
+
+// traffic is the data of a torrent between two engines: what the receiver
+// has received and what the sender has sent.
+type traffic struct{ down, up int64 }
+
+func measure(t *testing.T, hash engine.InfoHash, receiver, sender *Engine) traffic {
+	t.Helper()
+	down, _ := counters(t, receiver, hash)
+	_, up := counters(t, sender, hash)
+	return traffic{down: down, up: up}
+}
+
+// waitNoPeers waits until the torrent has no peer connection in e.
+func waitNoPeers(t *testing.T, e *Engine, hash engine.InfoHash, deadline time.Time) {
+	t.Helper()
+	for {
+		peers := e.lookup(t, hash).t.Stats().ActivePeers
+		if peers == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the torrent still has %d peer connections", peers)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// settle waits until the traffic between receiver and sender has not
+// changed for settleTime, and returns it.
+func settle(t *testing.T, hash engine.InfoHash, receiver, sender *Engine, deadline time.Time) traffic {
+	t.Helper()
+	last, since := measure(t, hash, receiver, sender), time.Now()
+	for time.Since(since) < settleTime {
+		if time.Now().After(deadline) {
+			t.Fatalf("the traffic did not settle: still moving at %+v", last)
+		}
+		time.Sleep(10 * time.Millisecond)
+		if got := measure(t, hash, receiver, sender); got != last {
+			last, since = got, time.Now()
+		}
+	}
+	return last
+}
+
+// assertQuiet checks for quietPeriod that the traffic between receiver and
+// sender stays at base.
+func assertQuiet(t *testing.T, hash engine.InfoHash, receiver, sender *Engine, base traffic) {
+	t.Helper()
+	for end := time.Now().Add(quietPeriod); time.Now().Before(end); {
+		time.Sleep(100 * time.Millisecond)
+		if got := measure(t, hash, receiver, sender); got != base {
+			t.Fatalf("data moved while stopped: the receiver got %d bytes, the sender sent %d", got.down-base.down, got.up-base.up)
+		}
+	}
+}
+
 // waitBytes polls Get until the torrent has at least n bytes completed.
 func waitBytes(t *testing.T, e *Engine, hash engine.InfoHash, n int64, deadline time.Time) {
 	t.Helper()
@@ -132,16 +196,8 @@ func TestPauseResume(t *testing.T) {
 		t.Fatal("the download finished before Pause; the test needs a slower seeder")
 	}
 
-	down, _ := counters(t, leecher, tt.hash)
-	_, up := counters(t, tt.seeder, tt.hash)
-	for range 10 {
-		time.Sleep(500 * time.Millisecond)
-		gotDown, _ := counters(t, leecher, tt.hash)
-		_, gotUp := counters(t, tt.seeder, tt.hash)
-		if gotDown != down || gotUp != up {
-			t.Fatalf("data moved while paused: leecher received %d bytes, seeder sent %d", gotDown-down, gotUp-up)
-		}
-	}
+	waitNoPeers(t, leecher, tt.hash, deadline)
+	assertQuiet(t, tt.hash, leecher, tt.seeder, settle(t, tt.hash, leecher, tt.seeder, deadline))
 
 	if err := leecher.Resume(t.Context(), tt.hash); err != nil {
 		t.Fatalf("Resume() error = %v", err)
@@ -178,11 +234,8 @@ func TestPauseSeeder(t *testing.T) {
 	if st, _ := tt.seeder.Get(t.Context(), tt.hash); st.State != engine.StatePaused {
 		t.Errorf("seeder state after Pause = %s, want %s", st.State, engine.StatePaused)
 	}
-	down, _ := counters(t, leecher, tt.hash)
-	time.Sleep(time.Second)
-	if got, _ := counters(t, leecher, tt.hash); got != down {
-		t.Errorf("the leecher received %d bytes from a paused seeder", got-down)
-	}
+	waitNoPeers(t, tt.seeder, tt.hash, deadline)
+	assertQuiet(t, tt.hash, leecher, tt.seeder, settle(t, tt.hash, leecher, tt.seeder, deadline))
 
 	if err := tt.seeder.Resume(t.Context(), tt.hash); err != nil {
 		t.Fatalf("Resume() error = %v", err)
@@ -209,10 +262,11 @@ func TestAddPausedMovesNoData(t *testing.T) {
 		t.Errorf("Add(Paused) state = %s, want %s", st.State, engine.StatePaused)
 	}
 	tt.connect(t, leecher)
-	time.Sleep(500 * time.Millisecond)
-	if down, _ := counters(t, leecher, tt.hash); down != 0 {
-		t.Errorf("a torrent added paused received %d bytes", down)
+	base := settle(t, tt.hash, leecher, tt.seeder, deadline)
+	if base != (traffic{}) {
+		t.Fatalf("a torrent added paused received %d bytes, the seeder sent %d", base.down, base.up)
 	}
+	assertQuiet(t, tt.hash, leecher, tt.seeder, base)
 
 	if err := leecher.Resume(t.Context(), tt.hash); err != nil {
 		t.Fatal(err)
