@@ -34,7 +34,7 @@ check_golangci_lint = \
 
 .DEFAULT_GOAL := build
 
-.PHONY: help build build-arm64 test lint fmt clean
+.PHONY: help build build-arm64 test lint fmt vuln tidy-check clean
 
 help: ## list the targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -57,6 +57,15 @@ lint: ## check the code without changing it (golangci-lint)
 fmt: ## fix the formatting (gofumpt, goimports)
 	@$(check_golangci_lint)
 	$(GOLANGCI_LINT) fmt ./...
+
+# govulncheck is pinned in tools/go.mod, a module of its own, so that its
+# dependencies do not move those of the daemon. -C .. scans this module.
+vuln: ## look for known vulnerabilities the code reaches (govulncheck)
+	$(GO) -C tools tool govulncheck -C .. ./...
+
+tidy-check: ## fail if go.mod or go.sum (of the daemon or of tools/) is not tidy
+	$(GO) mod tidy -diff
+	$(GO) -C tools mod tidy -diff
 
 clean: ## remove build output
 	rm -rf $(DIST) $(BINARY) $(DEV_BINARY)
