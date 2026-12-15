@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/tamas-labs/vela/internal/engine"
@@ -79,18 +80,27 @@ func (b *syncBuffer) String() string {
 }
 
 // pauseInBackground starts a Pause that blocks in the store, and returns its
-// result channel once it is running.
+// result channel once it is running. Call it inside synctest.Test.
 func pauseInBackground(t *testing.T, svc *service.Service, st *blockingStore, hash engine.InfoHash) <-chan error {
 	t.Helper()
 	done := make(chan error, 1)
 	go func() { done <- svc.Pause(context.Background(), hash) }()
+	synctest.Wait()
 	select {
 	case <-st.entered:
-	case <-time.After(5 * time.Second):
+	default:
 		t.Fatal("Pause did not reach the store")
 	}
 	return done
 }
+
+// The shutdown limits of vela (cmd/vela): Close gets drainTimeout, the whole
+// shutdown shutdownTimeout. In a synctest bubble the tests wait them out in
+// virtual time.
+const (
+	drainTimeout    = 10 * time.Second
+	shutdownTimeout = 15 * time.Second
+)
 
 func TestCloseRefusesNewOperations(t *testing.T) {
 	ctx := context.Background()
@@ -130,84 +140,95 @@ func TestCloseRefusesNewOperations(t *testing.T) {
 }
 
 func TestCloseWaitsForRunningOperations(t *testing.T) {
-	eng := fake.New()
-	t.Cleanup(func() { _ = eng.Close() })
-	st := newBlockingStore(t)
-	svc, log := startService(t, eng, st)
-	hash := add(t, svc, "a")
-	paused := pauseInBackground(t, svc, st, hash)
+	synctest.Test(t, func(t *testing.T) {
+		eng := fake.New()
+		t.Cleanup(func() { _ = eng.Close() })
+		st := newBlockingStore(t)
+		svc, log := startService(t, eng, st)
+		hash := add(t, svc, "a")
+		paused := pauseInBackground(t, svc, st, hash)
 
-	closed := make(chan error, 1)
-	go func() { closed <- svc.Close(context.Background()) }()
-	// Close logs this once it refuses new operations.
-	waitFor(t, func() bool { return strings.Contains(log.String(), "waiting for running operations") })
-
-	// The new operation is refused at once, although the Pause holds the lock.
-	if _, err := svc.List(context.Background()); !errors.Is(err, service.ErrShuttingDown) {
-		t.Errorf("List while closing: error = %v, want ErrShuttingDown", err)
-	}
-	select {
-	case err := <-closed:
-		t.Fatalf("Close() = %v while an operation runs, want it to wait", err)
-	case <-time.After(50 * time.Millisecond):
-	}
-
-	close(st.release)
-	if err := <-paused; err != nil {
-		t.Errorf("the running Pause failed: %v", err)
-	}
-	select {
-	case err := <-closed:
-		if err != nil {
-			t.Errorf("Close() error = %v", err)
+		closed := make(chan error, 1)
+		go func() { closed <- svc.Close(context.Background()) }()
+		synctest.Wait()
+		// Close logs this once it refuses new operations.
+		if want := `msg="waiting for running operations" count=1`; !strings.Contains(log.String(), want) {
+			t.Errorf("log does not contain %s:\n%s", want, log)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Close did not return after the operation finished")
-	}
-	// The operation was finished, not cut short: the pause is saved.
-	saved, err := st.GetTorrent(context.Background(), hash)
-	if err != nil || !saved.Paused {
-		t.Errorf("saved torrent = %+v, %v; want it paused", saved, err)
-	}
+
+		// The new operation is refused at once, although the Pause holds the lock.
+		if _, err := svc.List(context.Background()); !errors.Is(err, service.ErrShuttingDown) {
+			t.Errorf("List while closing: error = %v, want ErrShuttingDown", err)
+		}
+		// Without a deadline, Close waits however long the operation takes.
+		time.Sleep(time.Hour)
+		select {
+		case err := <-closed:
+			t.Fatalf("Close() = %v while an operation runs, want it to wait", err)
+		default:
+		}
+
+		close(st.release)
+		if err := <-paused; err != nil {
+			t.Errorf("the running Pause failed: %v", err)
+		}
+		synctest.Wait()
+		select {
+		case err := <-closed:
+			if err != nil {
+				t.Errorf("Close() error = %v", err)
+			}
+		default:
+			t.Fatal("Close did not return after the operation finished")
+		}
+		// The operation was finished, not cut short: the pause is saved.
+		saved, err := st.GetTorrent(context.Background(), hash)
+		if err != nil || !saved.Paused {
+			t.Errorf("saved torrent = %+v, %v; want it paused", saved, err)
+		}
+	})
 }
 
 func TestCloseCancelsOperationsAfterTimeout(t *testing.T) {
-	eng := fake.New()
-	t.Cleanup(func() { _ = eng.Close() })
-	st := newBlockingStore(t)
-	svc, log := startService(t, eng, st)
-	hash := add(t, svc, "a")
-	paused := pauseInBackground(t, svc, st, hash)
+	synctest.Test(t, func(t *testing.T) {
+		eng := fake.New()
+		t.Cleanup(func() { _ = eng.Close() })
+		st := newBlockingStore(t)
+		svc, log := startService(t, eng, st)
+		hash := add(t, svc, "a")
+		paused := pauseInBackground(t, svc, st, hash)
 
-	const timeout = 100 * time.Millisecond
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	start := time.Now()
-	if err := svc.Close(ctx); err != nil {
-		t.Errorf("Close() error = %v", err)
-	}
-	if elapsed := time.Since(start); elapsed < timeout || elapsed > 5*time.Second {
-		t.Errorf("Close took %v, want a little over %v", elapsed, timeout)
-	}
-	if want := `msg="cancelling the operations still running" count=1`; !strings.Contains(log.String(), want) {
-		t.Errorf("log does not contain %s:\n%s", want, log)
-	}
-	select {
-	case err := <-paused:
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("the cancelled Pause error = %v, want context.Canceled", err)
+		ctx, cancel := context.WithTimeout(context.Background(), drainTimeout)
+		defer cancel()
+		start := time.Now()
+		if err := svc.Close(ctx); err != nil {
+			t.Errorf("Close() error = %v", err)
 		}
-	default:
-		t.Error("Close returned before the cancelled operation")
-	}
-	// Cut short before the save: the engine and the store still agree.
-	saved, err := st.GetTorrent(context.Background(), hash)
-	if err != nil || saved.Paused {
-		t.Errorf("saved torrent = %+v, %v; want it not paused", saved, err)
-	}
-	if got, err := eng.Get(context.Background(), hash); err != nil || got.State == engine.StatePaused {
-		t.Errorf("engine state = %v, %v; want it not paused", got.State, err)
-	}
+		// Cancelled, the Pause returns at once: Close does not wait more.
+		if elapsed := time.Since(start); elapsed != drainTimeout {
+			t.Errorf("Close took %v, want %v", elapsed, drainTimeout)
+		}
+		if want := `msg="cancelling the operations still running" count=1`; !strings.Contains(log.String(), want) {
+			t.Errorf("log does not contain %s:\n%s", want, log)
+		}
+		synctest.Wait()
+		select {
+		case err := <-paused:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("the cancelled Pause error = %v, want context.Canceled", err)
+			}
+		default:
+			t.Error("the cancelled Pause did not return")
+		}
+		// Cut short before the save: the engine and the store still agree.
+		saved, err := st.GetTorrent(context.Background(), hash)
+		if err != nil || saved.Paused {
+			t.Errorf("saved torrent = %+v, %v; want it not paused", saved, err)
+		}
+		if got, err := eng.Get(context.Background(), hash); err != nil || got.State == engine.StatePaused {
+			t.Errorf("engine state = %v, %v; want it not paused", got.State, err)
+		}
+	})
 }
 
 // stuckEngine is an engine whose Remove ignores its context: it returns
@@ -228,57 +249,60 @@ func (e *stuckEngine) Remove(ctx context.Context, hash engine.InfoHash, deleteFi
 }
 
 func TestCloseDoesNotWaitForStuckOperation(t *testing.T) {
-	eng := &stuckEngine{Engine: fake.New(), entered: make(chan struct{}, 1), release: make(chan struct{})}
-	t.Cleanup(func() { _ = eng.Close() })
-	svc, log := startService(t, eng, newStore(t))
-	hash := add(t, svc, "a")
-	// Closed when the Remove returns. Cut short by Close, its result is not
-	// under test.
-	removed := make(chan struct{})
-	go func() {
-		defer close(removed)
-		_ = svc.Remove(context.Background(), hash, false)
-	}()
-	select {
-	case <-eng.entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Remove did not reach the engine")
-	}
-	// Released when the test ends, so the Remove does not outlive it.
-	t.Cleanup(func() {
-		close(eng.release)
+	synctest.Test(t, func(t *testing.T) {
+		eng := &stuckEngine{Engine: fake.New(), entered: make(chan struct{}, 1), release: make(chan struct{})}
+		t.Cleanup(func() { _ = eng.Close() })
+		svc, log := startService(t, eng, newStore(t))
+		hash := add(t, svc, "a")
+		// Closed when the Remove returns. Cut short by Close, its result is
+		// not under test.
+		removed := make(chan struct{})
+		go func() {
+			defer close(removed)
+			_ = svc.Remove(context.Background(), hash, false)
+		}()
+		synctest.Wait()
+		select {
+		case <-eng.entered:
+		default:
+			t.Fatal("Remove did not reach the engine")
+		}
+		// Released when the test ends, so the Remove does not outlive it.
+		t.Cleanup(func() {
+			close(eng.release)
+			synctest.Wait()
+			select {
+			case <-removed:
+			default:
+				t.Error("the Remove did not return after its release")
+			}
+		})
+
+		ctx, cancel := context.WithTimeout(context.Background(), drainTimeout)
+		defer cancel()
+		start := time.Now()
+		if err := svc.Close(ctx); err != nil {
+			t.Errorf("Close() error = %v", err)
+		}
+		// The drain timeout, then the 2s Close waits after cancelling: within
+		// the shutdown limit of the daemon.
+		if elapsed, want := time.Since(start), drainTimeout+2*time.Second; elapsed != want || elapsed > shutdownTimeout {
+			t.Errorf("Close took %v, want %v, within %v", elapsed, want, shutdownTimeout)
+		}
+		for _, want := range []string{
+			`msg="cancelling the operations still running" count=1`,
+			`msg="operations did not return after cancelling, closing without them" count=1 waited=2s`,
+		} {
+			if !strings.Contains(log.String(), want) {
+				t.Errorf("log does not contain %s:\n%s", want, log)
+			}
+		}
 		select {
 		case <-removed:
-		case <-time.After(5 * time.Second):
-			t.Error("the Remove did not return after its release")
+			t.Error("the Remove returned before Close, want it still running")
+		default:
 		}
 	})
-
-	const timeout = 100 * time.Millisecond
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	start := time.Now()
-	if err := svc.Close(ctx); err != nil {
-		t.Errorf("Close() error = %v", err)
-	}
-	// The shutdown limit of the daemon is 15s: the drain timeout (10s in
-	// vela, here 100ms), then at most 2s more.
-	if elapsed := time.Since(start); elapsed < timeout+2*time.Second || elapsed > timeout+4*time.Second {
-		t.Errorf("Close took %v, want a little over %v", elapsed, timeout+2*time.Second)
-	}
-	for _, want := range []string{
-		`msg="cancelling the operations still running" count=1`,
-		`msg="operations did not return after cancelling, closing without them" count=1 waited=2s`,
-	} {
-		if !strings.Contains(log.String(), want) {
-			t.Errorf("log does not contain %s:\n%s", want, log)
-		}
-	}
-	select {
-	case <-removed:
-		t.Error("the Remove returned before Close, want it still running")
-	default:
-	}
 }
 
 // blockingErrorStore is a store whose SetError blocks until its context is
@@ -297,64 +321,54 @@ func (b *blockingErrorStore) SetError(ctx context.Context, _ engine.InfoHash, _ 
 }
 
 func TestCloseCancelsPoll(t *testing.T) {
-	eng := fake.New()
-	t.Cleanup(func() { _ = eng.Close() })
-	st := &blockingErrorStore{Store: newStore(t), entered: make(chan struct{}, 1), err: make(chan error, 1)}
-	root := filepath.Join(t.TempDir(), "downloads")
-	mkdir(t, root)
-	var log syncBuffer
-	svc, err := service.New(t.Context(), eng, st, service.Options{
-		DownloadDir:        root,
-		MaxActiveDownloads: 1,
-		PollInterval:       fastPoll,
-		Logger:             slog.New(slog.NewTextHandler(&log, nil)),
-	})
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
-	hash := add(t, svc, "a")
-	if err := eng.Update(hash, func(st *engine.Status) {
-		st.State = engine.StateError
-		st.Error = "disk full"
-	}); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-st.entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the poll did not save the error")
-	}
-
-	const timeout = 100 * time.Millisecond
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	start := time.Now()
-	if err := svc.Close(ctx); err != nil {
-		t.Errorf("Close() error = %v", err)
-	}
-	// Cancelled, the poll returns at once: Close does not wait the 2s.
-	if elapsed := time.Since(start); elapsed < timeout || elapsed > time.Second {
-		t.Errorf("Close took %v, want a little over %v", elapsed, timeout)
-	}
-	if err := <-st.err; !errors.Is(err, context.Canceled) {
-		t.Errorf("the poll's store call returned %v, want context.Canceled", err)
-	}
-	if want := `msg="cancelling the operations still running" count=1`; !strings.Contains(log.String(), want) {
-		t.Errorf("log does not contain %s:\n%s", want, &log)
-	}
-	if strings.Contains(log.String(), "closing without them") {
-		t.Errorf("Close gave up on the cancelled poll:\n%s", &log)
-	}
-}
-
-// waitFor polls cond until it holds, for at most 5 seconds.
-func waitFor(t *testing.T, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatal("condition not met within 5s")
+	synctest.Test(t, func(t *testing.T) {
+		eng := fake.New()
+		t.Cleanup(func() { _ = eng.Close() })
+		st := &blockingErrorStore{Store: newStore(t), entered: make(chan struct{}, 1), err: make(chan error, 1)}
+		root := filepath.Join(t.TempDir(), "downloads")
+		mkdir(t, root)
+		var log syncBuffer
+		svc, err := service.New(t.Context(), eng, st, service.Options{
+			DownloadDir:        root,
+			MaxActiveDownloads: 1,
+			PollInterval:       pollInterval,
+			Logger:             slog.New(slog.NewTextHandler(&log, nil)),
+		})
+		if err != nil {
+			t.Fatalf("New() error = %v", err)
 		}
-		time.Sleep(time.Millisecond)
-	}
+		hash := add(t, svc, "a")
+		if err := eng.Update(hash, func(st *engine.Status) {
+			st.State = engine.StateError
+			st.Error = "disk full"
+		}); err != nil {
+			t.Fatal(err)
+		}
+		nextPoll()
+		select {
+		case <-st.entered:
+		default:
+			t.Fatal("the poll did not save the error")
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), drainTimeout)
+		defer cancel()
+		start := time.Now()
+		if err := svc.Close(ctx); err != nil {
+			t.Errorf("Close() error = %v", err)
+		}
+		// Cancelled, the poll returns at once: Close does not wait the 2s.
+		if elapsed := time.Since(start); elapsed != drainTimeout {
+			t.Errorf("Close took %v, want %v", elapsed, drainTimeout)
+		}
+		if err := <-st.err; !errors.Is(err, context.Canceled) {
+			t.Errorf("the poll's store call returned %v, want context.Canceled", err)
+		}
+		if want := `msg="cancelling the operations still running" count=1`; !strings.Contains(log.String(), want) {
+			t.Errorf("log does not contain %s:\n%s", want, &log)
+		}
+		if strings.Contains(log.String(), "closing without them") {
+			t.Errorf("Close gave up on the cancelled poll:\n%s", &log)
+		}
+	})
 }

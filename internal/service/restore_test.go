@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/tamas-labs/vela/internal/engine"
@@ -47,7 +48,7 @@ func (d *daemon) start(limit int) (*service.Service, *fake.Engine) {
 	svc, err := service.New(d.t.Context(), eng, d.db, service.Options{
 		DownloadDir:        d.root,
 		MaxActiveDownloads: limit,
-		PollInterval:       fastPoll,
+		PollInterval:       pollInterval,
 	})
 	if err != nil {
 		d.t.Fatalf("New() error = %v", err)
@@ -151,91 +152,109 @@ func TestRestoreOrderPausedAndQueued(t *testing.T) {
 }
 
 func TestRestoreFromMetainfo(t *testing.T) {
-	d := newDaemon(t)
-	svc, eng := d.start(10)
-	data, hash := enginetest.Torrent("Debian.iso", 4096)
-	if _, err := svc.Add(t.Context(), service.Source{Magnet: enginetest.Magnet(hash, "")}, ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := eng.GotMetadata(hash, data); err != nil {
-		t.Fatal(err)
-	}
-	waitSaved(t, d.db, hash, "the metainfo", func(tr store.Torrent) bool { return tr.HasMetaInfo })
-	waiting := add(t, svc, "no metadata yet")
+	synctest.Test(t, func(t *testing.T) {
+		d := newDaemon(t)
+		svc, eng := d.start(10)
+		data, hash := enginetest.Torrent("Debian.iso", 4096)
+		if _, err := svc.Add(t.Context(), service.Source{Magnet: enginetest.Magnet(hash, "")}, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := eng.GotMetadata(hash, data); err != nil {
+			t.Fatal(err)
+		}
+		nextPoll()
+		if !saved(t, d.db, hash).HasMetaInfo {
+			t.Fatal("metainfo not saved after the metadata arrived")
+		}
+		waiting := add(t, svc, "no metadata yet")
 
-	svc, eng = d.start(10)
-	// No peer gave the metadata this time: it came from the store.
-	got, err := svc.Get(t.Context(), hash)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.State != engine.StateDownloading || got.Name != "Debian.iso" || got.Size != 4096 {
-		t.Errorf("restored torrent = %s %q %d bytes, want %s %q 4096 bytes", got.State, got.Name, got.Size, engine.StateDownloading, "Debian.iso")
-	}
-	if mi, err := eng.MetaInfo(t.Context(), hash); err != nil || !bytes.Equal(mi, data) {
-		t.Errorf("engine MetaInfo() = %d bytes, %v; want the saved %d bytes", len(mi), err, len(data))
-	}
-	// A magnet link without saved metainfo waits for it again.
-	if got := state(t, svc, waiting); got != engine.StateMetadata {
-		t.Errorf("restored magnet without metainfo: state %s, want %s", got, engine.StateMetadata)
-	}
+		svc, eng = d.start(10)
+		// No peer gave the metadata this time: it came from the store.
+		got, err := svc.Get(t.Context(), hash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.State != engine.StateDownloading || got.Name != "Debian.iso" || got.Size != 4096 {
+			t.Errorf("restored torrent = %s %q %d bytes, want %s %q 4096 bytes", got.State, got.Name, got.Size, engine.StateDownloading, "Debian.iso")
+		}
+		if mi, err := eng.MetaInfo(t.Context(), hash); err != nil || !bytes.Equal(mi, data) {
+			t.Errorf("engine MetaInfo() = %d bytes, %v; want the saved %d bytes", len(mi), err, len(data))
+		}
+		// A magnet link without saved metainfo waits for it again.
+		if got := state(t, svc, waiting); got != engine.StateMetadata {
+			t.Errorf("restored magnet without metainfo: state %s, want %s", got, engine.StateMetadata)
+		}
+	})
 }
 
 func TestRestoreCompletedSeeds(t *testing.T) {
-	d := newDaemon(t)
-	svc, eng := d.start(1)
-	data, done := enginetest.Torrent("done.bin", 1000)
-	if _, err := svc.Add(t.Context(), service.Source{Torrent: data}, ""); err != nil {
-		t.Fatal(err)
-	}
-	writeData(t, d.root, "done.bin", 1000)
-	finish(t, eng, done)
-	waitSaved(t, d.db, done, "a completion time", func(tr store.Torrent) bool { return !tr.CompletedAt.IsZero() })
-	other := add(t, svc, "other")
+	synctest.Test(t, func(t *testing.T) {
+		d := newDaemon(t)
+		svc, eng := d.start(1)
+		data, done := enginetest.Torrent("done.bin", 1000)
+		if _, err := svc.Add(t.Context(), service.Source{Torrent: data}, ""); err != nil {
+			t.Fatal(err)
+		}
+		writeData(t, d.root, "done.bin", 1000)
+		finish(t, eng, done)
+		nextPoll()
+		if saved(t, d.db, done).CompletedAt.IsZero() {
+			t.Fatal("completion not saved after the download completed")
+		}
+		other := add(t, svc, "other")
 
-	svc, _ = d.start(1)
-	got, err := svc.Get(t.Context(), done)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.State != engine.StateSeeding || got.BytesCompleted != 1000 {
-		t.Errorf("restored completed torrent = %s with %d bytes, want %s with 1000", got.State, got.BytesCompleted, engine.StateSeeding)
-	}
-	// Seeding takes no slot.
-	if got := state(t, svc, other); got != engine.StateMetadata {
-		t.Errorf("state of the other torrent = %s, want %s", got, engine.StateMetadata)
-	}
+		svc, _ = d.start(1)
+		got, err := svc.Get(t.Context(), done)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.State != engine.StateSeeding || got.BytesCompleted != 1000 {
+			t.Errorf("restored completed torrent = %s with %d bytes, want %s with 1000", got.State, got.BytesCompleted, engine.StateSeeding)
+		}
+		// Seeding takes no slot.
+		if got := state(t, svc, other); got != engine.StateMetadata {
+			t.Errorf("state of the other torrent = %s, want %s", got, engine.StateMetadata)
+		}
+	})
 }
 
 func TestRestoreCompletedFilesMissing(t *testing.T) {
-	d := newDaemon(t)
-	svc, eng := d.start(1)
-	data, done := enginetest.Torrent("gone.bin", 1000)
-	if _, err := svc.Add(t.Context(), service.Source{Torrent: data}, ""); err != nil {
-		t.Fatal(err)
-	}
-	writeData(t, d.root, "gone.bin", 1000)
-	finish(t, eng, done)
-	waitSaved(t, d.db, done, "a completion time", func(tr store.Torrent) bool { return !tr.CompletedAt.IsZero() })
-	other := add(t, svc, "other")
-	d.stop()
-	if err := os.Remove(filepath.Join(d.root, "gone.bin")); err != nil {
-		t.Fatal(err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		d := newDaemon(t)
+		svc, eng := d.start(1)
+		data, done := enginetest.Torrent("gone.bin", 1000)
+		if _, err := svc.Add(t.Context(), service.Source{Torrent: data}, ""); err != nil {
+			t.Fatal(err)
+		}
+		writeData(t, d.root, "gone.bin", 1000)
+		finish(t, eng, done)
+		nextPoll()
+		if saved(t, d.db, done).CompletedAt.IsZero() {
+			t.Fatal("completion not saved after the download completed")
+		}
+		other := add(t, svc, "other")
+		d.stop()
+		if err := os.Remove(filepath.Join(d.root, "gone.bin")); err != nil {
+			t.Fatal(err)
+		}
 
-	svc, _ = d.start(1)
-	got, err := svc.Get(t.Context(), done)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.State != engine.StateError || !strings.HasPrefix(got.Error, engine.ErrFilesMissing.Error()) || got.BytesCompleted != 0 {
-		t.Errorf("restored torrent without its files = %s %q, %d bytes; want %s, %q, 0 bytes",
-			got.State, got.Error, got.BytesCompleted, engine.StateError, engine.ErrFilesMissing)
-	}
-	if got := state(t, svc, other); got != engine.StateMetadata {
-		t.Errorf("state of the other torrent = %s, want %s", got, engine.StateMetadata)
-	}
-	waitSaved(t, d.db, done, "the error", func(tr store.Torrent) bool { return tr.LastError == got.Error })
+		svc, _ = d.start(1)
+		got, err := svc.Get(t.Context(), done)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.State != engine.StateError || !strings.HasPrefix(got.Error, engine.ErrFilesMissing.Error()) || got.BytesCompleted != 0 {
+			t.Errorf("restored torrent without its files = %s %q, %d bytes; want %s, %q, 0 bytes",
+				got.State, got.Error, got.BytesCompleted, engine.StateError, engine.ErrFilesMissing)
+		}
+		if got := state(t, svc, other); got != engine.StateMetadata {
+			t.Errorf("state of the other torrent = %s, want %s", got, engine.StateMetadata)
+		}
+		nextPoll()
+		if saved := saved(t, d.db, done).LastError; saved != got.Error {
+			t.Errorf("saved LastError = %q, want %q", saved, got.Error)
+		}
+	})
 }
 
 func TestRestoreBrokenRows(t *testing.T) {

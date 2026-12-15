@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/anacrolix/torrent/metainfo"
@@ -89,6 +91,60 @@ func TestRateMeterFixedSize(t *testing.T) {
 	}
 }
 
+// TestSampleEvery runs the sampler's loop on a torrent that downloads 1000
+// and uploads 100 bytes a second. In a synctest bubble the ticks come at
+// exact times, so the rates are exact from the second sample on, the window
+// fills after rateWindow+1 ticks, and nothing is sampled once stop is
+// closed.
+func TestSampleEvery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var (
+			mu sync.Mutex
+			m  rateMeter
+		)
+		stop, done := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(done)
+			every(defaultSampleInterval, stop, func(now time.Time) {
+				ms := int64(now.Sub(start) / time.Millisecond)
+				mu.Lock()
+				defer mu.Unlock()
+				m.add(sample{at: now, down: ms, up: ms / 10})
+			})
+		}()
+		check := func(wantN int, wantDown, wantUp int64) {
+			t.Helper()
+			mu.Lock()
+			defer mu.Unlock()
+			down, up := m.rates()
+			if m.n != wantN || down != wantDown || up != wantUp {
+				t.Errorf("after %v: %d samples, rates %d, %d; want %d samples, rates %d, %d",
+					time.Since(start), m.n, down, up, wantN, wantDown, wantUp)
+			}
+		}
+
+		synctest.Wait()
+		check(0, 0, 0)
+		time.Sleep(defaultSampleInterval)
+		synctest.Wait()
+		check(1, 0, 0)
+		for i := 2; i <= rateWindow+3; i++ {
+			time.Sleep(defaultSampleInterval)
+			synctest.Wait()
+			check(min(i, rateWindow+1), 1000, 100)
+		}
+
+		close(stop)
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Fatal("the sampler did not return after stop was closed")
+		}
+	})
+}
+
 func TestGetAndList(t *testing.T) {
 	e := newTestEngine(t)
 	dir := t.TempDir()
@@ -169,8 +225,9 @@ func TestGetAndListCancelledOrClosed(t *testing.T) {
 	}
 }
 
-// TestSamplerSamples checks that the sampler runs on its own and stops with
-// Close (goleak in TestMain catches a sampler left running).
+// TestSamplerSamples checks that New starts the sampler and Close stops it
+// (goleak in TestMain catches a sampler left running). The client works on
+// the network, outside of a synctest bubble: the test waits in real time.
 func TestSamplerSamples(t *testing.T) {
 	opts := testOptions(t)
 	opts.sampleInterval = 10 * time.Millisecond

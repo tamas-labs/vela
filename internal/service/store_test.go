@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/tamas-labs/vela/internal/engine"
@@ -106,13 +107,13 @@ func (f *failingEngine) Remove(ctx context.Context, hash engine.InfoHash, delete
 }
 
 // persistentService returns a service on the fake engine and a real store,
-// with the given limit and a fast poll.
+// with the given limit, polling every pollInterval.
 func persistentService(t *testing.T, limit int) (*service.Service, *fake.Engine, *sqlite.DB) {
 	t.Helper()
 	eng := fake.New()
 	t.Cleanup(func() { _ = eng.Close() })
 	db := newStore(t)
-	svc, _ := newServiceWith(t, eng, db, service.Options{MaxActiveDownloads: limit, PollInterval: fastPoll})
+	svc, _ := newServiceWith(t, eng, db, service.Options{MaxActiveDownloads: limit, PollInterval: pollInterval})
 	return svc, eng, db
 }
 
@@ -134,22 +135,6 @@ func savedCount(t *testing.T, db store.Store) int {
 		t.Fatalf("ListTorrents() error = %v", err)
 	}
 	return len(list)
-}
-
-// waitSaved waits until the stored torrent satisfies ok.
-func waitSaved(t *testing.T, db store.Store, hash engine.InfoHash, what string, ok func(store.Torrent) bool) store.Torrent {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		tr := saved(t, db, hash)
-		if ok(tr) {
-			return tr
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("stored torrent %s after 5s = %+v, want %s", hash, tr, what)
-		}
-		time.Sleep(time.Millisecond)
-	}
 }
 
 func TestAddSavesMagnet(t *testing.T) {
@@ -352,55 +337,67 @@ func TestPauseStoreFailure(t *testing.T) {
 }
 
 func TestMetadataSaved(t *testing.T) {
-	svc, eng, db := persistentService(t, 10)
-	data, hash := enginetest.Torrent("Debian.iso", 4096)
-	if _, err := svc.Add(t.Context(), service.Source{Magnet: enginetest.Magnet(hash, "")}, ""); err != nil {
-		t.Fatal(err)
-	}
-	settle()
-	if saved(t, db, hash).HasMetaInfo {
-		t.Fatal("metainfo saved before the metadata arrived")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		svc, eng, db := persistentService(t, 10)
+		data, hash := enginetest.Torrent("Debian.iso", 4096)
+		if _, err := svc.Add(t.Context(), service.Source{Magnet: enginetest.Magnet(hash, "")}, ""); err != nil {
+			t.Fatal(err)
+		}
+		nextPoll()
+		if saved(t, db, hash).HasMetaInfo {
+			t.Fatal("metainfo saved before the metadata arrived")
+		}
 
-	if err := eng.GotMetadata(hash, data); err != nil {
-		t.Fatal(err)
-	}
-	got := waitSaved(t, db, hash, "the metainfo", func(tr store.Torrent) bool { return tr.HasMetaInfo })
-	if !bytes.Equal(got.MetaInfo, data) || got.Name != "Debian.iso" {
-		t.Errorf("stored metainfo = %d bytes, name %q; want the %d-byte .torrent, Debian.iso", len(got.MetaInfo), got.Name, len(data))
-	}
+		if err := eng.GotMetadata(hash, data); err != nil {
+			t.Fatal(err)
+		}
+		nextPoll()
+		got := saved(t, db, hash)
+		if !got.HasMetaInfo || !bytes.Equal(got.MetaInfo, data) || got.Name != "Debian.iso" {
+			t.Errorf("stored metainfo = %d bytes, name %q; want the %d-byte .torrent, Debian.iso", len(got.MetaInfo), got.Name, len(data))
+		}
+	})
 }
 
 func TestCompletionSavedOnce(t *testing.T) {
-	svc, eng, db := persistentService(t, 10)
-	hash := add(t, svc, "done")
-	settle()
-	if !saved(t, db, hash).CompletedAt.IsZero() {
-		t.Fatal("completion saved before the download completed")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		svc, eng, db := persistentService(t, 10)
+		hash := add(t, svc, "done")
+		nextPoll()
+		if !saved(t, db, hash).CompletedAt.IsZero() {
+			t.Fatal("completion saved before the download completed")
+		}
 
-	before := time.Now()
-	finish(t, eng, hash)
-	first := waitSaved(t, db, hash, "a completion time", func(tr store.Torrent) bool { return !tr.CompletedAt.IsZero() }).CompletedAt
-	if first.Before(before.Add(-time.Second)) || first.After(time.Now()) {
-		t.Errorf("CompletedAt = %v, want about %v", first, before)
-	}
-	settle()
-	if again := saved(t, db, hash).CompletedAt; !again.Equal(first) {
-		t.Errorf("CompletedAt changed from %v to %v; it is saved once", first, again)
-	}
+		finish(t, eng, hash)
+		nextPoll()
+		// The clock of the bubble stands still while the round runs, at the
+		// time of the round.
+		first := saved(t, db, hash).CompletedAt
+		if !first.Equal(time.Now()) {
+			t.Errorf("CompletedAt = %v, want the time of the poll, %v", first, time.Now())
+		}
+		nextPoll()
+		if again := saved(t, db, hash).CompletedAt; !again.Equal(first) {
+			t.Errorf("CompletedAt changed from %v to %v; it is saved once", first, again)
+		}
+	})
 }
 
 func TestErrorSaved(t *testing.T) {
-	svc, eng, db := persistentService(t, 10)
-	hash := add(t, svc, "broken")
-	err := eng.Update(hash, func(st *engine.Status) {
-		st.State, st.Error = engine.StateError, "disk full"
+	synctest.Test(t, func(t *testing.T) {
+		svc, eng, db := persistentService(t, 10)
+		hash := add(t, svc, "broken")
+		err := eng.Update(hash, func(st *engine.Status) {
+			st.State, st.Error = engine.StateError, "disk full"
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		nextPoll()
+		if got := saved(t, db, hash).LastError; got != "disk full" {
+			t.Errorf("saved LastError = %q, want %q", got, "disk full")
+		}
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	waitSaved(t, db, hash, "the error", func(tr store.Torrent) bool { return tr.LastError == "disk full" })
 }
 
 func TestMaxActiveDownloadsSaved(t *testing.T) {

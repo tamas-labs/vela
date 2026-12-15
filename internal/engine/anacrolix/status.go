@@ -57,8 +57,9 @@ func (m *rateMeter) rates() (down, up int64) {
 	return perSecond(newest.down - oldest.down), perSecond(newest.up - oldest.up)
 }
 
-// runSampler samples every torrent each interval until stop is closed.
-func (e *Engine) runSampler(interval time.Duration, stop <-chan struct{}) {
+// every calls f with the time of each tick, once per interval, until stop
+// is closed. The engine runs its sampler with it: f is Engine.sample.
+func every(interval time.Duration, stop <-chan struct{}, f func(now time.Time)) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -66,7 +67,7 @@ func (e *Engine) runSampler(interval time.Duration, stop <-chan struct{}) {
 		case <-stop:
 			return
 		case now := <-ticker.C:
-			e.sample(now)
+			f(now)
 		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.uber.org/goleak"
@@ -19,12 +20,22 @@ func TestMain(m *testing.M) {
 	goleak.VerifyTestMain(m)
 }
 
-// Poll intervals: fast for tests that wait for the queue to notice a finished
-// download, never for tests that check the queue acts at once.
+// Poll intervals: pollInterval for the tests that wait for the poll loop,
+// noPoll for the tests that check the service acts at once. The first run in
+// a synctest bubble, where the clock is virtual: a round costs no real time,
+// and nextPoll knows when it is done.
 const (
-	fastPoll = 10 * time.Millisecond
-	noPoll   = time.Hour
+	pollInterval = time.Second
+	noPoll       = time.Hour
 )
+
+// nextPoll lets the poll loop run its next round and returns once the round
+// is done: each goroutine of the bubble is blocked again. Call it inside
+// synctest.Test, on a service polling every pollInterval.
+func nextPoll() {
+	time.Sleep(pollInterval)
+	synctest.Wait()
+}
 
 // queueService returns a service with the given limit and poll interval.
 func queueService(t *testing.T, limit int, poll time.Duration) (*service.Service, *fake.Engine) {
@@ -63,25 +74,6 @@ func wantStates(t *testing.T, svc *service.Service, want map[engine.InfoHash]eng
 	}
 }
 
-// waitState waits until the service reports want for hash.
-func waitState(t *testing.T, svc *service.Service, hash engine.InfoHash, want engine.State) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		got := state(t, svc, hash)
-		if got == want {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("state of %s = %s after 5s, want %s", hash, got, want)
-		}
-		time.Sleep(time.Millisecond)
-	}
-}
-
-// settle gives the poll loop time for several rounds.
-func settle() { time.Sleep(20 * fastPoll) }
-
 // finish makes a running torrent complete in the fake engine: it seeds.
 func finish(t *testing.T, eng *fake.Engine, hash engine.InfoHash) {
 	t.Helper()
@@ -95,22 +87,24 @@ func finish(t *testing.T, eng *fake.Engine, hash engine.InfoHash) {
 }
 
 func TestQueueLimitOne(t *testing.T) {
-	svc, eng := queueService(t, 1, fastPoll)
-	a := add(t, svc, "a")
-	b := add(t, svc, "b")
+	synctest.Test(t, func(t *testing.T) {
+		svc, eng := queueService(t, 1, pollInterval)
+		a := add(t, svc, "a")
+		b := add(t, svc, "b")
 
-	wantStates(t, svc, map[engine.InfoHash]engine.State{a: engine.StateMetadata, b: engine.StateQueued})
-	if st, err := eng.Get(t.Context(), b); err != nil || st.State != engine.StatePaused {
-		t.Errorf("queued torrent in the engine: state %s, error %v; want paused", st.State, err)
-	}
-	settle()
-	if got := state(t, svc, b); got != engine.StateQueued {
-		t.Fatalf("second torrent is %s before the first finished, want queued", got)
-	}
+		wantStates(t, svc, map[engine.InfoHash]engine.State{a: engine.StateMetadata, b: engine.StateQueued})
+		if st, err := eng.Get(t.Context(), b); err != nil || st.State != engine.StatePaused {
+			t.Errorf("queued torrent in the engine: state %s, error %v; want paused", st.State, err)
+		}
+		nextPoll()
+		if got := state(t, svc, b); got != engine.StateQueued {
+			t.Fatalf("second torrent is %s before the first finished, want queued", got)
+		}
 
-	finish(t, eng, a)
-	waitState(t, svc, b, engine.StateMetadata)
-	wantStates(t, svc, map[engine.InfoHash]engine.State{a: engine.StateSeeding})
+		finish(t, eng, a)
+		nextPoll()
+		wantStates(t, svc, map[engine.InfoHash]engine.State{a: engine.StateSeeding, b: engine.StateMetadata})
+	})
 }
 
 func TestSeedingDoesNotCount(t *testing.T) {
@@ -146,38 +140,43 @@ func TestRaiseLimitStartsAtOnce(t *testing.T) {
 }
 
 func TestLowerLimitKeepsRunning(t *testing.T) {
-	svc, eng := queueService(t, 3, fastPoll)
-	a, b, c := add(t, svc, "a"), add(t, svc, "b"), add(t, svc, "c")
+	synctest.Test(t, func(t *testing.T) {
+		svc, eng := queueService(t, 3, pollInterval)
+		a, b, c := add(t, svc, "a"), add(t, svc, "b"), add(t, svc, "c")
 
-	if err := svc.SetMaxActiveDownloads(t.Context(), 1); err != nil {
-		t.Fatalf("SetMaxActiveDownloads(1) error = %v", err)
-	}
-	wantStates(t, svc, map[engine.InfoHash]engine.State{a: engine.StateMetadata, b: engine.StateMetadata, c: engine.StateMetadata})
-	d := add(t, svc, "d")
-	wantStates(t, svc, map[engine.InfoHash]engine.State{d: engine.StateQueued})
+		if err := svc.SetMaxActiveDownloads(t.Context(), 1); err != nil {
+			t.Fatalf("SetMaxActiveDownloads(1) error = %v", err)
+		}
+		wantStates(t, svc, map[engine.InfoHash]engine.State{a: engine.StateMetadata, b: engine.StateMetadata, c: engine.StateMetadata})
+		d := add(t, svc, "d")
+		wantStates(t, svc, map[engine.InfoHash]engine.State{d: engine.StateQueued})
 
-	// Two of three finish: one is still active, the limit is 1.
-	finish(t, eng, a)
-	finish(t, eng, b)
-	settle()
-	if got := state(t, svc, d); got != engine.StateQueued {
-		t.Fatalf("queued torrent is %s with 1 active and a limit of 1, want queued", got)
-	}
-	finish(t, eng, c)
-	waitState(t, svc, d, engine.StateMetadata)
+		// Two of three finish: one is still active, the limit is 1.
+		finish(t, eng, a)
+		finish(t, eng, b)
+		nextPoll()
+		if got := state(t, svc, d); got != engine.StateQueued {
+			t.Fatalf("queued torrent is %s with 1 active and a limit of 1, want queued", got)
+		}
+		finish(t, eng, c)
+		nextPoll()
+		wantStates(t, svc, map[engine.InfoHash]engine.State{d: engine.StateMetadata})
+	})
 }
 
 func TestQueueFIFO(t *testing.T) {
-	svc, eng := queueService(t, 1, fastPoll)
-	a, b, c, d := add(t, svc, "a"), add(t, svc, "b"), add(t, svc, "c"), add(t, svc, "d")
+	synctest.Test(t, func(t *testing.T) {
+		svc, eng := queueService(t, 1, pollInterval)
+		a, b, c, d := add(t, svc, "a"), add(t, svc, "b"), add(t, svc, "c"), add(t, svc, "d")
 
-	finish(t, eng, a)
-	waitState(t, svc, b, engine.StateMetadata)
-	wantStates(t, svc, map[engine.InfoHash]engine.State{c: engine.StateQueued, d: engine.StateQueued})
+		finish(t, eng, a)
+		nextPoll()
+		wantStates(t, svc, map[engine.InfoHash]engine.State{b: engine.StateMetadata, c: engine.StateQueued, d: engine.StateQueued})
 
-	finish(t, eng, b)
-	waitState(t, svc, c, engine.StateMetadata)
-	wantStates(t, svc, map[engine.InfoHash]engine.State{d: engine.StateQueued})
+		finish(t, eng, b)
+		nextPoll()
+		wantStates(t, svc, map[engine.InfoHash]engine.State{c: engine.StateMetadata, d: engine.StateQueued})
+	})
 }
 
 func TestPauseFreesSlot(t *testing.T) {
@@ -191,31 +190,35 @@ func TestPauseFreesSlot(t *testing.T) {
 }
 
 func TestQueueSkipsPaused(t *testing.T) {
-	svc, eng := queueService(t, 1, fastPoll)
-	a, b, c := add(t, svc, "a"), add(t, svc, "b"), add(t, svc, "c")
+	synctest.Test(t, func(t *testing.T) {
+		svc, eng := queueService(t, 1, pollInterval)
+		a, b, c := add(t, svc, "a"), add(t, svc, "b"), add(t, svc, "c")
 
-	// Pausing a queued torrent takes it out of the queue.
-	if err := svc.Pause(t.Context(), b); err != nil {
-		t.Fatalf("Pause() of a queued torrent error = %v", err)
-	}
-	wantStates(t, svc, map[engine.InfoHash]engine.State{b: engine.StatePaused})
+		// Pausing a queued torrent takes it out of the queue.
+		if err := svc.Pause(t.Context(), b); err != nil {
+			t.Fatalf("Pause() of a queued torrent error = %v", err)
+		}
+		wantStates(t, svc, map[engine.InfoHash]engine.State{b: engine.StatePaused})
 
-	finish(t, eng, a)
-	waitState(t, svc, c, engine.StateMetadata)
-	finish(t, eng, c)
-	settle()
-	if got := state(t, svc, b); got != engine.StatePaused {
-		t.Fatalf("torrent paused by the user is %s after slots freed, want paused", got)
-	}
+		finish(t, eng, a)
+		nextPoll()
+		wantStates(t, svc, map[engine.InfoHash]engine.State{c: engine.StateMetadata})
+		finish(t, eng, c)
+		nextPoll()
+		if got := state(t, svc, b); got != engine.StatePaused {
+			t.Fatalf("torrent paused by the user is %s after slots freed, want paused", got)
+		}
 
-	// Resumed while a slot is taken, it queues again.
-	d := add(t, svc, "d")
-	if err := svc.Resume(t.Context(), b); err != nil {
-		t.Fatalf("Resume() error = %v", err)
-	}
-	wantStates(t, svc, map[engine.InfoHash]engine.State{b: engine.StateQueued, d: engine.StateMetadata})
-	finish(t, eng, d)
-	waitState(t, svc, b, engine.StateMetadata)
+		// Resumed while a slot is taken, it queues again.
+		d := add(t, svc, "d")
+		if err := svc.Resume(t.Context(), b); err != nil {
+			t.Fatalf("Resume() error = %v", err)
+		}
+		wantStates(t, svc, map[engine.InfoHash]engine.State{b: engine.StateQueued, d: engine.StateMetadata})
+		finish(t, eng, d)
+		nextPoll()
+		wantStates(t, svc, map[engine.InfoHash]engine.State{b: engine.StateMetadata})
+	})
 }
 
 func TestResumeWithFreeSlot(t *testing.T) {
@@ -287,31 +290,35 @@ func TestRemoveFreesSlot(t *testing.T) {
 }
 
 func TestErrorFreesSlot(t *testing.T) {
-	svc, eng := queueService(t, 1, fastPoll)
-	a, b := add(t, svc, "a"), add(t, svc, "b")
+	synctest.Test(t, func(t *testing.T) {
+		svc, eng := queueService(t, 1, pollInterval)
+		a, b := add(t, svc, "a"), add(t, svc, "b")
 
-	err := eng.Update(a, func(st *engine.Status) {
-		st.State, st.Error = engine.StateError, "no space left on device"
+		err := eng.Update(a, func(st *engine.Status) {
+			st.State, st.Error = engine.StateError, "no space left on device"
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		nextPoll()
+		wantStates(t, svc, map[engine.InfoHash]engine.State{b: engine.StateMetadata})
+
+		// Resumed while the slot is taken, the failed torrent waits its turn,
+		// paused in the engine, which keeps its error until it starts.
+		if err := svc.Resume(t.Context(), a); err != nil {
+			t.Fatalf("Resume() error = %v", err)
+		}
+		wantStates(t, svc, map[engine.InfoHash]engine.State{a: engine.StateQueued})
+		if st, err := eng.Get(t.Context(), a); err != nil || st.State != engine.StateError {
+			t.Errorf("queued failed torrent in the engine: state %s, error %v; want %s until its turn", st.State, err, engine.StateError)
+		}
+		finish(t, eng, b)
+		nextPoll()
+		wantStates(t, svc, map[engine.InfoHash]engine.State{a: engine.StateMetadata})
+		if st, err := eng.Get(t.Context(), a); err != nil || st.Error != "" {
+			t.Errorf("failed torrent started from the queue: error %q, %v; want it cleared", st.Error, err)
+		}
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	waitState(t, svc, b, engine.StateMetadata)
-
-	// Resumed while the slot is taken, the failed torrent waits its turn,
-	// paused in the engine, which keeps its error until it starts.
-	if err := svc.Resume(t.Context(), a); err != nil {
-		t.Fatalf("Resume() error = %v", err)
-	}
-	wantStates(t, svc, map[engine.InfoHash]engine.State{a: engine.StateQueued})
-	if st, err := eng.Get(t.Context(), a); err != nil || st.State != engine.StateError {
-		t.Errorf("queued failed torrent in the engine: state %s, error %v; want %s until its turn", st.State, err, engine.StateError)
-	}
-	finish(t, eng, b)
-	waitState(t, svc, a, engine.StateMetadata)
-	if st, err := eng.Get(t.Context(), a); err != nil || st.Error != "" {
-		t.Errorf("failed torrent started from the queue: error %q, %v; want it cleared", st.Error, err)
-	}
 }
 
 // TestResumeErrorWithFreeSlot resumes a torrent stopped by an error while a
