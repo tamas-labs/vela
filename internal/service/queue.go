@@ -135,6 +135,11 @@ func (s *Service) undoPaused(ctx context.Context, hash engine.InfoHash, paused b
 // there; see engine.Engine.Remove for deleteFiles. Then it deletes the saved
 // torrent, also when the engine did not know it. A freed slot goes to the
 // next torrent in the queue.
+//
+// With deleteFiles the save directory is checked again first, as Add checks
+// it: if a directory in it has become a symbolic link since, the engine
+// would delete the torrent's files where the link points, so Remove fails
+// with an error matching ErrInvalidPath and the torrent stays.
 func (s *Service) Remove(ctx context.Context, hash engine.InfoHash, deleteFiles bool) error {
 	ctx, end, err := s.begin(ctx)
 	if err != nil {
@@ -143,8 +148,14 @@ func (s *Service) Remove(ctx context.Context, hash engine.InfoHash, deleteFiles 
 	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, err := s.lookupLocked(hash); err != nil {
+	ent, err := s.lookupLocked(hash)
+	if err != nil {
 		return err
+	}
+	if deleteFiles {
+		if err := s.checkSaveDir(ent); err != nil {
+			return fmt.Errorf("delete the files of %s: %w", hash, err)
+		}
 	}
 	if err := s.eng.Remove(ctx, hash, deleteFiles); err != nil && !errors.Is(err, engine.ErrNotFound) {
 		return fmt.Errorf("remove torrent: %w", err)
