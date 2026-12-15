@@ -17,7 +17,7 @@ import (
 
 // Options configures the torrent client.
 type Options struct {
-	// DataDir holds the piece completion database. It must exist.
+	// DataDir holds the piece completion database. It is created if missing.
 	DataDir string
 	// DownloadDir is the base directory of the default storage. Each torrent
 	// gets its own save path later; this is only the fallback.
@@ -66,7 +66,7 @@ func (o Options) validate() error {
 type Engine struct {
 	client     *torrent.Client
 	storage    storage.ClientImplCloser
-	completion storage.PieceCompletion
+	completion *pieceCompletion
 	dirs       *saveDirs
 	logger     *slog.Logger
 	// maxConns is the connection limit a resumed torrent gets back.
@@ -105,8 +105,10 @@ func New(ctx context.Context, opts Options) (*Engine, error) {
 
 	// The piece completion database is opened explicitly. The anacrolix
 	// default depends on build tags and falls back to an in-memory map with
-	// only a warning; after a restart every piece would be hashed again.
-	completion, err := storage.NewBoltPieceCompletion(opts.DataDir)
+	// only a warning; after a restart every piece would be hashed again. Its
+	// bolt database does not sync to disk, so ours does (see
+	// pieceCompletion).
+	completion, err := openCompletion(opts.DataDir, logger)
 	if err != nil {
 		return nil, fmt.Errorf("open piece completion database in %s: %w", opts.DataDir, err)
 	}

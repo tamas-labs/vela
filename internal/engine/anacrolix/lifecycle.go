@@ -127,10 +127,8 @@ func (e *Engine) Remove(ctx context.Context, hash engine.InfoHash, deleteFiles b
 	if info != nil {
 		errs = append(errs, deleteTorrentFiles(ent.savePath, info))
 	}
-	if deleter, ok := e.completion.(storage.PieceCompletionTorrentDeleter); ok {
-		if err := deleter.DeleteTorrent(metainfo.Hash(hash)); err != nil {
-			errs = append(errs, fmt.Errorf("forget completed pieces: %w", err))
-		}
+	if err := e.completion.DeleteTorrent(metainfo.Hash(hash)); err != nil {
+		errs = append(errs, fmt.Errorf("forget completed pieces: %w", err))
 	}
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("remove torrent %s: %w", hash, err)

@@ -3,6 +3,7 @@ package anacrolix
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -235,4 +236,63 @@ func TestRestore(t *testing.T) {
 		}
 		d.stop()
 	})
+}
+
+// TestRestoreDamagedCompletion: after a power cut that left the piece
+// completion database unreadable, the daemon still starts. It logs a
+// warning, sets the database aside, hashes the files again and seeds the
+// complete torrent without downloading a byte.
+func TestRestoreDamagedCompletion(t *testing.T) {
+	t.Parallel()
+	deadline := time.Now().Add(downloadTimeout)
+	const size = 10<<20 + 123
+	tt := seedTestTorrent(t, 0)
+
+	opts := testOptions(t)
+	var logs syncBuffer
+	opts.Logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	d := newDaemon(t, opts)
+	d.start()
+	if _, err := d.svc.Add(t.Context(), service.Source{Torrent: tt.data}, "Music"); err != nil {
+		t.Fatalf("Add() error = %v", err)
+	}
+	tt.connect(t, d.eng)
+	waitState(t, d.eng, tt.hash, engine.StateSeeding, deadline)
+	d.waitSaved(tt.hash, "completion time", func(tr store.Torrent) bool { return !tr.CompletedAt.IsZero() }, deadline)
+	d.stop()
+
+	// What a power cut under NoSync can leave: pages that never reached the
+	// disk read as zeros.
+	path := filepath.Join(opts.DataDir, completionFileName)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(data[2*4096:])
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	d.start()
+	if out := logs.String(); !strings.Contains(out, "level=WARN") || !strings.Contains(out, "piece completion database is damaged") {
+		t.Errorf("logs = %q, want a warning about the damaged database", out)
+	}
+	if _, err := os.Stat(path + damagedSuffix); err != nil {
+		t.Errorf("the damaged database is not set aside: %v", err)
+	}
+	// The files are hashed again; the seeder is not connected yet, so only
+	// the files on disk can make it complete.
+	st := waitState(t, d.eng, tt.hash, engine.StateSeeding, deadline)
+	if st.BytesCompleted != size {
+		t.Errorf("BytesCompleted after the check = %d, want %d", st.BytesCompleted, size)
+	}
+	tt.connect(t, d.eng)
+	base := settle(t, tt.hash, d.eng, tt.seeder, deadline)
+	if base.down != 0 {
+		t.Fatalf("downloaded %d bytes after the check, want 0", base.down)
+	}
+	if !pieceRecorded(t, d.eng, tt.hash) {
+		t.Error("the new piece completion database does not know the checked pieces")
+	}
+	d.stop()
 }
