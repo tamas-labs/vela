@@ -82,12 +82,13 @@ func (d *DB) CreateTorrent(ctx context.Context, t store.Torrent) (store.Torrent,
 	t.HasMetaInfo = t.MetaInfo != nil
 	t.AddedAt = t.AddedAt.UTC()
 	t.CompletedAt = time.Time{}
+	t.Removing, t.DeleteFiles = false, false
 	return t, nil
 }
 
 // torrentColumns are the columns scanTorrent reads, after the metainfo
 // column the query chooses.
-const torrentColumns = `info_hash, name, magnet, metainfo IS NOT NULL, save_path, paused, queue_pos, added_at, completed_at, last_error`
+const torrentColumns = `info_hash, name, magnet, metainfo IS NOT NULL, save_path, paused, queue_pos, added_at, completed_at, last_error, removing, delete_files`
 
 // scanner is a *sql.Row or *sql.Rows.
 type scanner interface {
@@ -104,7 +105,7 @@ func scanTorrent(row scanner) (store.Torrent, error) {
 		addedAt, completedAt sql.NullString
 	)
 	err := row.Scan(&t.MetaInfo, &hash, &t.Name, &magnet, &t.HasMetaInfo, &t.SavePath, &t.Paused,
-		&t.QueuePos, &addedAt, &completedAt, &lastError)
+		&t.QueuePos, &addedAt, &completedAt, &lastError, &t.Removing, &t.DeleteFiles)
 	if err != nil {
 		return store.Torrent{}, err
 	}
@@ -194,6 +195,12 @@ func (d *DB) SetCompleted(ctx context.Context, hash engine.InfoHash, at time.Tim
 // SetError implements store.Store.
 func (d *DB) SetError(ctx context.Context, hash engine.InfoHash, msg string) error {
 	return d.update(ctx, "set error", hash, `UPDATE torrents SET last_error = ? WHERE info_hash = ?`, nullString(msg))
+}
+
+// SetRemoving implements store.Store.
+func (d *DB) SetRemoving(ctx context.Context, hash engine.InfoHash, removing, deleteFiles bool) error {
+	return d.update(ctx, "set removing", hash, `UPDATE torrents SET removing = ?, delete_files = ? WHERE info_hash = ?`,
+		removing, removing && deleteFiles)
 }
 
 // DeleteTorrent implements store.Store.

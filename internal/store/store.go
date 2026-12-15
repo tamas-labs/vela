@@ -54,6 +54,14 @@ type Torrent struct {
 	CompletedAt time.Time
 	// LastError is the last error of the torrent; empty if there was none.
 	LastError string
+	// Removing is set when the user removed the torrent but the removal has
+	// not finished: the daemon stopped before the row was deleted, or the
+	// delete failed. Such a torrent is not put back in the engine; its
+	// removal is finished instead.
+	Removing bool
+	// DeleteFiles is set with Removing when the torrent's files are deleted
+	// too.
+	DeleteFiles bool
 }
 
 // Store keeps the daemon's own state: the torrents and the settings.
@@ -63,7 +71,7 @@ type Store interface {
 	// CreateTorrent stores a new torrent at the end of the order: its
 	// QueuePos is one more than the largest so far. Of t it takes InfoHash,
 	// Name, Magnet, MetaInfo, SavePath, Paused, AddedAt and LastError, and
-	// it returns the stored torrent.
+	// it returns the stored torrent. A new torrent is never Removing.
 	//
 	// It returns ErrInvalid if t has no info hash, no AddedAt, or neither a
 	// magnet link nor metainfo, and ErrAlreadyExists if a torrent with the
@@ -91,6 +99,11 @@ type Store interface {
 
 	// SetError records the last error of the torrent; "" clears it.
 	SetError(ctx context.Context, hash engine.InfoHash, msg string) error
+
+	// SetRemoving records that the user removed the torrent, and whether its
+	// files are deleted too, before the torrent leaves the engine; removing
+	// false clears both.
+	SetRemoving(ctx context.Context, hash engine.InfoHash, removing, deleteFiles bool) error
 
 	// DeleteTorrent removes the torrent from the store.
 	DeleteTorrent(ctx context.Context, hash engine.InfoHash) error

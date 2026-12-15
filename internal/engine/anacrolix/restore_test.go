@@ -2,6 +2,7 @@ package anacrolix
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -207,6 +208,31 @@ func TestRestore(t *testing.T) {
 			t.Errorf("state after the quiet period = %s, want %s", got, engine.StateError)
 		}
 		d.waitSaved(tt.hash, "last error", func(saved store.Torrent) bool { return saved.LastError == got.Error }, deadline)
+		d.stop()
+	})
+
+	t.Run("removal pending", func(t *testing.T) {
+		// As if the daemon was killed while Remove(deleteFiles) ran: the
+		// removal is saved, the torrent and its files are still there.
+		if err := d.db.SetRemoving(t.Context(), tt.hash, true, true); err != nil {
+			t.Fatal(err)
+		}
+		d.start()
+		if _, err := d.svc.Get(t.Context(), tt.hash); !errors.Is(err, engine.ErrNotFound) {
+			t.Errorf("Get() of the removed torrent error = %v, want ErrNotFound", err)
+		}
+		if _, err := d.eng.Get(t.Context(), tt.hash); !errors.Is(err, engine.ErrNotFound) {
+			t.Errorf("engine Get() of the removed torrent error = %v, want ErrNotFound", err)
+		}
+		if _, err := d.db.GetTorrent(t.Context(), tt.hash); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("GetTorrent() of the removed torrent error = %v, want ErrNotFound", err)
+		}
+		if got := tree(t, savePath); len(got) != 0 {
+			t.Errorf("files under the save path after the removal = %v, want none", got)
+		}
+		if got := d.get(other.InfoHash).State; got != engine.StateMetadata {
+			t.Errorf("state of the other torrent = %s, want %s", got, engine.StateMetadata)
+		}
 		d.stop()
 	})
 }
