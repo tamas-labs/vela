@@ -299,16 +299,40 @@ func TestErrorFreesSlot(t *testing.T) {
 	waitState(t, svc, b, engine.StateMetadata)
 
 	// Resumed while the slot is taken, the failed torrent waits its turn,
-	// paused in the engine.
+	// paused in the engine, which keeps its error until it starts.
 	if err := svc.Resume(t.Context(), a); err != nil {
 		t.Fatalf("Resume() error = %v", err)
 	}
 	wantStates(t, svc, map[engine.InfoHash]engine.State{a: engine.StateQueued})
-	if st, err := eng.Get(t.Context(), a); err != nil || st.State != engine.StatePaused {
-		t.Errorf("queued failed torrent in the engine: state %s, error %v; want paused", st.State, err)
+	if st, err := eng.Get(t.Context(), a); err != nil || st.State != engine.StateError {
+		t.Errorf("queued failed torrent in the engine: state %s, error %v; want %s until its turn", st.State, err, engine.StateError)
 	}
 	finish(t, eng, b)
 	waitState(t, svc, a, engine.StateMetadata)
+	if st, err := eng.Get(t.Context(), a); err != nil || st.Error != "" {
+		t.Errorf("failed torrent started from the queue: error %q, %v; want it cleared", st.Error, err)
+	}
+}
+
+// TestResumeErrorWithFreeSlot resumes a torrent stopped by an error while a
+// slot is free: it starts at once, without its error.
+func TestResumeErrorWithFreeSlot(t *testing.T) {
+	svc, eng := queueService(t, 2, noPoll)
+	a, b := add(t, svc, "a"), add(t, svc, "b")
+	err := eng.Update(a, func(st *engine.Status) {
+		st.State, st.Error = engine.StateError, "no space left on device"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := svc.Resume(t.Context(), a); err != nil {
+		t.Fatalf("Resume() error = %v", err)
+	}
+	wantStates(t, svc, map[engine.InfoHash]engine.State{a: engine.StateMetadata, b: engine.StateMetadata})
+	if st, err := eng.Get(t.Context(), a); err != nil || st.State != engine.StateMetadata || st.Error != "" {
+		t.Errorf("resumed failed torrent in the engine: state %s, error %q, %v; want %s without an error", st.State, st.Error, err, engine.StateMetadata)
+	}
 }
 
 func TestUnknownTorrent(t *testing.T) {

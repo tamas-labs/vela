@@ -29,11 +29,15 @@ type Engine interface {
 	List(ctx context.Context) ([]Status, error)
 
 	// Pause stops downloading and uploading. Pausing a paused torrent is not
-	// an error.
+	// an error. A torrent in StateError stays in it, with its Error: the
+	// error says why it stopped, and only Resume clears it.
 	Pause(ctx context.Context, hash InfoHash) error
 
-	// Resume restarts downloading and uploading. Resuming a torrent that is
-	// not paused is not an error.
+	// Resume restarts downloading and uploading. It also clears the error
+	// of a torrent in StateError, paused or not, so the torrent tries again:
+	// one added with AddRequest.Completed whose files are missing downloads
+	// them again. Resuming a torrent that is neither paused nor in
+	// StateError is not an error and changes nothing.
 	Resume(ctx context.Context, hash InfoHash) error
 
 	// Remove takes the torrent out of the engine. With deleteFiles it also
@@ -107,8 +111,8 @@ type AddRequest struct {
 	// Completed says the torrent's download finished before, for a torrent
 	// restored after a restart. Once the engine has the metadata, it checks
 	// that every file is on the disk with its full length. If one is not,
-	// the engine downloads nothing: the torrent goes to StateError, with an
-	// Error that starts with the text of ErrFilesMissing.
+	// the engine downloads nothing until Resume: the torrent goes to
+	// StateError, with an Error that starts with the text of ErrFilesMissing.
 	Completed bool
 }
 

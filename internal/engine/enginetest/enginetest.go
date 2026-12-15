@@ -38,6 +38,7 @@ func Run(t *testing.T, newEngine NewEngine) {
 		{"Concurrent", testConcurrent},
 		{"AddedAt", testAddedAt},
 		{"Completed", testCompleted},
+		{"ErrorState", testErrorState},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -448,6 +449,68 @@ func testCompleted(t *testing.T, e engine.Engine) {
 		if st.State != engine.StateMetadata {
 			t.Errorf("State = %s, want %s", st.State, engine.StateMetadata)
 		}
+	})
+}
+
+// testErrorState stops torrents with an error, a completed torrent whose
+// files are gone: Pause leaves them in StateError with their error, and
+// Resume clears the error and starts them again.
+func testErrorState(t *testing.T, e engine.Engine) {
+	ctx := t.Context()
+	// failed adds a completed torrent without its files and returns its
+	// hash and error.
+	failed := func(t *testing.T, paused bool) (engine.InfoHash, string) {
+		t.Helper()
+		data, hash := Torrent(fmt.Sprintf("%s.bin", strings.ReplaceAll(t.Name(), "/", "-")), 50_000)
+		st := mustAdd(t, e, engine.AddRequest{Torrent: data, SavePath: t.TempDir(), Completed: true, Paused: paused})
+		if st.State != engine.StateError || st.Error == "" {
+			t.Fatalf("State, Error after Add = %s, %q; want %s and an error", st.State, st.Error, engine.StateError)
+		}
+		return hash, st.Error
+	}
+	wantResumed := func(t *testing.T, hash engine.InfoHash, when string) {
+		t.Helper()
+		if st := mustGet(t, e, hash); st.State != engine.StateDownloading || st.Error != "" {
+			t.Errorf("State, Error %s = %s, %q; want %s and no error: Resume clears the error", when, st.State, st.Error, engine.StateDownloading)
+		}
+	}
+
+	t.Run("resume", func(t *testing.T) {
+		hash, _ := failed(t, false)
+		for i := range 2 { // the second call must be a no-op
+			if err := e.Resume(ctx, hash); err != nil {
+				t.Fatalf("Resume #%d error = %v", i+1, err)
+			}
+			wantResumed(t, hash, fmt.Sprintf("after Resume #%d", i+1))
+		}
+	})
+
+	t.Run("pause", func(t *testing.T) {
+		hash, msg := failed(t, false)
+		for i := range 2 {
+			if err := e.Pause(ctx, hash); err != nil {
+				t.Fatalf("Pause #%d error = %v", i+1, err)
+			}
+			st := mustGet(t, e, hash)
+			if st.State != engine.StateError || st.Error != msg {
+				t.Errorf("State, Error after Pause #%d = %s, %q; want %s, %q: Pause keeps the error", i+1, st.State, st.Error, engine.StateError, msg)
+			}
+			if st.DownloadRate != 0 || st.UploadRate != 0 {
+				t.Errorf("rates after Pause #%d = %d, %d; want 0, 0", i+1, st.DownloadRate, st.UploadRate)
+			}
+		}
+		if err := e.Resume(ctx, hash); err != nil {
+			t.Fatalf("Resume error = %v", err)
+		}
+		wantResumed(t, hash, "after Pause and Resume")
+	})
+
+	t.Run("added paused", func(t *testing.T) {
+		hash, _ := failed(t, true)
+		if err := e.Resume(ctx, hash); err != nil {
+			t.Fatalf("Resume error = %v", err)
+		}
+		wantResumed(t, hash, "after Resume")
 	})
 }
 
