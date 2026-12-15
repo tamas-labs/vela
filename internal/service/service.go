@@ -77,7 +77,7 @@ type Service struct {
 	running int           // operations between begin and end
 	drained chan struct{} // closed once closing is set and running is 0
 	// abort is cancelled when Close stops waiting for the operations; it
-	// cancels their contexts.
+	// cancels their contexts and that of the poll loop.
 	abort       context.Context
 	cancelAbort context.CancelFunc
 

@@ -210,6 +210,143 @@ func TestCloseCancelsOperationsAfterTimeout(t *testing.T) {
 	}
 }
 
+// stuckEngine is an engine whose Remove ignores its context: it returns
+// after 30 seconds, or when release is closed.
+type stuckEngine struct {
+	*fake.Engine
+	entered chan struct{} // receives a value when Remove starts blocking
+	release chan struct{}
+}
+
+func (e *stuckEngine) Remove(ctx context.Context, hash engine.InfoHash, deleteFiles bool) error {
+	e.entered <- struct{}{}
+	select {
+	case <-e.release:
+	case <-time.After(30 * time.Second):
+	}
+	return e.Engine.Remove(ctx, hash, deleteFiles)
+}
+
+func TestCloseDoesNotWaitForStuckOperation(t *testing.T) {
+	eng := &stuckEngine{Engine: fake.New(), entered: make(chan struct{}, 1), release: make(chan struct{})}
+	t.Cleanup(func() { _ = eng.Close() })
+	svc, log := startService(t, eng, newStore(t))
+	hash := add(t, svc, "a")
+	// Closed when the Remove returns. Cut short by Close, its result is not
+	// under test.
+	removed := make(chan struct{})
+	go func() {
+		defer close(removed)
+		_ = svc.Remove(context.Background(), hash, false)
+	}()
+	select {
+	case <-eng.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Remove did not reach the engine")
+	}
+	// Released when the test ends, so the Remove does not outlive it.
+	t.Cleanup(func() {
+		close(eng.release)
+		select {
+		case <-removed:
+		case <-time.After(5 * time.Second):
+			t.Error("the Remove did not return after its release")
+		}
+	})
+
+	const timeout = 100 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	start := time.Now()
+	if err := svc.Close(ctx); err != nil {
+		t.Errorf("Close() error = %v", err)
+	}
+	// The shutdown limit of the daemon is 15s: the drain timeout (10s in
+	// vela, here 100ms), then at most 2s more.
+	if elapsed := time.Since(start); elapsed < timeout+2*time.Second || elapsed > timeout+4*time.Second {
+		t.Errorf("Close took %v, want a little over %v", elapsed, timeout+2*time.Second)
+	}
+	for _, want := range []string{
+		`msg="cancelling the operations still running" count=1`,
+		`msg="operations did not return after cancelling, closing without them" count=1 waited=2s`,
+	} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("log does not contain %s:\n%s", want, log)
+		}
+	}
+	select {
+	case <-removed:
+		t.Error("the Remove returned before Close, want it still running")
+	default:
+	}
+}
+
+// blockingErrorStore is a store whose SetError blocks until its context is
+// done, so the poll loop stays in it.
+type blockingErrorStore struct {
+	store.Store
+	entered chan struct{} // receives a value when SetError starts blocking
+	err     chan error    // receives the error SetError returns
+}
+
+func (b *blockingErrorStore) SetError(ctx context.Context, _ engine.InfoHash, _ string) error {
+	b.entered <- struct{}{}
+	<-ctx.Done()
+	b.err <- ctx.Err()
+	return ctx.Err()
+}
+
+func TestCloseCancelsPoll(t *testing.T) {
+	eng := fake.New()
+	t.Cleanup(func() { _ = eng.Close() })
+	st := &blockingErrorStore{Store: newStore(t), entered: make(chan struct{}, 1), err: make(chan error, 1)}
+	root := filepath.Join(t.TempDir(), "downloads")
+	mkdir(t, root)
+	var log syncBuffer
+	svc, err := service.New(t.Context(), eng, st, service.Options{
+		DownloadDir:        root,
+		MaxActiveDownloads: 1,
+		PollInterval:       fastPoll,
+		Logger:             slog.New(slog.NewTextHandler(&log, nil)),
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	hash := add(t, svc, "a")
+	if err := eng.Update(hash, func(st *engine.Status) {
+		st.State = engine.StateError
+		st.Error = "disk full"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-st.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the poll did not save the error")
+	}
+
+	const timeout = 100 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	start := time.Now()
+	if err := svc.Close(ctx); err != nil {
+		t.Errorf("Close() error = %v", err)
+	}
+	// Cancelled, the poll returns at once: Close does not wait the 2s.
+	if elapsed := time.Since(start); elapsed < timeout || elapsed > time.Second {
+		t.Errorf("Close took %v, want a little over %v", elapsed, timeout)
+	}
+	if err := <-st.err; !errors.Is(err, context.Canceled) {
+		t.Errorf("the poll's store call returned %v, want context.Canceled", err)
+	}
+	if want := `msg="cancelling the operations still running" count=1`; !strings.Contains(log.String(), want) {
+		t.Errorf("log does not contain %s:\n%s", want, &log)
+	}
+	if strings.Contains(log.String(), "closing without them") {
+		t.Errorf("Close gave up on the cancelled poll:\n%s", &log)
+	}
+}
+
 // waitFor polls cond until it holds, for at most 5 seconds.
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()

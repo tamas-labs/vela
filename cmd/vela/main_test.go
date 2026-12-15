@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -505,6 +507,96 @@ func TestShutdownOnSignal(t *testing.T) {
 				t.Errorf("output after the signal = %q, want msg=stopped", rest)
 			}
 		})
+	}
+}
+
+// part stands for the service, the torrent client or the database in a
+// shutdown: it records its name in order when it is closed, and blocks until
+// release is closed if that is set.
+type part struct {
+	name     string
+	order    *[]string
+	mu       *sync.Mutex
+	release  chan struct{}
+	deadline time.Duration // the time left on the context Close got
+}
+
+func (p *part) close() error {
+	p.mu.Lock()
+	*p.order = append(*p.order, p.name)
+	p.mu.Unlock()
+	if p.release != nil {
+		<-p.release
+	}
+	return nil
+}
+
+func (p *part) Close() error { return p.close() }
+
+// servicePart is the service: its Close takes a context, and records the time
+// left on it.
+type servicePart struct{ *part }
+
+func (p servicePart) Close(ctx context.Context) error {
+	if d, ok := ctx.Deadline(); ok {
+		p.deadline = time.Until(d)
+	}
+	return p.close()
+}
+
+// newParts returns a service, a torrent client and a database that record
+// the order they are closed in.
+func newParts() (svc servicePart, eng, db *part, order func() []string) {
+	var mu sync.Mutex
+	var closed []string
+	svc = servicePart{&part{name: "service", order: &closed, mu: &mu}}
+	eng = &part{name: "torrent client", order: &closed, mu: &mu}
+	db = &part{name: "database", order: &closed, mu: &mu}
+	return svc, eng, db, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(closed)
+	}
+}
+
+func TestShutdownOrder(t *testing.T) {
+	svc, eng, db, order := newParts()
+	var log bytes.Buffer
+	if err := shutdown(svc, eng, db, slog.New(slog.NewTextHandler(&log, nil)), time.Minute, time.Hour); err != nil {
+		t.Fatalf("shutdown() error = %v", err)
+	}
+	if got, want := strings.Join(order(), ","), "service,torrent client,database"; got != want {
+		t.Errorf("closed %s, want %s", got, want)
+	}
+	if svc.deadline <= 59*time.Second || svc.deadline > time.Minute {
+		t.Errorf("the service got %v to close, want the drain time, 1m", svc.deadline)
+	}
+	if got, want := strings.Join(messages(log.String()), ","), "stopping,stopped"; got != want {
+		t.Errorf("log messages = %s, want %s", got, want)
+	}
+}
+
+func TestShutdownTimeout(t *testing.T) {
+	svc, eng, db, order := newParts()
+	// The torrent client does not return: the shutdown gives up on it.
+	eng.release = make(chan struct{})
+	t.Cleanup(func() { close(eng.release) })
+	var log bytes.Buffer
+
+	const limit = 100 * time.Millisecond
+	start := time.Now()
+	err := shutdown(svc, eng, db, slog.New(slog.NewTextHandler(&log, nil)), time.Minute, limit)
+	if elapsed := time.Since(start); elapsed < limit || elapsed > 2*time.Second {
+		t.Errorf("shutdown took %v, want a little over %v", elapsed, limit)
+	}
+	if want := "shutdown did not finish within 100ms, still stopping the torrent client"; err == nil || err.Error() != want {
+		t.Fatalf("shutdown() error = %v, want %q", err, want)
+	}
+	if got, want := strings.Join(order(), ","), "service,torrent client"; got != want {
+		t.Errorf("closed %s, want %s", got, want)
+	}
+	if got, want := strings.Join(messages(log.String()), ","), "stopping"; got != want {
+		t.Errorf("log messages = %s, want %s: no stopped line", got, want)
 	}
 }
 
