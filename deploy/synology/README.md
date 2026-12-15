@@ -90,6 +90,8 @@ The log goes to the terminal:
 
 Ctrl+C stops it with the line `stopped`, and `echo $?` prints `0`.
 
+If it stops at once with `listen tcp4 :51413: bind: address already in use`, another program holds the peer port, usually another torrent client such as Download Station. `sudo netstat -tulpn | grep 51413` shows which one. Stop it, or give vela another `PeerPort` in `config.yaml`.
+
 To change a setting, copy `config.example.yaml` to `/volume1/apps/vela/config.yaml`, edit it, and run `sudo -u vela ./vela --config config.yaml`.
 
 ## 7. Idle memory (RSS)
@@ -98,13 +100,23 @@ This is the baseline that later measurements are compared with. Measure the idle
 
 ```sh
 cd /volume1/apps/vela
+sudo -v                                           # asks for the password now, not in the background
 sudo -u vela ./vela 2>/tmp/vela.log &
 sleep 60
-pid="$(pgrep -u vela -x vela)"
+pid="$(pidof vela)"; echo "$pid"
 grep -E '^(VmRSS|VmHWM)' "/proc/$pid/status"     # now / peak, in kB
 sudo kill -INT "$pid"
+wait; echo $?                                     # exit code of vela: 0
 tail -n 3 /tmp/vela.log                           # ends with "stopped"
 ```
+
+`sudo -v` comes first because a `sudo` in the background (`&`) that asks for a password stops and waits. DSM has no `pgrep`. If `pidof` is missing too, this finds the PID from `/proc` alone:
+
+```sh
+pid="$(for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2>/dev/null)" = vela ] && echo "${p#/proc/}"; done)"
+```
+
+`$!` would not do: it is the PID of `sudo`, not of `vela`.
 
 Record the two values in `docs/0. fázis – Projekt alapok.md`, in the table of section 0.7.
 
