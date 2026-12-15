@@ -239,6 +239,22 @@ func TestRunMigratesOnce(t *testing.T) {
 	}
 }
 
+// TestRunCancelledAtStart sends the signal before the start: the start still
+// runs to the end, then the daemon stops the normal way, without an error.
+func TestRunCancelledAtStart(t *testing.T) {
+	vars := testEnv(t, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var stdout, stderr bytes.Buffer
+	if err := run(ctx, nil, &stdout, &stderr, lookup(vars)); err != nil {
+		t.Fatalf("run() with a cancelled context error = %v, want nil; log:\n%s", err, stderr.String())
+	}
+	msgs, _ := withoutMigrations(messages(stderr.String()))
+	if want := "starting,database opened,torrent client started,torrents restored,stopping,torrent client stopped,database closed,stopped"; strings.Join(msgs, ",") != want {
+		t.Fatalf("log messages = %s, want %s (besides the migrations); log:\n%s", strings.Join(msgs, ","), want, stderr.String())
+	}
+}
+
 func TestRunDatabaseCannotOpen(t *testing.T) {
 	vars := testEnv(t, nil)
 	if err := os.MkdirAll(vars["VELA_DATA_DIR"], 0o750); err != nil {

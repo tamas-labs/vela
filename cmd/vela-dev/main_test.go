@@ -282,6 +282,25 @@ func TestInterruptedBeforeComplete(t *testing.T) {
 	}
 }
 
+// TestInterruptedAtStart sends the signal before the start: the start, the
+// adding of the torrent included, runs to the end, and the run ends as an
+// interrupted one rather than with the error of a start step.
+func TestInterruptedAtStart(t *testing.T) {
+	magnet := "magnet:?xt=urn:btih:" + strings.Repeat("ab", 20)
+	vars := testEnv(t, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	stdout, stderr, done := start(ctx, []string{"-interval", "20ms", magnet}, vars)
+	err := wait(t, done, 10*time.Second, stdout, stderr)
+	if err == nil || err.Error() != "interrupted before the downloads completed" {
+		t.Fatalf("run() error = %v, want only the interrupted error\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+	}
+	if !strings.Contains(stdout.String(), "added ") {
+		t.Errorf("stdout does not contain %q:\n%s", "added ", stdout)
+	}
+}
+
 func TestStorageError(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can write to a read-only directory")
