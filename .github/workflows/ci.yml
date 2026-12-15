@@ -27,6 +27,13 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          # The module cache holds govulncheck's modules too.
+          cache-dependency-path: |
+            go.sum
+            tools/go.sum
+
+      - name: go mod tidy
+        run: make tidy-check
 
       - name: go vet
         run: go vet ./...
@@ -38,6 +45,11 @@ jobs:
 
       - name: make test
         run: make test
+
+      # Fails on a vulnerability the code reaches, also one published since
+      # the last change: fix it with a version bump in a PR of its own.
+      - name: govulncheck
+        run: make vuln
 
       - name: shellcheck
         run: shellcheck scripts/*.sh
@@ -51,11 +63,19 @@ jobs:
       - name: Version of the built binary
         run: |
           git describe --tags --always --dirty
-          file dist/vela-linux-arm64
+          file dist/vela-linux-arm64 dist/vela-dev-linux-arm64
 
       - uses: actions/upload-artifact@v7
         with:
           name: vela-linux-arm64
           path: dist/vela-linux-arm64
+          if-no-files-found: error
+          retention-days: 14
+
+      # The developer CLI, for trying downloads on the NAS.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vela-dev-linux-arm64
+          path: dist/vela-dev-linux-arm64
           if-no-files-found: error
           retention-days: 14

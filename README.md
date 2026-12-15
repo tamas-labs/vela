@@ -14,6 +14,8 @@ make build-arm64   # dist/vela-linux-arm64 and dist/vela-dev-linux-arm64, static
 make test          # go test -race ./... with the release build tags
 make lint          # check only
 make fmt           # fix formatting
+make vuln          # govulncheck: known vulnerabilities the code reaches
+make tidy-check    # fail if go.mod/go.sum (also tools/) is not tidy
 make clean         # remove dist/ and ./vela
 make help          # list the targets
 ```
@@ -25,6 +27,10 @@ The version comes from `git describe --tags --always --dirty`:
 ```
 
 Binaries are built with `CGO_ENABLED=0`.
+
+`make vuln` runs [govulncheck](https://go.dev/doc/security/vuln/), pinned in [tools/go.mod](tools/go.mod). That is a module of its own, so the tool's dependencies do not change the daemon's. It needs network access for the vulnerability database. To update it: `go -C tools get -tool golang.org/x/vuln/cmd/govulncheck@latest && go -C tools mod tidy`.
+
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every PR and on `main`: `make tidy-check`, `go vet`, golangci-lint, `make test`, `make vuln`, shellcheck, the `deploy.sh` test and `make build-arm64`. It uploads `vela-linux-arm64` and `vela-dev-linux-arm64` as artifacts, kept for 14 days. `main` only takes rebase merges: its history is linear.
 
 `scripts/deploy.sh` builds the NAS binaries and copies them to the NAS over SSH (`NAS_HOST=nas.local NAS_USER=admin scripts/deploy.sh`). The steps on the NAS are in [deploy/synology/README.md](deploy/synology/README.md). Its test, `bash scripts/deploy_test.sh`, runs without a NAS.
 
