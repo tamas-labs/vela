@@ -68,6 +68,18 @@ func (s *Service) checkDir(rel string) (bool, error) {
 	return true, nil
 }
 
+// checkSaveDir checks the save directory of a torrent added earlier, as
+// checkDir does. A directory missing since is not an error: there is nothing
+// in it to delete.
+func (s *Service) checkSaveDir(ent *entry) error {
+	rel, err := cleanDir(ent.dir)
+	if err != nil {
+		return err
+	}
+	_, err = s.checkDir(rel)
+	return err
+}
+
 // makeDir checks rel and creates its missing directories inside the root.
 func (s *Service) makeDir(rel string) error {
 	exists, err := s.checkDir(rel)

@@ -367,3 +367,71 @@ func TestRelativeRoot(t *testing.T) {
 		t.Errorf("SavePath = %q, want the absolute %q", got.SavePath, want)
 	}
 }
+
+// TestRemoveRechecksSaveDir replaces a directory of the save path, after the
+// torrent was added, with a symbolic link to a directory outside the root:
+// Remove with deleteFiles refuses it, the torrent stays, and nothing changes
+// where the link points.
+func TestRemoveRechecksSaveDir(t *testing.T) {
+	for _, dir := range []string{"Filmek", "Sorozatok/X/S01"} {
+		t.Run(dir, func(t *testing.T) {
+			svc, eng, root := newService(t)
+			ctx := t.Context()
+			tr, err := svc.Add(ctx, magnet("a"), dir)
+			if err != nil {
+				t.Fatalf("Add() error = %v", err)
+			}
+			first, _, _ := strings.Cut(dir, "/")
+			outside := t.TempDir()
+			mkdir(t, filepath.Join(outside, filepath.FromSlash(strings.TrimPrefix(dir, first))))
+			kept := filepath.Join(outside, "keep.txt")
+			writeFile(t, kept)
+			if err := os.RemoveAll(filepath.Join(root, first)); err != nil {
+				t.Fatal(err)
+			}
+			symlink(t, outside, filepath.Join(root, first))
+
+			err = svc.Remove(ctx, tr.InfoHash, true)
+			if !errors.Is(err, service.ErrInvalidPath) || !strings.Contains(err.Error(), first+" is a symbolic link") {
+				t.Fatalf("Remove(deleteFiles) error = %v, want ErrInvalidPath for %s", err, first)
+			}
+			if _, err := svc.Get(ctx, tr.InfoHash); err != nil {
+				t.Errorf("service Get after the refused Remove: %v, want the torrent", err)
+			}
+			if _, err := eng.Get(ctx, tr.InfoHash); err != nil {
+				t.Errorf("engine Get after the refused Remove: %v, want the torrent", err)
+			}
+			if got, err := os.ReadFile(kept); err != nil || string(got) != "foreign" {
+				t.Errorf("the file outside the root = %q, %v; want it untouched", got, err)
+			}
+
+			// Without deleteFiles no file is touched: the torrent can go.
+			if err := svc.Remove(ctx, tr.InfoHash, false); err != nil {
+				t.Fatalf("Remove() without deleteFiles error = %v", err)
+			}
+			if _, err := svc.Get(ctx, tr.InfoHash); !errors.Is(err, engine.ErrNotFound) {
+				t.Errorf("service Get after Remove: %v, want ErrNotFound", err)
+			}
+		})
+	}
+}
+
+// TestRemoveMissingSaveDir deletes the save directory after the torrent was
+// added: with nothing left to delete, Remove with deleteFiles succeeds.
+func TestRemoveMissingSaveDir(t *testing.T) {
+	svc, eng, root := newService(t)
+	ctx := t.Context()
+	tr, err := svc.Add(ctx, magnet("a"), "Filmek/Teszt")
+	if err != nil {
+		t.Fatalf("Add() error = %v", err)
+	}
+	if err := os.RemoveAll(filepath.Join(root, "Filmek")); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Remove(ctx, tr.InfoHash, true); err != nil {
+		t.Fatalf("Remove(deleteFiles) error = %v", err)
+	}
+	if _, err := eng.Get(ctx, tr.InfoHash); !errors.Is(err, engine.ErrNotFound) {
+		t.Errorf("engine Get after Remove: %v, want ErrNotFound", err)
+	}
+}
