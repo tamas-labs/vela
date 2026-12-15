@@ -106,7 +106,7 @@ sleep 60
 pid="$(pidof vela)"; echo "$pid"
 grep -E '^(VmRSS|VmHWM)' "/proc/$pid/status"     # now / peak, in kB
 sudo kill -INT "$pid"
-wait; echo $?                                     # exit code of vela: 0
+wait "$!"; echo $?                                # exit code of vela: 0
 tail -n 3 /tmp/vela.log                           # ends with "stopped"
 ```
 
@@ -116,7 +116,7 @@ tail -n 3 /tmp/vela.log                           # ends with "stopped"
 pid="$(for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2>/dev/null)" = vela ] && echo "${p#/proc/}"; done)"
 ```
 
-`$!` would not do: it is the PID of `sudo`, not of `vela`.
+`$!` would not do for the PID: it is the PID of `sudo`, not of `vela`. It does for `wait`, as `sudo` exits with the exit code of `vela`. A bare `wait` would not: it always returns 0.
 
 Record the two values in `docs/0. fázis – Projekt alapok.md`, in the table of section 0.7.
 
