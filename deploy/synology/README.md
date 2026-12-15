@@ -134,6 +134,7 @@ sha256sum /volume1/downloads/Teszt/Egy/*.iso   # compare with Debian's SHA256SUM
 
 - prints a status line every second;
 - ends with `complete in …` and `peak RSS …`;
-- takes several magnet links or `.torrent` files, for the test with three downloads at once.
+- takes several magnet links or `.torrent` files, for the test with three downloads at once;
+- with `-persist`, saves the torrents in the database of `vela`, so that `vela` restores them at its next start.
 
 See the README of the repository for its flags.

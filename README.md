@@ -61,6 +61,7 @@ go run ./cmd/vela-dev -dest Filmek/Teszt "magnet:?xt=urn:btih:..."
 - The arguments are magnet links or `.torrent` files. `-dest` is the save directory relative to `DownloadDir`; missing directories are created.
 - Over `MaxActiveDownloads`, the extra torrents are queued.
 - It keeps no state between runs: its database is a temporary file, so it neither reads nor changes the daemon's `vela.db`.
+- With `-persist` it uses the daemon's `vela.db` in `DataDir` instead. The torrents it adds stay there, and `vela` restores them at its next start; the torrents saved there before are restored in `vela-dev` too. This is for trying a restart by hand before the REST API exists. `vela` must not be running. Adding a torrent that is saved already fails. Until the API can remove torrents, the only way to clear the list is to delete `vela.db` (and its `-wal` and `-shm` files) while `vela` is stopped.
 - Every second it prints a line per torrent, with the process's resident memory, e.g.
 
   ```
