@@ -166,12 +166,13 @@ func TestRestore(t *testing.T) {
 
 		// With the seeder connected, still nothing is downloaded.
 		tt.connect(t, d.eng)
-		time.Sleep(time.Second)
-		if down, _ := counters(t, d.eng, tt.hash); down != 0 {
-			t.Errorf("downloaded %d bytes after the restart, want 0", down)
+		base := settle(t, tt.hash, d.eng, tt.seeder, deadline)
+		if base.down != 0 {
+			t.Fatalf("downloaded %d bytes after the restart, want 0", base.down)
 		}
+		assertQuiet(t, tt.hash, d.eng, tt.seeder, base)
 		if got := d.get(tt.hash).State; got != engine.StateSeeding {
-			t.Errorf("state after a second = %s, want %s", got, engine.StateSeeding)
+			t.Errorf("state after the quiet period = %s, want %s", got, engine.StateSeeding)
 		}
 		if got := tree(t, savePath); !maps.Equal(got, tt.files) {
 			t.Errorf("files after the restart = %v, want %v", got, tt.files)
@@ -194,15 +195,16 @@ func TestRestore(t *testing.T) {
 
 		// Not downloaded again, though the seeder is there.
 		tt.connect(t, d.eng)
-		time.Sleep(time.Second)
-		if down, _ := counters(t, d.eng, tt.hash); down != 0 {
-			t.Errorf("downloaded %d bytes of the deleted file, want 0", down)
+		base := settle(t, tt.hash, d.eng, tt.seeder, deadline)
+		if base.down != 0 {
+			t.Fatalf("downloaded %d bytes of the deleted file, want 0", base.down)
 		}
+		assertQuiet(t, tt.hash, d.eng, tt.seeder, base)
 		if _, err := os.Stat(filepath.Join(savePath, "Album", "a.bin")); !os.IsNotExist(err) {
 			t.Errorf("the deleted file is back: %v", err)
 		}
 		if got := d.get(tt.hash).State; got != engine.StateError {
-			t.Errorf("state after a second = %s, want %s", got, engine.StateError)
+			t.Errorf("state after the quiet period = %s, want %s", got, engine.StateError)
 		}
 		d.waitSaved(tt.hash, "last error", func(saved store.Torrent) bool { return saved.LastError == got.Error }, deadline)
 		d.stop()
