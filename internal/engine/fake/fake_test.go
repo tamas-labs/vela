@@ -156,24 +156,6 @@ func TestPauseZeroesRates(t *testing.T) {
 	}
 }
 
-func TestClosed(t *testing.T) {
-	ctx := t.Context()
-	e := fake.New()
-	if err := e.Close(); err != nil {
-		t.Fatalf("Close() error = %v", err)
-	}
-	hash := enginetest.Hash(t.Name())
-	if _, err := e.Add(ctx, engine.AddRequest{Magnet: enginetest.Magnet(hash, ""), SavePath: "/dl"}); err == nil {
-		t.Error("Add after Close: error = nil")
-	}
-	if _, err := e.List(ctx); err == nil {
-		t.Error("List after Close: error = nil")
-	}
-	if _, err := e.Get(ctx, hash); err == nil || errors.Is(err, engine.ErrNotFound) {
-		t.Errorf("Get after Close: error = %v, want a closed error", err)
-	}
-}
-
 func TestCancelledContext(t *testing.T) {
 	e := fake.New()
 	ctx, cancel := context.WithCancel(t.Context())

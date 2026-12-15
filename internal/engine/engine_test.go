@@ -96,7 +96,7 @@ func TestNoAnacrolixImport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("go list -deps: %v", err)
 	}
-	for _, pkg := range strings.Fields(string(out)) {
+	for pkg := range strings.FieldsSeq(string(out)) {
 		if strings.Contains(pkg, "anacrolix") {
 			t.Errorf("internal/engine depends on %s", pkg)
 		}

@@ -9,7 +9,7 @@
     "ListenAddr": {
       "description": "host:port the REST API listens on. An empty host listens on every interface. Env: VELA_LISTEN_ADDR.",
       "type": "string",
-      "pattern": ":[0-9]{1,5}$",
+      "pattern": ":(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[0-5]?[0-9]{1,4})$",
       "default": ":8090",
       "examples": [":8090", "127.0.0.1:8090"]
     },

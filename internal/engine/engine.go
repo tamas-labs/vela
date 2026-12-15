@@ -52,8 +52,8 @@ type Engine interface {
 	// its metadata.
 	MetaInfo(ctx context.Context, hash InfoHash) ([]byte, error)
 
-	// Close stops the engine and releases its resources. The engine must not
-	// be used after Close.
+	// Close stops the engine and releases its resources. After Close every
+	// other method returns ErrClosed.
 	Close() error
 }
 
@@ -71,6 +71,8 @@ var (
 	// AddRequest.Completed stops: some of its files are gone from the disk.
 	// Status.Error starts with its text.
 	ErrFilesMissing = errors.New("files are missing")
+	// ErrClosed means the engine was closed.
+	ErrClosed = errors.New("torrent engine is closed")
 )
 
 // State is the lifecycle state of a torrent.

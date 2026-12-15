@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"path/filepath"
 	"slices"
@@ -127,20 +128,33 @@ func (s *Service) ListFolders(ctx context.Context, dir string) ([]string, error)
 		return nil, fmt.Errorf("list %s: %w", slashDir(rel), err)
 	}
 	defer func() { _ = f.Close() }() // read only: a close error loses nothing
-	entries, err := f.ReadDir(-1)
-	if err != nil {
-		return nil, fmt.Errorf("list %s: %w", slashDir(rel), err)
-	}
 
+	// A download folder can hold many files: read the entries in batches,
+	// keep only the folders, and stop between batches if ctx is done.
 	names := []string{}
-	for _, e := range entries {
-		if e.IsDir() && !hiddenFolder(e.Name()) {
-			names = append(names, e.Name())
+	for {
+		entries, err := f.ReadDir(readDirBatch)
+		for _, e := range entries {
+			if e.IsDir() && !hiddenFolder(e.Name()) {
+				names = append(names, e.Name())
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("list %s: %w", slashDir(rel), err)
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 	}
 	slices.Sort(names)
 	return names, nil
 }
+
+// readDirBatch is how many directory entries ListFolders reads at once.
+const readDirBatch = 256
 
 // hiddenFolder reports whether ListFolders leaves out a directory name.
 func hiddenFolder(name string) bool {

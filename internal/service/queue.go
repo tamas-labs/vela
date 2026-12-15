@@ -104,6 +104,7 @@ func (s *Service) Resume(ctx context.Context, hash engine.InfoHash) error {
 			}
 			ent.paused = false
 			s.queueLocked(hash, st.Name)
+			s.clearErrorLocked(ctx, hash, ent)
 			return nil
 		}
 	}
@@ -112,7 +113,22 @@ func (s *Service) Resume(ctx context.Context, hash engine.InfoHash) error {
 	}
 	ent.paused = false
 	ent.downloading = !complete(st)
+	s.clearErrorLocked(ctx, hash, ent)
 	return nil
+}
+
+// clearErrorLocked clears the saved last error of a torrent that was resumed,
+// so it is not reported once the torrent runs again. The resume has
+// succeeded by then, so a failure is only logged.
+func (s *Service) clearErrorLocked(ctx context.Context, hash engine.InfoHash, ent *entry) {
+	if ent.lastErr == "" {
+		return
+	}
+	if err := s.store.SetError(ctx, hash, ""); err != nil {
+		s.logger.Warn("clear torrent error", "hash", hash, "err", err)
+		return
+	}
+	ent.lastErr = ""
 }
 
 // savePaused saves whether the user paused the torrent.

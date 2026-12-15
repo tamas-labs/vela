@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"os"
@@ -50,9 +51,7 @@ func testEnv(t *testing.T, extra map[string]string) map[string]string {
 		"VELA_DHT":          "false",
 		"VELA_LOG_LEVEL":    "warn",
 	}
-	for k, v := range extra {
-		vars[k] = v
-	}
+	maps.Copy(vars, extra)
 	return vars
 }
 

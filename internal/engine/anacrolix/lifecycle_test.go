@@ -533,13 +533,13 @@ func TestRemoveAfterClose(t *testing.T) {
 	e := newTestEngine(t)
 	closeEngine(t, e)
 	hash := engine.InfoHash{1}
-	if err := e.Remove(t.Context(), hash, true); !errors.Is(err, errClosed) {
-		t.Errorf("Remove() after Close error = %v, want errClosed", err)
+	if err := e.Remove(t.Context(), hash, true); !errors.Is(err, engine.ErrClosed) {
+		t.Errorf("Remove() after Close error = %v, want engine.ErrClosed", err)
 	}
-	if err := e.Pause(t.Context(), hash); !errors.Is(err, errClosed) {
-		t.Errorf("Pause() after Close error = %v, want errClosed", err)
+	if err := e.Pause(t.Context(), hash); !errors.Is(err, engine.ErrClosed) {
+		t.Errorf("Pause() after Close error = %v, want engine.ErrClosed", err)
 	}
-	if err := e.Resume(t.Context(), hash); !errors.Is(err, errClosed) {
-		t.Errorf("Resume() after Close error = %v, want errClosed", err)
+	if err := e.Resume(t.Context(), hash); !errors.Is(err, engine.ErrClosed) {
+		t.Errorf("Resume() after Close error = %v, want engine.ErrClosed", err)
 	}
 }

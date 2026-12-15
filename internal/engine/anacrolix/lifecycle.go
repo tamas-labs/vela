@@ -26,7 +26,7 @@ const partFileSuffix = ".part"
 // lookupLocked returns the torrent with hash; the caller holds e.mu.
 func (e *Engine) lookupLocked(hash engine.InfoHash) (*entry, error) {
 	if e.closed {
-		return nil, errClosed
+		return nil, engine.ErrClosed
 	}
 	ent, ok := e.torrents[hash]
 	if !ok {

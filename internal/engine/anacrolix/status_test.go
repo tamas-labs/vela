@@ -197,11 +197,10 @@ func TestGetAndList(t *testing.T) {
 	}
 }
 
-func TestGetAndListCancelledOrClosed(t *testing.T) {
-	e, err := New(context.Background(), testOptions(t))
-	if err != nil {
-		t.Fatal(err)
-	}
+// TestGetAndListCancelled checks the context; the contract test checks a
+// closed engine.
+func TestGetAndListCancelled(t *testing.T) {
+	e := newTestEngine(t)
 	hash := enginetest.Hash(t.Name())
 	if _, err := e.Add(t.Context(), engine.AddRequest{Magnet: enginetest.Magnet(hash, ""), SavePath: t.TempDir()}); err != nil {
 		t.Fatal(err)
@@ -214,14 +213,6 @@ func TestGetAndListCancelledOrClosed(t *testing.T) {
 	}
 	if _, err := e.List(ctx); !errors.Is(err, context.Canceled) {
 		t.Errorf("List(cancelled) error = %v, want context.Canceled", err)
-	}
-
-	closeEngine(t, e)
-	if _, err := e.Get(t.Context(), hash); !errors.Is(err, errClosed) {
-		t.Errorf("Get() after Close error = %v, want errClosed", err)
-	}
-	if _, err := e.List(t.Context()); !errors.Is(err, errClosed) {
-		t.Errorf("List() after Close error = %v, want errClosed", err)
 	}
 }
 

@@ -116,7 +116,7 @@ func (e *Engine) Get(ctx context.Context, hash engine.InfoHash) (engine.Status, 
 	e.mu.Lock()
 	if e.closed {
 		e.mu.Unlock()
-		return engine.Status{}, errClosed
+		return engine.Status{}, engine.ErrClosed
 	}
 	ent, ok := e.torrents[hash]
 	if !ok {
@@ -137,7 +137,7 @@ func (e *Engine) List(ctx context.Context) ([]engine.Status, error) {
 	e.mu.Lock()
 	if e.closed {
 		e.mu.Unlock()
-		return nil, errClosed
+		return nil, engine.ErrClosed
 	}
 	entries := slices.Clone(e.order)
 	snaps := make([]snapshot, len(entries))

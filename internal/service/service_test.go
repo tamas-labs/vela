@@ -3,6 +3,7 @@ package service_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -336,6 +337,28 @@ func TestListFolders(t *testing.T) {
 	cancel()
 	if _, err := svc.ListFolders(cancelled, ""); !errors.Is(err, context.Canceled) {
 		t.Errorf("ListFolders() with a cancelled context error = %v, want context.Canceled", err)
+	}
+}
+
+// TestListFoldersMany lists a directory whose entries take several reads.
+func TestListFoldersMany(t *testing.T) {
+	svc, _, root := newService(t)
+	var want []string
+	for i := range 600 {
+		name := fmt.Sprintf("d%03d", i)
+		if i%2 == 0 {
+			mkdir(t, filepath.Join(root, name))
+			want = append(want, name)
+		} else {
+			writeFile(t, filepath.Join(root, name))
+		}
+	}
+	got, err := svc.ListFolders(t.Context(), "")
+	if err != nil {
+		t.Fatalf("ListFolders() error = %v", err)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("ListFolders() = %d names, want the %d folders in order", len(got), len(want))
 	}
 }
 

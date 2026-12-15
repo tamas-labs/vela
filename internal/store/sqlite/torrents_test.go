@@ -26,7 +26,7 @@ func newDB(t *testing.T) *DB {
 // closes it when the test ends.
 func openPath(t *testing.T, path string) *DB {
 	t.Helper()
-	db, err := Open(context.Background(), path, nil)
+	db, err := Open(t.Context(), path, nil)
 	if err != nil {
 		t.Fatalf("Open() error = %v", err)
 	}
@@ -78,7 +78,7 @@ func fileTorrent(b byte) store.Torrent {
 // create stores t and fails the test on an error.
 func create(t *testing.T, db *DB, tr store.Torrent) store.Torrent {
 	t.Helper()
-	got, err := db.CreateTorrent(context.Background(), tr)
+	got, err := db.CreateTorrent(t.Context(), tr)
 	if err != nil {
 		t.Fatalf("CreateTorrent(%s) error = %v", tr.InfoHash, err)
 	}
@@ -88,7 +88,7 @@ func create(t *testing.T, db *DB, tr store.Torrent) store.Torrent {
 // get returns the stored torrent and fails the test on an error.
 func get(t *testing.T, db *DB, h engine.InfoHash) store.Torrent {
 	t.Helper()
-	got, err := db.GetTorrent(context.Background(), h)
+	got, err := db.GetTorrent(t.Context(), h)
 	if err != nil {
 		t.Fatalf("GetTorrent(%s) error = %v", h, err)
 	}
@@ -139,7 +139,7 @@ func TestCreateTorrent(t *testing.T) {
 
 func TestCreateTorrentAssignsQueuePos(t *testing.T) {
 	db := newDB(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	for i := byte(1); i <= 3; i++ {
 		in := magnetTorrent(i)
 		in.QueuePos = 99 // ignored
@@ -170,7 +170,7 @@ func TestCreateTorrentConcurrent(t *testing.T) {
 	positions := make(chan int64, n)
 	for i := range n {
 		wg.Go(func() {
-			got, err := db.CreateTorrent(context.Background(), magnetTorrent(byte(i+1)))
+			got, err := db.CreateTorrent(t.Context(), magnetTorrent(byte(i+1)))
 			if err != nil {
 				t.Errorf("CreateTorrent() error = %v", err)
 				return
@@ -193,7 +193,7 @@ func TestCreateTorrentAlreadyExists(t *testing.T) {
 	db := newDB(t)
 	first := create(t, db, magnetTorrent(1))
 	again := fileTorrent(1)
-	_, err := db.CreateTorrent(context.Background(), again)
+	_, err := db.CreateTorrent(t.Context(), again)
 	if !errors.Is(err, store.ErrAlreadyExists) {
 		t.Fatalf("CreateTorrent() of a stored hash error = %v, want ErrAlreadyExists", err)
 	}
@@ -214,10 +214,10 @@ func TestCreateTorrentInvalid(t *testing.T) {
 			db := newDB(t)
 			in := magnetTorrent(1)
 			tc.modify(&in)
-			if _, err := db.CreateTorrent(context.Background(), in); !errors.Is(err, store.ErrInvalid) {
+			if _, err := db.CreateTorrent(t.Context(), in); !errors.Is(err, store.ErrInvalid) {
 				t.Fatalf("CreateTorrent() error = %v, want ErrInvalid", err)
 			}
-			if list, err := db.ListTorrents(context.Background()); err != nil || len(list) != 0 {
+			if list, err := db.ListTorrents(t.Context()); err != nil || len(list) != 0 {
 				t.Errorf("ListTorrents() = %v, %v; want nothing stored", list, err)
 			}
 		})
@@ -228,7 +228,7 @@ func TestCreateTorrentInvalid(t *testing.T) {
 // link and metainfo is refused even if the Go check is bypassed.
 func TestSourceCheckConstraint(t *testing.T) {
 	db := newDB(t)
-	_, err := db.db.ExecContext(context.Background(), `
+	_, err := db.db.ExecContext(t.Context(), `
 		INSERT INTO torrents (info_hash, save_path, queue_pos, added_at)
 		VALUES ('0101010101010101010101010101010101010101', '', 1, '2026-12-14T00:00:00.000000000Z')`)
 	if err == nil || !strings.Contains(err.Error(), "CHECK constraint failed") {
@@ -238,7 +238,7 @@ func TestSourceCheckConstraint(t *testing.T) {
 
 func TestTimesInUTC(t *testing.T) {
 	db := newDB(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	in := magnetTorrent(1)
 	create(t, db, in)
 	completed := time.Date(2026, 12, 15, 1, 2, 3, 400, budapest())
@@ -272,14 +272,14 @@ func TestTimesInUTC(t *testing.T) {
 func TestGetTorrentNotFound(t *testing.T) {
 	db := newDB(t)
 	create(t, db, magnetTorrent(1))
-	if _, err := db.GetTorrent(context.Background(), hash(2)); !errors.Is(err, store.ErrNotFound) {
+	if _, err := db.GetTorrent(t.Context(), hash(2)); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("GetTorrent() of an unknown hash error = %v, want ErrNotFound", err)
 	}
 }
 
 func TestListTorrents(t *testing.T) {
 	db := newDB(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	list, err := db.ListTorrents(ctx)
 	if err != nil || len(list) != 0 {
 		t.Fatalf("ListTorrents() of an empty store = %v, %v; want empty", list, err)
@@ -335,7 +335,7 @@ func TestUpdatesNotFound(t *testing.T) {
 	create(t, db, magnetTorrent(1))
 	for _, u := range updates() {
 		t.Run(u.name, func(t *testing.T) {
-			if err := u.call(context.Background(), db, hash(2)); !errors.Is(err, store.ErrNotFound) {
+			if err := u.call(t.Context(), db, hash(2)); !errors.Is(err, store.ErrNotFound) {
 				t.Fatalf("%s() of an unknown hash error = %v, want ErrNotFound", u.name, err)
 			}
 		})
@@ -355,7 +355,7 @@ func TestUpdatesTouchOneTorrent(t *testing.T) {
 			db := newDB(t)
 			create(t, db, magnetTorrent(1))
 			other := create(t, db, fileTorrent(2))
-			if err := u.call(context.Background(), db, hash(1)); err != nil {
+			if err := u.call(t.Context(), db, hash(1)); err != nil {
 				t.Fatalf("%s() error = %v", u.name, err)
 			}
 			wantTorrent(t, get(t, db, hash(2)), other)
@@ -365,7 +365,7 @@ func TestUpdatesTouchOneTorrent(t *testing.T) {
 
 func TestSetPaused(t *testing.T) {
 	db := newDB(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	h := create(t, db, magnetTorrent(1)).InfoHash
 	for _, paused := range []bool{true, true, false} {
 		if err := db.SetPaused(ctx, h, paused); err != nil {
@@ -379,7 +379,7 @@ func TestSetPaused(t *testing.T) {
 
 func TestSetMetainfo(t *testing.T) {
 	db := newDB(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	in := magnetTorrent(1)
 	in.Name = ""
 	h := create(t, db, in).InfoHash
@@ -406,7 +406,7 @@ func TestSetMetainfo(t *testing.T) {
 
 func TestSetCompleted(t *testing.T) {
 	db := newDB(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	h := create(t, db, magnetTorrent(1)).InfoHash
 	at := time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC)
 	if err := db.SetCompleted(ctx, h, at); err != nil {
@@ -425,7 +425,7 @@ func TestSetCompleted(t *testing.T) {
 
 func TestSetError(t *testing.T) {
 	db := newDB(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	h := create(t, db, magnetTorrent(1)).InfoHash
 	for _, msg := range []string{"the files are missing", "other", ""} {
 		if err := db.SetError(ctx, h, msg); err != nil {
@@ -439,7 +439,7 @@ func TestSetError(t *testing.T) {
 
 func TestSetRemoving(t *testing.T) {
 	db := newDB(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	h := create(t, db, magnetTorrent(1)).InfoHash
 	if got := get(t, db, h); got.Removing || got.DeleteFiles {
 		t.Fatalf("new torrent: Removing = %v, DeleteFiles = %v; want false, false", got.Removing, got.DeleteFiles)
@@ -475,7 +475,7 @@ func TestSetRemoving(t *testing.T) {
 
 func TestDeleteTorrent(t *testing.T) {
 	db := newDB(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	h := create(t, db, magnetTorrent(1)).InfoHash
 	if err := db.DeleteTorrent(ctx, h); err != nil {
 		t.Fatalf("DeleteTorrent() error = %v", err)
@@ -492,7 +492,7 @@ func TestDeleteTorrent(t *testing.T) {
 
 func TestSettings(t *testing.T) {
 	db := newDB(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	if _, err := db.GetSetting(ctx, "MaxActiveDownloads"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("GetSetting() of an unset key error = %v, want ErrNotFound", err)
 	}
@@ -515,7 +515,7 @@ func TestSettings(t *testing.T) {
 
 func TestPersistsAcrossReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), FileName)
-	ctx := context.Background()
+	ctx := t.Context()
 	first, err := Open(ctx, path, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -542,7 +542,7 @@ func TestPersistsAcrossReopen(t *testing.T) {
 
 func TestCanceledContext(t *testing.T) {
 	db := newDB(t)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, err := db.CreateTorrent(ctx, magnetTorrent(1)); !errors.Is(err, context.Canceled) {
 		t.Errorf("CreateTorrent() with a canceled context error = %v, want context.Canceled", err)
@@ -556,7 +556,7 @@ func TestCanceledContext(t *testing.T) {
 // torrent.
 func TestErrorMessages(t *testing.T) {
 	db := newDB(t)
-	err := db.SetPaused(context.Background(), hash(0xab), true)
+	err := db.SetPaused(t.Context(), hash(0xab), true)
 	want := fmt.Sprintf("set paused %s: not found", hash(0xab))
 	if err == nil || err.Error() != want {
 		t.Errorf("error = %v, want %q", err, want)

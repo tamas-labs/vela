@@ -1,14 +1,8 @@
-// Package fake is an in-memory engine.Engine for the tests of the service and
-// the API. It downloads nothing: torrents stay in the state Add and the
-// Pause/Resume calls leave them in, unless a test changes them with Update.
-// It touches the disk only to check the files of a torrent added with
-// AddRequest.Completed, as the real engine does.
 package fake
 
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -34,9 +28,6 @@ type torrent struct {
 }
 
 var _ engine.Engine = (*Engine)(nil)
-
-// errClosed is returned by every method after Close.
-var errClosed = errors.New("fake engine: closed")
 
 // New returns an empty engine.
 func New() *Engine {
@@ -87,7 +78,7 @@ func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status,
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
-		return engine.Status{}, errClosed
+		return engine.Status{}, engine.ErrClosed
 	}
 	if _, ok := e.torrents[t.status.InfoHash]; ok {
 		return engine.Status{}, fmt.Errorf("add %s: %w", t.status.InfoHash, engine.ErrAlreadyExists)
@@ -136,7 +127,7 @@ func (e *Engine) lookup(ctx context.Context, hash engine.InfoHash) (*torrent, er
 		return nil, err
 	}
 	if e.closed {
-		return nil, errClosed
+		return nil, engine.ErrClosed
 	}
 	t, ok := e.torrents[hash]
 	if !ok {
@@ -164,7 +155,7 @@ func (e *Engine) List(ctx context.Context) ([]engine.Status, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
-		return nil, errClosed
+		return nil, engine.ErrClosed
 	}
 	list := make([]engine.Status, 0, len(e.order))
 	for _, hash := range e.order {
