@@ -73,7 +73,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 	logger.Info("starting", "version", version, "config", cfg)
 
 	// A signal during the start lets the start finish, then stops the
-	// daemon the normal way, rather than failing a step halfway.
+	// daemon the normal way, rather than failing a step halfway: every start
+	// step gets startCtx, which a signal does not cancel.
 	startCtx := context.WithoutCancel(ctx)
 
 	// The database comes first: a failed migration stops the daemon before
@@ -83,7 +84,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 		return fmt.Errorf("database: %w", err)
 	}
 
-	eng, err := anacrolix.New(ctx, anacrolix.Options{
+	eng, err := anacrolix.New(startCtx, anacrolix.Options{
 		DataDir:            cfg.DataDir,
 		DownloadDir:        cfg.DownloadDir,
 		PeerPort:           cfg.PeerPort,

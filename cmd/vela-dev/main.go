@@ -79,6 +79,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 	logger := newLogger(stderr, cfg)
 	logger.Info("starting", "version", version, "config", cfg)
 
+	// As in vela, a signal during the start lets the start finish (adding
+	// the torrents included), then ends the run the normal way, in watch,
+	// rather than failing a step halfway.
+	startCtx := context.WithoutCancel(ctx)
+
 	// vela-dev keeps no state between runs: its database is a temporary
 	// file, so it neither reads nor changes the daemon's vela.db.
 	tmp, err := os.MkdirTemp("", "vela-dev-*")
@@ -90,7 +95,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 			err = errors.Join(err, fmt.Errorf("database: %w", rerr))
 		}
 	}()
-	db, err := sqlite.Open(ctx, filepath.Join(tmp, sqlite.FileName), logger.With("component", "store"))
+	db, err := sqlite.Open(startCtx, filepath.Join(tmp, sqlite.FileName), logger.With("component", "store"))
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
 	}
@@ -100,7 +105,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 		}
 	}()
 
-	eng, err := anacrolix.New(ctx, anacrolix.Options{
+	eng, err := anacrolix.New(startCtx, anacrolix.Options{
 		DataDir:            cfg.DataDir,
 		DownloadDir:        cfg.DownloadDir,
 		PeerPort:           cfg.PeerPort,
@@ -117,7 +122,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 		}
 	}()
 
-	svc, err := service.New(ctx, eng, db, service.Options{
+	svc, err := service.New(startCtx, eng, db, service.Options{
 		DownloadDir:        cfg.DownloadDir,
 		MaxActiveDownloads: cfg.MaxActiveDownloads,
 		Logger:             logger.With("component", "service"),
@@ -135,7 +140,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 	out := &printer{w: stdout}
 	hashes := make([]engine.InfoHash, 0, len(opts.sources))
 	for _, src := range opts.sources {
-		t, err := svc.Add(ctx, src, opts.dest)
+		t, err := svc.Add(startCtx, src, opts.dest)
 		if err != nil {
 			return err
 		}
