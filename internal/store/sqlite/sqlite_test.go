@@ -2,7 +2,6 @@ package sqlite
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"fmt"
 	"io/fs"
@@ -35,7 +34,7 @@ func migrationFS(stmts ...string) fstest.MapFS {
 // it when the test ends.
 func openFS(t *testing.T, path string, fsys fstest.MapFS, logger *slog.Logger) *DB {
 	t.Helper()
-	db, err := open(context.Background(), path, fsys, logger)
+	db, err := open(t.Context(), path, fsys, logger)
 	if err != nil {
 		t.Fatalf("open() error = %v", err)
 	}
@@ -47,7 +46,7 @@ func openFS(t *testing.T, path string, fsys fstest.MapFS, logger *slog.Logger) *
 func userVersion(t *testing.T, db *DB) int {
 	t.Helper()
 	var v int
-	if err := db.db.QueryRowContext(context.Background(), "PRAGMA user_version").Scan(&v); err != nil {
+	if err := db.db.QueryRowContext(t.Context(), "PRAGMA user_version").Scan(&v); err != nil {
 		t.Fatal(err)
 	}
 	return v
@@ -57,7 +56,7 @@ func userVersion(t *testing.T, db *DB) int {
 func tableExists(t *testing.T, db *DB, name string) bool {
 	t.Helper()
 	var n int
-	err := db.db.QueryRowContext(context.Background(),
+	err := db.db.QueryRowContext(t.Context(),
 		"SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = ?", name).Scan(&n)
 	if err != nil {
 		t.Fatal(err)
@@ -68,7 +67,7 @@ func tableExists(t *testing.T, db *DB, name string) bool {
 func TestOpenCreatesDatabase(t *testing.T) {
 	path := filepath.Join(t.TempDir(), FileName)
 	logger, log := testLogger()
-	db, err := Open(context.Background(), path, logger)
+	db, err := Open(t.Context(), path, logger)
 	if err != nil {
 		t.Fatalf("Open() error = %v", err)
 	}
@@ -108,7 +107,7 @@ func TestConnectionSettings(t *testing.T) {
 		{"cache_size", "-2048"},
 	} {
 		var got string
-		if err := db.db.QueryRowContext(context.Background(), "PRAGMA "+tc.pragma).Scan(&got); err != nil {
+		if err := db.db.QueryRowContext(t.Context(), "PRAGMA "+tc.pragma).Scan(&got); err != nil {
 			t.Fatalf("PRAGMA %s: %v", tc.pragma, err)
 		}
 		if got != tc.want {
@@ -171,7 +170,7 @@ func TestFailedMigrationRollsBack(t *testing.T) {
 		"CREATE TABLE a (x INTEGER)",
 		"CREATE TABLE b (x INTEGER); INSERT INTO missing VALUES (1);",
 	)
-	_, err := open(context.Background(), path, fsys, nil)
+	_, err := open(t.Context(), path, fsys, nil)
 	if err == nil || !strings.Contains(err.Error(), "migration 0002_m.sql") {
 		t.Fatalf("open() error = %v, want a 0002_m.sql migration error", err)
 	}
@@ -195,7 +194,7 @@ func TestNewerSchemaRefused(t *testing.T) {
 	if err := first.Close(); err != nil {
 		t.Fatal(err)
 	}
-	_, err := open(context.Background(), path, migrationFS(""), nil)
+	_, err := open(t.Context(), path, migrationFS(""), nil)
 	if err == nil || !strings.Contains(err.Error(), "schema version 2 is newer than this vela knows (1)") {
 		t.Fatalf("open() error = %v, want a newer schema error", err)
 	}
@@ -217,7 +216,7 @@ func TestInvalidMigrations(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), FileName)
-			_, err := open(context.Background(), path, tc.fsys, nil)
+			_, err := open(t.Context(), path, tc.fsys, nil)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("open() error = %v, want %q", err, tc.want)
 			}
@@ -243,7 +242,7 @@ func TestOpenErrors(t *testing.T) {
 		{"not a database", garbage},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := Open(context.Background(), tc.path, nil); err == nil {
+			if _, err := Open(t.Context(), tc.path, nil); err == nil {
 				t.Fatal("Open() error = nil, want an error")
 			}
 		})
@@ -273,7 +272,7 @@ func TestPathWithSpecialCharacters(t *testing.T) {
 
 func TestCloseLogs(t *testing.T) {
 	logger, log := testLogger()
-	db, err := open(context.Background(), filepath.Join(t.TempDir(), FileName), migrationFS(""), logger)
+	db, err := open(t.Context(), filepath.Join(t.TempDir(), FileName), migrationFS(""), logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +286,7 @@ func TestCloseLogs(t *testing.T) {
 
 func TestCloseCheckpoints(t *testing.T) {
 	path := filepath.Join(t.TempDir(), FileName)
-	db, err := open(context.Background(), path, migrationFS("CREATE TABLE t (v TEXT)"), nil)
+	db, err := open(t.Context(), path, migrationFS("CREATE TABLE t (v TEXT)"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,10 +297,10 @@ func TestCloseCheckpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer other.Close() //nolint:errcheck // test cleanup
-	if err := other.PingContext(context.Background()); err != nil {
+	if err := other.PingContext(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.db.ExecContext(context.Background(), "INSERT INTO t VALUES ('kept')"); err != nil {
+	if _, err := db.db.ExecContext(t.Context(), "INSERT INTO t VALUES ('kept')"); err != nil {
 		t.Fatal(err)
 	}
 	if fi, err := os.Stat(path + "-wal"); err != nil || fi.Size() == 0 {
@@ -315,7 +314,7 @@ func TestCloseCheckpoints(t *testing.T) {
 		t.Errorf("write-ahead log after Close has %d bytes, want it empty", fi.Size())
 	}
 	var v string
-	if err := other.QueryRowContext(context.Background(), "SELECT v FROM t").Scan(&v); err != nil || v != "kept" {
+	if err := other.QueryRowContext(t.Context(), "SELECT v FROM t").Scan(&v); err != nil || v != "kept" {
 		t.Errorf("row after Close = %q, %v; want kept", v, err)
 	}
 }
@@ -323,11 +322,11 @@ func TestCloseCheckpoints(t *testing.T) {
 func TestCloseBusyCheckpoint(t *testing.T) {
 	logger, log := testLogger()
 	path := filepath.Join(t.TempDir(), FileName)
-	db, err := open(context.Background(), path, migrationFS("CREATE TABLE t (v TEXT)"), logger)
+	db, err := open(t.Context(), path, migrationFS("CREATE TABLE t (v TEXT)"), logger)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.db.ExecContext(context.Background(), "INSERT INTO t VALUES ('kept')"); err != nil {
+	if _, err := db.db.ExecContext(t.Context(), "INSERT INTO t VALUES ('kept')"); err != nil {
 		t.Fatal(err)
 	}
 	// An open read transaction on another connection blocks the checkpoint.
@@ -336,13 +335,13 @@ func TestCloseBusyCheckpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer other.Close() //nolint:errcheck // test cleanup
-	tx, err := other.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	tx, err := other.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback() //nolint:errcheck // read-only
 	var n int
-	if err := tx.QueryRowContext(context.Background(), "SELECT count(*) FROM t").Scan(&n); err != nil {
+	if err := tx.QueryRowContext(t.Context(), "SELECT count(*) FROM t").Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 

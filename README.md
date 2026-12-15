@@ -2,7 +2,7 @@
 
 A lightweight torrent daemon for a Synology DS218play NAS (arm64, 1 GB RAM), controlled over a REST API. The torrent engine is [anacrolix/torrent](https://github.com/anacrolix/torrent); a React Native client is built separately.
 
-Status: early development (phase 0, project foundations). The plan is in [docs/](docs/).
+Status: early development. Phases 0–2 are done (project foundations, the torrent engine, persistence): the daemon restores its torrents at startup and keeps downloading and seeding them, but it has no REST API yet, so torrents can only be added with `vela-dev -persist`. The API is phase 3. The plan is in [docs/](docs/).
 
 ## Build
 

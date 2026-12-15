@@ -400,6 +400,52 @@ func TestErrorSaved(t *testing.T) {
 	})
 }
 
+func TestResumeClearsError(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		limit int
+	}{
+		{"started", 10},
+		{"queued", 1}, // the other torrent holds the only slot
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				svc, eng, db := persistentService(t, tc.limit)
+				hash := add(t, svc, "broken")
+				fail := func() {
+					t.Helper()
+					err := eng.Update(hash, func(st *engine.Status) {
+						st.State, st.Error = engine.StateError, "disk full"
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					nextPoll()
+					if got := saved(t, db, hash).LastError; got != "disk full" {
+						t.Fatalf("saved LastError = %q, want %q", got, "disk full")
+					}
+				}
+				fail()
+				add(t, svc, "other")
+
+				if err := svc.Resume(t.Context(), hash); err != nil {
+					t.Fatalf("Resume() error = %v", err)
+				}
+				if got := saved(t, db, hash).LastError; got != "" {
+					t.Errorf("saved LastError after Resume = %q, want it cleared", got)
+				}
+				if got, err := svc.Get(t.Context(), hash); err != nil || (got.State == engine.StateQueued) != (tc.limit == 1) {
+					t.Errorf("Get() = %v, %v; want queued only with limit 1", got.State, err)
+				}
+				// The same error again is saved again.
+				if tc.limit > 1 {
+					fail()
+				}
+			})
+		})
+	}
+}
+
 func TestMaxActiveDownloadsSaved(t *testing.T) {
 	db := newStore(t)
 	svc, _ := newServiceWith(t, fake.New(), db, service.Options{MaxActiveDownloads: 1})

@@ -242,7 +242,7 @@ func TestAddAfterClose(t *testing.T) {
 	}
 	closeEngine(t, e)
 	_, err = e.Add(t.Context(), engine.AddRequest{Magnet: enginetest.Magnet(enginetest.Hash("after"), ""), SavePath: t.TempDir()})
-	if !errors.Is(err, errClosed) {
-		t.Fatalf("Add() after Close error = %v, want errClosed", err)
+	if !errors.Is(err, engine.ErrClosed) {
+		t.Fatalf("Add() after Close error = %v, want engine.ErrClosed", err)
 	}
 }

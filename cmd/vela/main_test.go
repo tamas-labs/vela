@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -54,9 +55,7 @@ func testEnv(t *testing.T, extra map[string]string) map[string]string {
 		"VELA_PEER_PORT":    strconv.Itoa(freePort(t)),
 		"VELA_DHT":          "false",
 	}
-	for k, v := range extra {
-		vars[k] = v
-	}
+	maps.Copy(vars, extra)
 	return vars
 }
 
@@ -138,7 +137,7 @@ func runUntilListening(t *testing.T, args []string, vars map[string]string) (std
 // messages returns the msg values of text log lines, in order.
 func messages(log string) []string {
 	var msgs []string
-	for _, line := range strings.Split(strings.TrimSpace(log), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(log), "\n") {
 		_, rest, ok := strings.Cut(line, " msg=")
 		if !ok {
 			continue
@@ -297,7 +296,7 @@ func TestRunJSONLog(t *testing.T) {
 	}
 
 	var msgs []string
-	for _, line := range strings.Split(strings.TrimSpace(stderr), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(stderr), "\n") {
 		var rec struct {
 			Msg    string         `json:"msg"`
 			Config map[string]any `json:"config"`

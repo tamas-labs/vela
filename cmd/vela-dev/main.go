@@ -1,15 +1,3 @@
-// Command vela-dev downloads torrents with the engine and the service in one
-// process, without the REST API, to try the engine by hand (on the NAS, for
-// example). It reads the same configuration as vela, prints a status line per
-// torrent every second, and exits when every download is complete, or keeps
-// seeding with -seed until it is interrupted.
-//
-//	vela-dev -dest Filmek/Teszt "magnet:?xt=urn:btih:..."
-//	vela-dev -dest ISO a.torrent b.torrent c.torrent
-//
-// By default it keeps no state between runs. With -persist it uses the
-// daemon's database instead, so vela restores the torrents at its next start
-// (to try a restart by hand before the REST API exists).
 package main
 
 import (
@@ -18,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -81,7 +68,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 	if err := cfg.EnsureDirs(); err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
-	logger := newLogger(stderr, cfg)
+	logger := cfg.NewLogger(stderr)
 	logger.Info("starting", "version", version, "config", cfg)
 
 	// As in vela, a signal during the start lets the start finish (adding
@@ -372,13 +359,4 @@ func formatBytes(n int64) string {
 		exp++
 	}
 	return fmt.Sprintf("%.1f %ciB", value, "KMGTP"[exp])
-}
-
-// newLogger builds the logger from the LogLevel and LogFormat of cfg.
-func newLogger(w io.Writer, cfg config.Config) *slog.Logger {
-	opts := &slog.HandlerOptions{Level: cfg.SlogLevel()}
-	if cfg.LogFormat == "json" {
-		return slog.New(slog.NewJSONHandler(w, opts))
-	}
-	return slog.New(slog.NewTextHandler(w, opts))
 }

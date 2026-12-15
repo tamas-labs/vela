@@ -139,6 +139,7 @@ func TestSchemaRejectsInvalid(t *testing.T) {
 		"no port":       "ListenAddr: localhost\n",
 		"empty DataDir": "DataDir: \"\"\n",
 		"wrong type":    "ListenAddr: 8090\n",
+		"port too big":  "ListenAddr: \":99999\"\n",
 		"PeerPort 0":    "PeerPort: 0\n",
 		"PeerPort big":  "PeerPort: 65536\n",
 		"PeerPort text": "PeerPort: \"51413\"\n",
@@ -148,6 +149,27 @@ func TestSchemaRejectsInvalid(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if err := sch.Validate(yamlValue(t, content)); err == nil {
 				t.Errorf("schema accepts %q, want an error", content)
+			}
+		})
+	}
+}
+
+// TestSchemaListenAddrMatchesCode checks that the schema's ListenAddr pattern
+// accepts exactly the ports that Validate accepts. The pattern checks only the
+// port: the host is left to the code.
+func TestSchemaListenAddrMatchesCode(t *testing.T) {
+	sch := compileSchema(t)
+	for _, addr := range []string{
+		":0", ":1", ":80", ":8090", "127.0.0.1:8090", "[::1]:8090", ":00080",
+		":59999", ":60000", ":64999", ":65099", ":65499", ":65529", ":65535",
+		":65536", ":65540", ":65600", ":66000", ":70000", ":99999", ":100000",
+		"localhost", ":", ":-1", ":+80", ":http", ":80a",
+	} {
+		t.Run(addr, func(t *testing.T) {
+			codeOK := validateListenAddr(addr) == nil
+			schemaOK := sch.Validate(map[string]any{"ListenAddr": addr}) == nil
+			if codeOK != schemaOK {
+				t.Errorf("Validate accepts %q: %v, the schema: %v", addr, codeOK, schemaOK)
 			}
 		})
 	}

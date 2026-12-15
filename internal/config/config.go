@@ -1,4 +1,3 @@
-// Package config loads and validates the daemon configuration from defaults, a YAML file and VELA_ environment variables.
 package config
 
 import (
@@ -111,8 +110,9 @@ func (v envVar) set(val string) error {
 
 // Load builds the configuration: defaults, then the YAML file at path (if
 // path is not empty), then the VELA_ environment variables. An environment
-// variable that is set but empty is ignored. The result is validated, but the
-// directories are not touched; see EnsureDirs.
+// variable that is set but empty is ignored. The result is validated, and the
+// error lists every invalid value at once, from the environment and from the
+// result; the directories are not touched, see EnsureDirs.
 func Load(path string, lookupEnv LookupEnvFunc) (Config, error) {
 	cfg := Defaults()
 
@@ -122,6 +122,8 @@ func Load(path string, lookupEnv LookupEnvFunc) (Config, error) {
 		}
 	}
 
+	// A variable that does not parse leaves its field as it was, so Validate
+	// still checks the others.
 	var errs []error
 	for _, v := range envVars(&cfg) {
 		if val, ok := lookupEnv(v.name); ok && val != "" {
@@ -130,11 +132,7 @@ func Load(path string, lookupEnv LookupEnvFunc) (Config, error) {
 			}
 		}
 	}
-	if err := errors.Join(errs...); err != nil {
-		return Config{}, err
-	}
-
-	if err := cfg.Validate(); err != nil {
+	if err := errors.Join(append(errs, cfg.Validate())...); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
@@ -219,6 +217,16 @@ func (c Config) SlogLevel() slog.Level {
 	default:
 		return slog.LevelInfo
 	}
+}
+
+// NewLogger returns a logger that writes to w at LogLevel, in LogFormat. It
+// expects a validated Config and falls back to text.
+func (c Config) NewLogger(w io.Writer) *slog.Logger {
+	opts := &slog.HandlerOptions{Level: c.SlogLevel()}
+	if c.LogFormat == "json" {
+		return slog.New(slog.NewJSONHandler(w, opts))
+	}
+	return slog.New(slog.NewTextHandler(w, opts))
 }
 
 // EnsureDirs prepares the directories at startup. It creates DataDir if it

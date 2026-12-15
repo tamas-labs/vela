@@ -2,7 +2,6 @@ package anacrolix
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"sync"
@@ -13,9 +12,6 @@ import (
 
 	"github.com/tamas-labs/vela/internal/engine"
 )
-
-// errClosed is returned by the methods of a closed Engine.
-var errClosed = errors.New("torrent engine is closed")
 
 // entry is a torrent the engine has added.
 type entry struct {
@@ -105,7 +101,7 @@ func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status,
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
-		return engine.Status{}, errClosed
+		return engine.Status{}, engine.ErrClosed
 	}
 	if _, ok := e.torrents[hash]; ok {
 		return engine.Status{}, fmt.Errorf("%w: %s", engine.ErrAlreadyExists, hash)

@@ -195,6 +195,14 @@ func TestLoadInvalid(t *testing.T) {
 			},
 			wantErr: []string{"ListenAddr", "LogLevel", "LogFormat", "PeerPort", "MaxConnsPerTorrent"},
 		},
+		{
+			name: "env and validation errors together",
+			env: map[string]string{
+				"VELA_PEER_PORT": "abc",
+				"VELA_LOG_LEVEL": "loud",
+			},
+			wantErr: []string{`VELA_PEER_PORT "abc" is not an integer`, `LogLevel "loud" is invalid`},
+		},
 	}
 
 	for _, tt := range tests {
@@ -340,6 +348,31 @@ func TestSlogLevel(t *testing.T) {
 		if got := cfg.SlogLevel().String(); got != want {
 			t.Errorf("SlogLevel() for %q = %s, want %s", level, got, want)
 		}
+	}
+}
+
+func TestNewLogger(t *testing.T) {
+	for _, tt := range []struct {
+		format string
+		want   string // the start of the debug-free output
+	}{
+		{"text", "time="},
+		{"json", `{"time":`},
+	} {
+		t.Run(tt.format, func(t *testing.T) {
+			var buf strings.Builder
+			cfg := Config{LogLevel: "warn", LogFormat: tt.format}
+			logger := cfg.NewLogger(&buf)
+			logger.Info("left out")
+			logger.Warn("kept", "k", "v")
+			out := buf.String()
+			if !strings.HasPrefix(out, tt.want) || strings.Count(out, "\n") != 1 {
+				t.Errorf("output = %q, want one %s line", out, tt.format)
+			}
+			if strings.Contains(out, "left out") || !strings.Contains(out, "kept") {
+				t.Errorf("output = %q, want only the warning", out)
+			}
+		})
 	}
 }
 

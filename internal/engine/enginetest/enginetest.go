@@ -39,6 +39,7 @@ func Run(t *testing.T, newEngine NewEngine) {
 		{"AddedAt", testAddedAt},
 		{"Completed", testCompleted},
 		{"ErrorState", testErrorState},
+		{"Closed", testClosed},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -254,6 +255,40 @@ func testNotFound(t *testing.T, e engine.Engine) {
 		if err := e.Remove(ctx, hash, deleteFiles); !errors.Is(err, engine.ErrNotFound) {
 			t.Errorf("Remove(deleteFiles=%v) error = %v, want ErrNotFound", deleteFiles, err)
 		}
+	}
+}
+
+// testClosed checks that every method returns ErrClosed after Close, so the
+// caller can tell a closed engine from a failure.
+func testClosed(t *testing.T, e engine.Engine) {
+	ctx := t.Context()
+	data, hash := Torrent("closed.bin", 1000)
+	mustAdd(t, e, engine.AddRequest{Torrent: data, SavePath: t.TempDir()})
+	if err := e.Close(); err != nil {
+		t.Fatalf("Close error = %v", err)
+	}
+
+	other, _ := Torrent("other.bin", 1000)
+	if _, err := e.Add(ctx, engine.AddRequest{Torrent: other, SavePath: t.TempDir()}); !errors.Is(err, engine.ErrClosed) {
+		t.Errorf("Add error = %v, want ErrClosed", err)
+	}
+	if _, err := e.Get(ctx, hash); !errors.Is(err, engine.ErrClosed) {
+		t.Errorf("Get error = %v, want ErrClosed", err)
+	}
+	if _, err := e.List(ctx); !errors.Is(err, engine.ErrClosed) {
+		t.Errorf("List error = %v, want ErrClosed", err)
+	}
+	if err := e.Pause(ctx, hash); !errors.Is(err, engine.ErrClosed) {
+		t.Errorf("Pause error = %v, want ErrClosed", err)
+	}
+	if err := e.Resume(ctx, hash); !errors.Is(err, engine.ErrClosed) {
+		t.Errorf("Resume error = %v, want ErrClosed", err)
+	}
+	if err := e.Remove(ctx, hash, false); !errors.Is(err, engine.ErrClosed) {
+		t.Errorf("Remove error = %v, want ErrClosed", err)
+	}
+	if _, err := e.MetaInfo(ctx, hash); !errors.Is(err, engine.ErrClosed) {
+		t.Errorf("MetaInfo error = %v, want ErrClosed", err)
 	}
 }
 

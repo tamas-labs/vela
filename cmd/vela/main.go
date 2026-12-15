@@ -76,7 +76,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 		return fmt.Errorf("config: %w", err)
 	}
 
-	logger := newLogger(stderr, cfg)
+	logger := cfg.NewLogger(stderr)
 	logger.Info("starting", "version", version, "config", cfg)
 
 	// A signal during the start lets the start finish, then stops the
@@ -183,13 +183,4 @@ func closeDB(db io.Closer) error {
 		return fmt.Errorf("database: %w", err)
 	}
 	return nil
-}
-
-// newLogger builds the logger from the LogLevel and LogFormat of cfg.
-func newLogger(w io.Writer, cfg config.Config) *slog.Logger {
-	opts := &slog.HandlerOptions{Level: cfg.SlogLevel()}
-	if cfg.LogFormat == "json" {
-		return slog.New(slog.NewJSONHandler(w, opts))
-	}
-	return slog.New(slog.NewTextHandler(w, opts))
 }
