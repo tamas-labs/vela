@@ -50,8 +50,7 @@ func New() *Engine {
 // With req.Completed the files are checked once the metadata is there: for a
 // .torrent file in Add, for a magnet link in GotMetadata. If every file is
 // under SavePath with its length, every byte counts as downloaded and the
-// torrent seeds (unless paused); if not, it goes to StateError, which Resume
-// does not clear.
+// torrent seeds (unless paused); if not, it goes to StateError until Resume.
 func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status, error) {
 	if err := ctx.Err(); err != nil {
 		return engine.Status{}, err
@@ -174,7 +173,9 @@ func (e *Engine) List(ctx context.Context) ([]engine.Status, error) {
 	return list, nil
 }
 
-// Pause puts the torrent in StatePaused and zeroes its rates.
+// Pause puts the torrent in StatePaused and zeroes its rates. A torrent in
+// StateError stays in it, with its Error, as in the real engine; Resume
+// starts it either way.
 func (e *Engine) Pause(ctx context.Context, hash engine.InfoHash) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -182,13 +183,16 @@ func (e *Engine) Pause(ctx context.Context, hash engine.InfoHash) error {
 	if err != nil {
 		return err
 	}
-	t.status.State = engine.StatePaused
+	if t.status.State != engine.StateError {
+		t.status.State = engine.StatePaused
+	}
 	t.status.DownloadRate, t.status.UploadRate = 0, 0
 	return nil
 }
 
-// Resume puts a paused torrent back in the state that matches its metadata
-// and progress. Other states are left alone.
+// Resume puts a paused torrent, or one in StateError, back in the state that
+// matches its metadata and progress, and clears its error. Other states are
+// left alone.
 func (e *Engine) Resume(ctx context.Context, hash engine.InfoHash) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -196,8 +200,8 @@ func (e *Engine) Resume(ctx context.Context, hash engine.InfoHash) error {
 	if err != nil {
 		return err
 	}
-	if t.status.State == engine.StatePaused {
-		t.status.State = t.runningState()
+	if t.status.State == engine.StatePaused || t.status.State == engine.StateError {
+		t.status.State, t.status.Error = t.runningState(), ""
 	}
 	return nil
 }
