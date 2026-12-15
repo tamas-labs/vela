@@ -116,6 +116,11 @@ func TestCreateTorrent(t *testing.T) {
 			tr.LastError = "boom"
 			return tr
 		}()},
+		{"removing ignored", func() store.Torrent {
+			tr := magnetTorrent(4)
+			tr.Removing, tr.DeleteFiles = true, true
+			return tr
+		}()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := newDB(t)
@@ -123,6 +128,7 @@ func TestCreateTorrent(t *testing.T) {
 			want.AddedAt = added().UTC()
 			want.HasMetaInfo = want.MetaInfo != nil
 			want.QueuePos = 1
+			want.Removing, want.DeleteFiles = false, false
 
 			got := create(t, db, tc.in)
 			wantTorrent(t, got, want)
@@ -319,6 +325,7 @@ func updates() []update {
 			return db.SetCompleted(ctx, h, time.Now())
 		}},
 		{"SetError", func(ctx context.Context, db *DB, h engine.InfoHash) error { return db.SetError(ctx, h, "boom") }},
+		{"SetRemoving", func(ctx context.Context, db *DB, h engine.InfoHash) error { return db.SetRemoving(ctx, h, true, true) }},
 		{"DeleteTorrent", func(ctx context.Context, db *DB, h engine.InfoHash) error { return db.DeleteTorrent(ctx, h) }},
 	}
 }
@@ -427,6 +434,42 @@ func TestSetError(t *testing.T) {
 		if got := get(t, db, h).LastError; got != msg {
 			t.Errorf("LastError = %q, want %q", got, msg)
 		}
+	}
+}
+
+func TestSetRemoving(t *testing.T) {
+	db := newDB(t)
+	ctx := context.Background()
+	h := create(t, db, magnetTorrent(1)).InfoHash
+	if got := get(t, db, h); got.Removing || got.DeleteFiles {
+		t.Fatalf("new torrent: Removing = %v, DeleteFiles = %v; want false, false", got.Removing, got.DeleteFiles)
+	}
+	for _, tc := range []struct {
+		removing, deleteFiles    bool
+		wantRemoving, wantDelete bool
+	}{
+		{true, true, true, true},
+		{true, false, true, false},
+		{true, true, true, true},
+		// Clearing the removal clears DeleteFiles too.
+		{false, true, false, false},
+	} {
+		if err := db.SetRemoving(ctx, h, tc.removing, tc.deleteFiles); err != nil {
+			t.Fatalf("SetRemoving(%v, %v) error = %v", tc.removing, tc.deleteFiles, err)
+		}
+		got := get(t, db, h)
+		if got.Removing != tc.wantRemoving || got.DeleteFiles != tc.wantDelete {
+			t.Errorf("after SetRemoving(%v, %v): Removing = %v, DeleteFiles = %v; want %v, %v",
+				tc.removing, tc.deleteFiles, got.Removing, got.DeleteFiles, tc.wantRemoving, tc.wantDelete)
+		}
+	}
+	// ListTorrents reads the columns too.
+	if err := db.SetRemoving(ctx, h, true, true); err != nil {
+		t.Fatal(err)
+	}
+	list, err := db.ListTorrents(ctx)
+	if err != nil || len(list) != 1 || !list[0].Removing || !list[0].DeleteFiles {
+		t.Errorf("ListTorrents() = %+v, %v; want the torrent with Removing and DeleteFiles", list, err)
 	}
 }
 

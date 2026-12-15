@@ -140,6 +140,12 @@ func (s *Service) undoPaused(ctx context.Context, hash engine.InfoHash, paused b
 // it: if a directory in it has become a symbolic link since, the engine
 // would delete the torrent's files where the link points, so Remove fails
 // with an error matching ErrInvalidPath and the torrent stays.
+//
+// The removal is saved before the engine is touched. If the saved torrent
+// then cannot be deleted, Remove returns the error, and the torrent stays in
+// StateError with ErrRemovePending until the poll loop deletes it; if the
+// daemon stops before that, the next start finishes the removal instead of
+// putting the torrent back.
 func (s *Service) Remove(ctx context.Context, hash engine.InfoHash, deleteFiles bool) error {
 	ctx, end, err := s.begin(ctx)
 	if err != nil {
@@ -157,17 +163,88 @@ func (s *Service) Remove(ctx context.Context, hash engine.InfoHash, deleteFiles 
 			return fmt.Errorf("delete the files of %s: %w", hash, err)
 		}
 	}
+	if err := s.store.SetRemoving(ctx, hash, true, deleteFiles); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return fmt.Errorf("save the removal: %w", err)
+	}
+	st := s.statusLocked(ctx, hash, ent)
+	var engErr error
 	if err := s.eng.Remove(ctx, hash, deleteFiles); err != nil && !errors.Is(err, engine.ErrNotFound) {
-		return fmt.Errorf("remove torrent: %w", err)
+		err = fmt.Errorf("remove torrent: %w", err)
+		if _, gerr := s.eng.Get(context.WithoutCancel(ctx), hash); !errors.Is(gerr, engine.ErrNotFound) {
+			// Still in the engine: it stays, and so does its row.
+			if uerr := s.store.SetRemoving(context.WithoutCancel(ctx), hash, false, false); uerr != nil && !errors.Is(uerr, store.ErrNotFound) {
+				err = errors.Join(err, fmt.Errorf("undo: %w", uerr))
+			}
+			return err
+		}
+		// Out of the engine, though not all its files may be deleted: the
+		// removal goes on, and the error is returned at the end.
+		engErr = err
 	}
 	delete(s.torrents, hash)
 	s.dequeueLocked(hash)
 	err = s.store.DeleteTorrent(ctx, hash)
-	s.startQueuedLocked(ctx)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return fmt.Errorf("delete the saved torrent: %w", err)
+		s.removePendingLocked(hash, ent.dir, st, err)
+		err = fmt.Errorf("delete the saved torrent: %w; it is tried again", err)
+	} else {
+		err = nil
 	}
-	return nil
+	s.startQueuedLocked(ctx)
+	return errors.Join(engErr, err)
+}
+
+// statusLocked returns the status of a torrent the service has, for the
+// report of a removal that has not finished: the one of a torrent not in the
+// engine, or the engine's. The caller holds s.mu.
+func (s *Service) statusLocked(ctx context.Context, hash engine.InfoHash, ent *entry) engine.Status {
+	if ent.broken != nil {
+		return *ent.broken
+	}
+	st, err := s.eng.Get(ctx, hash)
+	if err != nil {
+		return engine.Status{InfoHash: hash}
+	}
+	return st
+}
+
+// removePendingLocked keeps a torrent that is out of the engine but whose
+// saved row could not be deleted: it is reported in StateError with the
+// reason, and the poll loop deletes the row. The caller holds s.mu.
+func (s *Service) removePendingLocked(hash engine.InfoHash, dir string, st engine.Status, err error) {
+	reason := fmt.Errorf("%w: %w", ErrRemovePending, err).Error()
+	s.logger.Warn("removal not finished, trying again", "hash", hash, "name", st.Name, "err", err)
+	s.torrents[hash] = &entry{
+		dir:      dir,
+		removing: true,
+		broken: &engine.Status{
+			InfoHash: hash,
+			Name:     st.Name,
+			State:    engine.StateError,
+			AddedAt:  st.AddedAt,
+			Error:    reason,
+		},
+	}
+}
+
+// finishRemovalsLocked deletes the saved rows of the removals that have not
+// finished. A failure is logged when its reason changes, and tried again at
+// the next poll. The caller holds s.mu.
+func (s *Service) finishRemovalsLocked(ctx context.Context) {
+	for hash, ent := range s.torrents {
+		if !ent.removing {
+			continue
+		}
+		if err := s.store.DeleteTorrent(ctx, hash); err != nil && !errors.Is(err, store.ErrNotFound) {
+			if reason := fmt.Errorf("%w: %w", ErrRemovePending, err).Error(); reason != ent.broken.Error {
+				ent.broken.Error = reason
+				s.logger.Warn("removal not finished, trying again", "hash", hash, "name", ent.broken.Name, "err", err)
+			}
+			continue
+		}
+		delete(s.torrents, hash)
+		s.logger.Info("removal finished", "hash", hash, "name", ent.broken.Name)
+	}
 }
 
 // SetMaxActiveDownloads changes the limit at run time and saves it, so it
@@ -205,13 +282,17 @@ func (s *Service) lookupLocked(hash engine.InfoHash) (*entry, error) {
 }
 
 // runningLocked returns the entry of a torrent that is in the engine: it
-// fails for one that could not be restored. The caller holds s.mu.
+// fails for one that could not be restored or whose removal has not
+// finished. The caller holds s.mu.
 func (s *Service) runningLocked(hash engine.InfoHash) (*entry, error) {
 	ent, err := s.lookupLocked(hash)
 	if err != nil {
 		return nil, err
 	}
-	if ent.broken != nil {
+	switch {
+	case ent.removing:
+		return nil, fmt.Errorf("%s: %w; only Remove works on it", hash, ErrRemovePending)
+	case ent.broken != nil:
 		return nil, fmt.Errorf("%s: %w; only Remove works on it", hash, ErrNotRestored)
 	}
 	return ent, nil
@@ -276,6 +357,7 @@ func (s *Service) startQueuedLocked(ctx context.Context) {
 // poll does what the engine does not announce: it saves the metadata of
 // magnet links, the completion of downloads and the errors that stop
 // torrents, and starts queued torrents when a download finishes or fails. It
+// also deletes the saved rows that Remove could not. It
 // returns when Close is called, after the round it is in. Its calls run on
 // abort, so Close can cancel the round when it stops waiting.
 func (s *Service) poll(interval time.Duration) {
@@ -291,6 +373,7 @@ func (s *Service) poll(interval time.Duration) {
 			s.mu.Lock()
 			s.watchLocked(ctx)
 			s.startQueuedLocked(ctx)
+			s.finishRemovalsLocked(ctx)
 			s.mu.Unlock()
 		}
 	}

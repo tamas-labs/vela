@@ -16,10 +16,16 @@ import (
 // the reason; only Remove works on it. Test for it with errors.Is.
 var ErrNotRestored = errors.New("torrent could not be restored")
 
+// ErrRemovePending means a removed torrent is out of the engine, but its
+// saved row could not be deleted yet. The service reports such a torrent in
+// engine.StateError with the reason and deletes the row later, at the latest
+// at the next start; only Remove works on it. Test for it with errors.Is.
+var ErrRemovePending = errors.New("removal not finished")
+
 // restore puts the saved torrents back in the engine, in their order in the
 // queue, before the poll loop starts. A torrent that cannot be restored is
-// kept in StateError and the others go on. Only a failure to read the store
-// is returned.
+// kept in StateError and the others go on; the removal of a torrent the user
+// removed is finished instead. Only a failure to read the store is returned.
 func (s *Service) restore(ctx context.Context) error {
 	rows, err := s.store.ListTorrents(ctx)
 	if err != nil {
@@ -27,14 +33,82 @@ func (s *Service) restore(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	active, failed := 0, 0
+	active, restored, failed := 0, 0, 0
 	for _, row := range rows {
+		if row.Removing {
+			s.finishRemovalLocked(ctx, row)
+			continue
+		}
 		if err := s.restoreLocked(ctx, row, &active); err != nil {
 			failed++
 			s.notRestoredLocked(ctx, row, err)
+			continue
+		}
+		restored++
+	}
+	s.logger.Info("torrents restored", "count", restored, "queued", len(s.queue), "failed", failed,
+		"removed", len(rows)-restored-failed)
+	return nil
+}
+
+// finishRemovalLocked finishes the removal of a saved torrent that the user
+// removed before the daemon stopped: it is not put back in the engine, its
+// files are deleted if the user asked for that, and its row is deleted. If
+// the row cannot be deleted, the poll loop tries again. The caller holds
+// s.mu.
+func (s *Service) finishRemovalLocked(ctx context.Context, row store.Torrent) {
+	if row.DeleteFiles {
+		if err := s.deleteFilesLocked(ctx, row); err != nil {
+			s.logger.Warn("delete the files of a removed torrent", "hash", row.InfoHash, "name", row.Name, "err", err)
 		}
 	}
-	s.logger.Info("torrents restored", "count", len(rows)-failed, "queued", len(s.queue), "failed", failed)
+	if err := s.store.DeleteTorrent(ctx, row.InfoHash); err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.removePendingLocked(row.InfoHash, row.SavePath, engine.Status{Name: row.Name, AddedAt: row.AddedAt}, err)
+		return
+	}
+	s.logger.Info("removal finished", "hash", row.InfoHash, "name", row.Name)
+}
+
+// deleteFilesLocked deletes the files of a removed torrent, which the engine
+// may not have done before the daemon stopped. Only the engine knows the
+// files, so the torrent goes into it paused, from its saved metainfo, and
+// out again with its files; the save directory is checked first, as Remove
+// checks it. Without metainfo the files are not known and stay. The caller
+// holds s.mu.
+func (s *Service) deleteFilesLocked(ctx context.Context, row store.Torrent) error {
+	if !row.HasMetaInfo {
+		return nil
+	}
+	rel, err := cleanDir(row.SavePath)
+	if err != nil {
+		return err
+	}
+	if _, err := s.checkDir(rel); err != nil {
+		return err
+	}
+	full, err := s.store.GetTorrent(ctx, row.InfoHash)
+	if err != nil {
+		return fmt.Errorf("read the saved metainfo: %w", err)
+	}
+	st, err := s.eng.Add(ctx, engine.AddRequest{
+		Torrent:  full.MetaInfo,
+		SavePath: filepath.Join(s.dir, rel),
+		Paused:   true,
+		AddedAt:  row.AddedAt,
+	})
+	if err != nil {
+		return fmt.Errorf("add to the engine: %w", err)
+	}
+	if st.InfoHash != row.InfoHash {
+		err := fmt.Errorf("the saved metainfo is of another torrent, %s", st.InfoHash)
+		if rerr := s.eng.Remove(ctx, st.InfoHash, false); rerr != nil {
+			err = errors.Join(err, fmt.Errorf("take it out of the engine: %w", rerr))
+		}
+		return err
+	}
+	if err := s.eng.Remove(ctx, row.InfoHash, true); err != nil {
+		return fmt.Errorf("remove torrent: %w", err)
+	}
 	return nil
 }
 

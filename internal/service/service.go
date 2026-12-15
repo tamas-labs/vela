@@ -101,9 +101,13 @@ type entry struct {
 	completed bool   // the completion time
 	lastErr   string // the last error
 
-	// broken is set for a saved torrent that could not be restored: it is
-	// not in the engine, and this is the status reported for it.
+	// broken is set for a saved torrent that could not be restored, or
+	// whose removal has not finished: it is not in the engine, and this is
+	// the status reported for it.
 	broken *engine.Status
+	// removing is set with broken when the torrent is removed but its saved
+	// row is not deleted yet; the poll loop tries again.
+	removing bool
 }
 
 // Source is a torrent to add: exactly one of Magnet and Torrent is set.

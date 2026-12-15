@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,37 +20,62 @@ import (
 // errInjected is the error of the failing store and engine.
 var errInjected = errors.New("injected failure")
 
-// failingStore is a store whose method named fail returns errInjected.
+// failingStore is a store whose method named fail returns errInjected, until
+// healed, if set, is true.
 type failingStore struct {
 	store.Store
-	fail string
+	fail   string
+	healed *atomic.Bool
+}
+
+// fails reports whether the method named method fails.
+func (f failingStore) fails(method string) bool {
+	return f.fail == method && (f.healed == nil || !f.healed.Load())
 }
 
 func (f failingStore) CreateTorrent(ctx context.Context, t store.Torrent) (store.Torrent, error) {
-	if f.fail == "CreateTorrent" {
+	if f.fails("CreateTorrent") {
 		return store.Torrent{}, errInjected
 	}
 	return f.Store.CreateTorrent(ctx, t)
 }
 
 func (f failingStore) SetPaused(ctx context.Context, hash engine.InfoHash, paused bool) error {
-	if f.fail == "SetPaused" {
+	if f.fails("SetPaused") {
 		return errInjected
 	}
 	return f.Store.SetPaused(ctx, hash, paused)
 }
 
+func (f failingStore) SetRemoving(ctx context.Context, hash engine.InfoHash, removing, deleteFiles bool) error {
+	if f.fails("SetRemoving") {
+		return errInjected
+	}
+	return f.Store.SetRemoving(ctx, hash, removing, deleteFiles)
+}
+
+func (f failingStore) DeleteTorrent(ctx context.Context, hash engine.InfoHash) error {
+	if f.fails("DeleteTorrent") {
+		return errInjected
+	}
+	return f.Store.DeleteTorrent(ctx, hash)
+}
+
 func (f failingStore) SetSetting(ctx context.Context, key, value string) error {
-	if f.fail == "SetSetting" {
+	if f.fails("SetSetting") {
 		return errInjected
 	}
 	return f.Store.SetSetting(ctx, key, value)
 }
 
-// failingEngine is the fake engine with failing Pause and Resume, when set.
+// failingEngine is the fake engine with failing Pause, Resume and Remove,
+// when set. With failRemove, Remove fails and keeps the torrent; with
+// failRemoveAfter, it takes the torrent out and then fails, as the real
+// engine does when it cannot delete a file.
 type failingEngine struct {
 	*fake.Engine
-	failPause, failResume bool
+	failPause, failResume       bool
+	failRemove, failRemoveAfter bool
 }
 
 func (f *failingEngine) Pause(ctx context.Context, hash engine.InfoHash) error {
@@ -64,6 +90,19 @@ func (f *failingEngine) Resume(ctx context.Context, hash engine.InfoHash) error 
 		return errInjected
 	}
 	return f.Engine.Resume(ctx, hash)
+}
+
+func (f *failingEngine) Remove(ctx context.Context, hash engine.InfoHash, deleteFiles bool) error {
+	if f.failRemove {
+		return errInjected
+	}
+	if err := f.Engine.Remove(ctx, hash, deleteFiles); err != nil {
+		return err
+	}
+	if f.failRemoveAfter {
+		return errInjected
+	}
+	return nil
 }
 
 // persistentService returns a service on the fake engine and a real store,
