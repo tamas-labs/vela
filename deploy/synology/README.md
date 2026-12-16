@@ -86,9 +86,19 @@ sudo -u vela ./vela        # the defaults are the NAS paths, no config needed
 The log goes to the terminal:
 
 - `starting` with the version and the configuration;
-- then `torrent client started` with the peer port.
+- at the first run only, `api key created; vela apikey show prints it`;
+- then `torrent client started` with the peer port;
+- last, `api listening` with the address of the API.
 
 Ctrl+C stops it with the line `stopped`, and `echo $?` prints `0`.
+
+The mobile app needs the API key. Print it as the `vela` user, so that the files of the database keep their owner, with the same `--config` as the daemon if it has one:
+
+```sh
+sudo -u vela ./vela apikey show
+```
+
+`sudo -u vela ./vela apikey rotate` replaces it; restart the daemon after it, as it reads the key only at startup.
 
 If it stops at once with `listen tcp4 :51413: bind: address already in use`, another program holds the peer port, usually another torrent client such as Download Station. `sudo netstat -tulpn | grep 51413` shows which one. Stop it, or give vela another `PeerPort` in `config.yaml`.
 

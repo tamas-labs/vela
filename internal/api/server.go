@@ -30,6 +30,9 @@ const (
 type Options struct {
 	// Version is the version of the daemon, for /health and /version.
 	Version string
+	// APIKey is the key every request but GET /api/v1/health must send in the
+	// X-API-Key header. Empty lets no such request through.
+	APIKey string
 	// Started is when the daemon started, for the uptime. Zero means when
 	// NewServer is called.
 	Started time.Time
@@ -42,6 +45,7 @@ type Options struct {
 // errNotImplemented.
 type Server struct {
 	version string
+	apiKey  string
 	started time.Time
 	logger  *slog.Logger
 }
@@ -52,7 +56,7 @@ var _ gen.StrictServerInterface = (*Server)(nil)
 
 // NewServer returns a Server.
 func NewServer(opts Options) *Server {
-	s := &Server{version: opts.Version, started: opts.Started, logger: opts.Logger}
+	s := &Server{version: opts.Version, apiKey: opts.APIKey, started: opts.Started, logger: opts.Logger}
 	if s.started.IsZero() {
 		s.started = time.Now()
 	}
@@ -90,9 +94,11 @@ func (s *Server) Handler() http.Handler {
 //  2. logAccess, outside recoverPanic, so that a panic is logged as the 500
 //     it becomes;
 //  3. recoverPanic;
-//  4. limitBody;
-//  5. jsonFallback, which answers an unknown route with a JSON 404 or 405;
-//  6. the generated routing and the strict handlers.
+//  4. requireAPIKey, before the routing and before any body is read: without
+//     the key an unknown route is a 401 as well;
+//  5. limitBody;
+//  6. jsonFallback, which answers an unknown route with a JSON 404 or 405;
+//  7. the generated routing and the strict handlers.
 //
 // A request the generated code cannot bind is answered with 400 (413 for a
 // body too large); an error an endpoint returns, as classify maps it.
@@ -106,7 +112,7 @@ func (s *Server) handler(ssi gen.StrictServerInterface) http.Handler {
 		BaseRouter:       mux,
 		ErrorHandlerFunc: s.requestError,
 	})
-	return withRequestID(s.logAccess(s.recoverPanic(s.limitBody(jsonFallback(mux)))))
+	return withRequestID(s.logAccess(s.recoverPanic(s.requireAPIKey(s.limitBody(jsonFallback(mux))))))
 }
 
 // uptime returns the whole seconds since the daemon started.

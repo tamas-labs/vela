@@ -43,8 +43,8 @@ func TestMain(m *testing.M) {
 
 // testEnv returns a valid environment with the directories in a temporary
 // directory (the download root exists, the data directory does not yet), a
-// free peer port, a free API port on the loopback and no DHT (no network
-// traffic), plus the extra variables.
+// free peer port, a free API port on the loopback, the API key testAPIKey and
+// no DHT (no network traffic), plus the extra variables.
 func testEnv(t *testing.T, extra map[string]string) map[string]string {
 	t.Helper()
 	root := t.TempDir()
@@ -57,6 +57,7 @@ func testEnv(t *testing.T, extra map[string]string) map[string]string {
 		"VELA_PEER_PORT":    strconv.Itoa(freePort(t)),
 		"VELA_LISTEN_ADDR":  "127.0.0.1:" + strconv.Itoa(freePort(t)),
 		"VELA_DHT":          "false",
+		"VELA_API_KEY":      testAPIKey,
 	}
 	maps.Copy(vars, extra)
 	return vars

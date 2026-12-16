@@ -50,9 +50,22 @@ At startup the daemon first opens its own database, `vela.db` in `DataDir` (SQLi
 
 Last, the daemon puts the saved torrents back, in their order, with the save directories, the time they were added and the pauses they had. A torrent with saved metainfo needs no peer for its metadata. A completed torrent seeds at once, without checking its data again; if its files are gone from the disk, it stops with the error "files are missing", and nothing is downloaded until it is resumed. A saved torrent that cannot be restored (for example because its save directory is now a symbolic link) is reported with an error, and the others still start.
 
-Then the REST API listens on `ListenAddr` (`api listening` in the log); if the address is taken, the daemon closes what it started and does not start. `GET /api/v1/health` answers without an API key, e.g. `curl http://nas.local:8090/api/v1/health`. The API is described in [api/openapi.yaml](api/openapi.yaml). Every response carries an `X-Request-ID` (the one the request sent, if it is at most 64 letters, digits, `-`, `_` or `.`), which is also in the log lines of the request. The access log has a line per request with the method, path, status, duration and size, never a header or the query: successes at debug level, so that an app polling every second does not fill the log, client errors at info and server errors at warn. A JSON request body may be at most 64 KiB, a multipart one 10 MiB; a larger one gets a 413.
+Then the REST API listens on `ListenAddr` (`api listening` in the log); if the address is taken, the daemon closes what it started and does not start. `GET /api/v1/health` answers without an API key, e.g. `curl http://nas.local:8090/api/v1/health`; every other request needs it, see [API key](#api-key). The API is described in [api/openapi.yaml](api/openapi.yaml). Every response carries an `X-Request-ID` (the one the request sent, if it is at most 64 letters, digits, `-`, `_` or `.`), which is also in the log lines of the request. The access log has a line per request with the method, path, status, duration and size, never a header or the query: successes at debug level, so that an app polling every second does not fill the log, client errors at info and server errors at warn. A JSON request body may be at most 64 KiB, a multipart one 10 MiB; a larger one gets a 413.
 
 On SIGTERM or Ctrl+C the daemon stops in order. The API stops taking connections and the service takes no new operations; the daemon waits up to 10 seconds in all for the running requests and operations, then closes the connections and cancels the operations still running. Then it closes the torrent client, which saves which pieces are complete, and last the database, writing its write-ahead log back into `vela.db`. The `stopped` log line gives how long the shutdown took. After a crash (for example `kill -9`) the daemon starts again where it was: the database is in WAL mode, and the torrent client writes the data of completed pieces to the disk and records them about every second, so at most the pieces of the last second or so are downloaded again.
+
+### API key
+
+Every request except `GET /api/v1/health` sends the API key in the `X-API-Key` header, e.g. `curl -H "X-API-Key: $(./vela apikey show)" http://nas.local:8090/api/v1/version`. A missing or wrong key gets a 401 with the error code `unauthorized`. Without the key an unknown route or method is a 401 too, not a 404 or 405, so that the routes cannot be probed.
+
+The key is the `APIKey` field of the configuration (`VELA_API_KEY`), if set: at least 16 visible ASCII characters. If it is not set, the daemon generates one at its first start (32 random bytes, base64url, 43 characters), keeps it in its database and logs only that it made one. The key never goes in a log line.
+
+```sh
+./vela apikey show     # prints the key, and nothing else on stdout
+./vela apikey rotate   # replaces it with a new one and prints that
+```
+
+Both take `-config` like the daemon and open only its database, not the torrent client, so they work while the daemon runs. Run them as the user the daemon runs as (on the NAS `sudo -u vela ./vela apikey show`), so that the files of the database keep their owner. `show` before the first start makes the key the daemon then uses. `rotate` refuses a key set in the configuration: change it there. The daemon reads the key once, at startup: after a `rotate`, restart it; until then it accepts the old key and not the new one.
 
 ### Trying downloads without the API
 
@@ -83,6 +96,7 @@ Every field is optional. Order of precedence: built-in defaults < the YAML file 
 | Field | Environment variable | Default | Meaning |
 | --- | --- | --- | --- |
 | `ListenAddr` | `VELA_LISTEN_ADDR` | `:8090` | host:port of the REST API |
+| `APIKey` | `VELA_API_KEY` | empty | key of the API, at least 16 visible ASCII characters; empty: generated at the first start and kept in the database, see [API key](#api-key); the startup log says only `set` or `unset` |
 | `DataDir` | `VELA_DATA_DIR` | `/volume1/apps/vela/data` | the daemon's own state |
 | `DownloadDir` | `VELA_DOWNLOAD_DIR` | `/volume1/downloads` | root directory of the downloads |
 | `LogLevel` | `VELA_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |

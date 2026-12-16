@@ -54,17 +54,19 @@ MaxConnsPerTorrent: 40
 		"VELA_MAX_CONNS_PER_TORRENT": "10",
 		"VELA_MAX_ACTIVE_DOWNLOADS":  "5",
 		"VELA_DHT":                   "false",
+		"VELA_API_KEY":               "env-key-0123456789",
 	}))
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
 
 	want := Config{
-		ListenAddr:  "127.0.0.1:9000",   // file over default
-		DataDir:     Defaults().DataDir, // default
-		DownloadDir: "/srv/downloads",   // env over default
-		LogLevel:    "warn",             // env over file
-		LogFormat:   "json",             // empty env leaves the file value
+		ListenAddr:  "127.0.0.1:9000",     // file over default
+		APIKey:      "env-key-0123456789", // env over default
+		DataDir:     Defaults().DataDir,   // default
+		DownloadDir: "/srv/downloads",     // env over default
+		LogLevel:    "warn",               // env over file
+		LogFormat:   "json",               // empty env leaves the file value
 
 		PeerPort:           6881,  // env over default
 		MaxConnsPerTorrent: 10,    // env over file
@@ -165,6 +167,16 @@ func TestLoadInvalid(t *testing.T) {
 			name:    "MaxActiveDownloads below 1",
 			file:    "MaxActiveDownloads: 0\n",
 			wantErr: []string{"MaxActiveDownloads 0 is invalid, want at least 1"},
+		},
+		{
+			name:    "APIKey too short",
+			env:     map[string]string{"VELA_API_KEY": "short-key"},
+			wantErr: []string{"APIKey is too short, want at least 16 characters"},
+		},
+		{
+			name:    "APIKey with a space",
+			file:    "APIKey: \"with a space 0123456789\"\n",
+			wantErr: []string{"APIKey has a character other than visible ASCII"},
 		},
 		{
 			name:    "DHT is not a boolean in the file",
@@ -413,18 +425,21 @@ func TestEveryFieldHasEnvVar(t *testing.T) {
 	}
 }
 
-// upperSnake turns ListenAddr into LISTEN_ADDR and keeps an acronym such as
-// DHT together.
+// upperSnake turns ListenAddr into LISTEN_ADDR, keeps an acronym such as DHT
+// together, and ends one before the next word: APIKey is API_KEY.
 func upperSnake(s string) string {
+	isUpper := func(c byte) bool { return c >= 'A' && c <= 'Z' }
 	var b strings.Builder
-	prevLower := false
-	for _, r := range s {
-		upper := r >= 'A' && r <= 'Z'
-		if upper && prevLower {
-			b.WriteByte('_')
+	for i := range len(s) {
+		c := s[i]
+		if i > 0 && isUpper(c) {
+			prevLower := !isUpper(s[i-1])
+			acronymEnd := isUpper(s[i-1]) && i+1 < len(s) && !isUpper(s[i+1])
+			if prevLower || acronymEnd {
+				b.WriteByte('_')
+			}
 		}
-		b.WriteRune(r)
-		prevLower = !upper
+		b.WriteByte(c)
 	}
 	return strings.ToUpper(b.String())
 }
@@ -434,6 +449,8 @@ func TestUpperSnake(t *testing.T) {
 		"ListenAddr":         "LISTEN_ADDR",
 		"MaxConnsPerTorrent": "MAX_CONNS_PER_TORRENT",
 		"DHT":                "DHT",
+		"APIKey":             "API_KEY",
+		"PeerPort":           "PEER_PORT",
 	} {
 		if got := upperSnake(in); got != want {
 			t.Errorf("upperSnake(%q) = %q, want %q", in, got, want)
@@ -470,6 +487,36 @@ func TestLogValueHasEveryField(t *testing.T) {
 	for i, f := range fields {
 		if attrs[i].Key != f.Name {
 			t.Errorf("attribute %d is %s, want %s", i, attrs[i].Key, f.Name)
+		}
+	}
+}
+
+// TestLogValueHidesAPIKey checks that the startup line tells only whether the
+// API key is set, and that a validation error does not show it either.
+func TestLogValueHidesAPIKey(t *testing.T) {
+	const key = "secret-key-0123456789"
+	for _, tc := range []struct {
+		key, want string
+	}{
+		{"", "unset"},
+		{key, "set"},
+	} {
+		cfg := Defaults()
+		cfg.APIKey = tc.key
+		var buf strings.Builder
+		cfg.NewLogger(&buf).Info("starting", "config", cfg)
+		if !strings.Contains(buf.String(), "config.APIKey="+tc.want) {
+			t.Errorf("log line %q, want config.APIKey=%s", buf.String(), tc.want)
+		}
+		if tc.key != "" && strings.Contains(buf.String(), tc.key) {
+			t.Errorf("log line %q shows the API key", buf.String())
+		}
+	}
+
+	for _, bad := range []string{"secret-short", "secret with a space"} {
+		_, err := Load("", env(map[string]string{"VELA_API_KEY": bad}))
+		if err == nil || strings.Contains(err.Error(), bad) {
+			t.Errorf("Load() with APIKey %q: error = %v, want one that does not show the key", bad, err)
 		}
 	}
 }

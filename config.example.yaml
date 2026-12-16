@@ -9,6 +9,12 @@
 # host:port of the REST API. Env: VELA_LISTEN_ADDR
 ListenAddr: ":8090"
 
+# Key of the API, sent in the X-API-Key header; at least 16 visible ASCII
+# characters. Empty: the daemon generates one at the first start and keeps it
+# in its database (vela apikey show prints it, vela apikey rotate replaces it).
+# Env: VELA_API_KEY
+APIKey: ""
+
 # The daemon's own state. Created if missing. Env: VELA_DATA_DIR
 DataDir: /volume1/apps/vela/data
 

@@ -11,7 +11,8 @@ info:
     Conventions:
 
     - Every request except `GET /api/v1/health` needs the API key in the
-      `X-API-Key` header.
+      `X-API-Key` header. Without it every other request is answered with 401,
+      an unknown route or method too, so that the routes cannot be probed.
     - Field names are camelCase. Times are RFC 3339 in UTC, sizes are in bytes,
       rates in bytes per second.
     - A torrent is identified by its info hash: 40 hexadecimal digits, in

@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"log/slog"
 	"mime"
 	"net/http"
@@ -144,6 +146,34 @@ func (s *Server) recoverPanic(next http.Handler) http.Handler {
 			writeError(sw, internalError.status, internalError.code, internalError.message)
 		}()
 		next.ServeHTTP(sw, r)
+	})
+}
+
+// healthPath is the one route that needs no API key.
+const healthPath = "/api/v1/health"
+
+// requireAPIKey answers a request with a 401 unless its X-API-Key header
+// holds the API key; GET and HEAD of healthPath pass without it. It sits in
+// front of the routing, so without the key an unknown route or method is a
+// 401 too, not a 404 or 405, and the routes cannot be probed. The 401 has no
+// WWW-Authenticate header: the key is not an HTTP authentication scheme.
+//
+// The keys are compared through their SHA-256 sums in constant time, so the
+// time of the comparison tells neither the key nor its length. An empty API
+// key lets no request through.
+func (s *Server) requireAPIKey(next http.Handler) http.Handler {
+	want := sha256.Sum256([]byte(s.apiKey))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == healthPath && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		got := sha256.Sum256([]byte(r.Header.Get("X-API-Key")))
+		if s.apiKey == "" || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
+			writeError(w, http.StatusUnauthorized, gen.ErrorCodeUnauthorized, "missing or wrong API key")
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 
