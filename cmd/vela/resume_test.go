@@ -215,11 +215,13 @@ func waitDaemonExit(t *testing.T, cmd *exec.Cmd, log *daemonLog) int {
 func TestResumeAfterStop(t *testing.T) {
 	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL} {
 		t.Run(sig.String(), func(t *testing.T) {
+			// The server starts after seed.data is set: its goroutines read it.
 			seed := &webseed{}
-			srv := httptest.NewServer(seed)
+			srv := httptest.NewUnstartedServer(seed)
 			t.Cleanup(srv.Close)
-			data, torrentFile, info := resumeTorrent(t, srv.URL)
+			data, torrentFile, info := resumeTorrent(t, "http://"+srv.Listener.Addr().String())
 			seed.data = data
+			srv.Start()
 
 			vars := testEnv(t, nil)
 			dataDir, downloadDir := vars["VELA_DATA_DIR"], vars["VELA_DOWNLOAD_DIR"]
