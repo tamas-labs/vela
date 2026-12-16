@@ -52,19 +52,41 @@ func main() {
 	}
 }
 
+// configUsage is the usage of the -config flag, the same for the daemon and
+// the commands.
+const configUsage = "path to the YAML config `file` (optional; VELA_ environment variables override it)"
+
+// usage is the start of the help text, before the flags of the daemon.
+const usage = `Usage:
+  vela [-config file]                 run the daemon
+  vela apikey show [-config file]     print the API key
+  vela apikey rotate [-config file]   replace the API key; restart the daemon after it
+  vela -version                       print the version
+
+Flags of the daemon:
+`
+
 // run starts the daemon and blocks until ctx is cancelled (SIGINT or SIGTERM
-// in main). Logs go to stderr.
+// in main), or runs the command in args. Logs go to stderr.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv config.LookupEnvFunc) error {
+	if len(args) > 0 && args[0] == "apikey" {
+		return runAPIKey(ctx, args[1:], stdout, stderr, lookupEnv)
+	}
+
 	started := time.Now()
 	fs := flag.NewFlagSet("vela", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprint(fs.Output(), usage) //nolint:errcheck // nothing to do if the help cannot be written
+		fs.PrintDefaults()
+	}
 	showVersion := fs.Bool("version", false, "print the version and exit")
-	configPath := fs.String("config", "", "path to the YAML config `file` (optional; VELA_ environment variables override it)")
+	configPath := fs.String("config", "", configUsage)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
-		return fmt.Errorf("unexpected arguments: %q", fs.Args())
+		return fmt.Errorf("unexpected arguments: %q; see vela -help", fs.Args())
 	}
 
 	if *showVersion {
@@ -95,6 +117,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 		return fmt.Errorf("database: %w", err)
 	}
 
+	// The key is read once: after vela apikey rotate the daemon goes on with
+	// the old one until it is restarted, and no request reads the database
+	// for it.
+	apiKey, created, err := service.APIKey(startCtx, db, cfg.APIKey)
+	if err != nil {
+		return errors.Join(fmt.Errorf("api key: %w", err), closeDB(db))
+	}
+	if created {
+		logger.Info("api key created; vela apikey show prints it", "component", "api")
+	}
+
 	eng, err := anacrolix.New(startCtx, anacrolix.Options{
 		DataDir:            cfg.DataDir,
 		DownloadDir:        cfg.DownloadDir,
@@ -119,7 +152,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 	// The API comes last, once there is a service behind it. A port in use
 	// stops the daemon.
 	apiLogger := logger.With("component", "api")
-	srv := api.NewServer(api.Options{Version: version, Started: started, Logger: apiLogger}).HTTPServer(cfg.ListenAddr)
+	srv := api.NewServer(api.Options{Version: version, APIKey: apiKey, Started: started, Logger: apiLogger}).HTTPServer(cfg.ListenAddr)
 	var lc net.ListenConfig
 	ln, err := lc.Listen(startCtx, "tcp", cfg.ListenAddr)
 	if err != nil {

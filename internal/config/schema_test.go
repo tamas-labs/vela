@@ -145,6 +145,7 @@ func TestSchemaRejectsInvalid(t *testing.T) {
 		"PeerPort text": "PeerPort: \"51413\"\n",
 		"no conns":      "MaxConnsPerTorrent: 0\n",
 		"DHT string":    "DHT: \"yes\"\n",
+		"short APIKey":  "APIKey: short\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := sch.Validate(yamlValue(t, content)); err == nil {
@@ -170,6 +171,25 @@ func TestSchemaListenAddrMatchesCode(t *testing.T) {
 			schemaOK := sch.Validate(map[string]any{"ListenAddr": addr}) == nil
 			if codeOK != schemaOK {
 				t.Errorf("Validate accepts %q: %v, the schema: %v", addr, codeOK, schemaOK)
+			}
+		})
+	}
+}
+
+// TestSchemaAPIKeyMatchesCode checks that the schema's APIKey pattern accepts
+// exactly the keys that Validate accepts.
+func TestSchemaAPIKeyMatchesCode(t *testing.T) {
+	sch := compileSchema(t)
+	for _, key := range []string{
+		"", "0123456789abcde", "0123456789abcdef", "Zm9vYmFyYmF6cXV4cXV1eA-_",
+		"!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", "0123456789 abcdef", "0123456789abcdef\t",
+		"0123456789abcdef\n", "árvíztűrő-tükörfúrógép", "0123456789abcdef\x7f",
+	} {
+		t.Run(key, func(t *testing.T) {
+			codeOK := validateAPIKey(key) == nil
+			schemaOK := sch.Validate(map[string]any{"APIKey": key}) == nil
+			if codeOK != schemaOK {
+				t.Errorf("Validate accepts %q: %v, the schema: %v", key, codeOK, schemaOK)
 			}
 		})
 	}

@@ -40,8 +40,11 @@ func (b *logBuffer) String() string {
 }
 
 // newTestServer returns a Server that logs everything, from debug level, into
-// the returned buffer.
+// the returned buffer. Its API key is testAPIKey unless opts sets one.
 func newTestServer(opts Options) (*Server, *logBuffer) {
+	if opts.APIKey == "" {
+		opts.APIKey = testAPIKey
+	}
 	var log logBuffer
 	opts.Logger = slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	return NewServer(opts), &log
@@ -80,7 +83,7 @@ func TestHealthAndVersion(t *testing.T) {
 	}
 
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/version", nil)
-	req.Header.Set("X-API-Key", "key")
+	req.Header.Set("X-API-Key", testAPIKey)
 	rec = c.serve(t, h, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("version: status = %d, want 200", rec.Code)
@@ -106,7 +109,7 @@ func TestAPIVersionMatchesSpec(t *testing.T) {
 }
 
 func TestUnknownRouteIsJSON(t *testing.T) {
-	h := NewServer(Options{}).Handler()
+	h := NewServer(Options{APIKey: testAPIKey}).Handler()
 	for _, tc := range []struct {
 		method, target string
 		status         int
@@ -120,8 +123,10 @@ func TestUnknownRouteIsJSON(t *testing.T) {
 		{http.MethodPut, "/api/v1/torrents/" + testHash, http.StatusMethodNotAllowed, gen.ErrorCodeMethodNotAllowed, "DELETE, GET, HEAD"},
 	} {
 		t.Run(tc.method+" "+tc.target, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.target, nil)
+			req.Header.Set("X-API-Key", testAPIKey)
 			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.target, nil))
+			h.ServeHTTP(rec, req)
 			if rec.Code != tc.status {
 				t.Fatalf("status = %d, want %d; body: %s", rec.Code, tc.status, rec.Body)
 			}
@@ -170,8 +175,10 @@ func TestPanicIsJSON500(t *testing.T) {
 	}
 
 	// The server goes on.
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/version", nil)
+	req.Header.Set("X-API-Key", testAPIKey)
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/version", nil))
+	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Errorf("after the panic: status = %d, want 200", rec.Code)
 	}
@@ -211,7 +218,7 @@ func TestErrAbortHandlerPassesThrough(t *testing.T) {
 
 func TestBodyLimit(t *testing.T) {
 	c := newContract(t)
-	h := NewServer(Options{}).Handler()
+	h := NewServer(Options{APIKey: testAPIKey}).Handler()
 
 	magnet := `{"magnet":"magnet:?xt=urn:btih:` + testHash + `"}`
 	bigJSON := `{"magnet":"` + strings.Repeat("a", maxJSONBody) + `"}`
@@ -252,7 +259,7 @@ func TestBodyLimit(t *testing.T) {
 				req.ContentLength = -1
 			}
 			req.Header.Set("Content-Type", tc.ctype)
-			req.Header.Set("X-API-Key", "key")
+			req.Header.Set("X-API-Key", testAPIKey)
 			var rec *httptest.ResponseRecorder
 			if tc.want == http.StatusNotImplemented {
 				// The stub answers 501, which the spec does not know.
@@ -307,18 +314,20 @@ func TestRequestID(t *testing.T) {
 }
 
 func TestAccessLog(t *testing.T) {
-	s, log := newTestServer(Options{})
+	const key = "secret-api-key-value"
+	s, log := newTestServer(Options{APIKey: key})
 	h := s.Handler()
 
-	const key = "secret-api-key-value"
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/version?token="+key, nil)
 	req.Header.Set("X-API-Key", key)
 	req.Header.Set("X-Request-ID", "log-1")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/nothing", nil)
+	req.Header.Set("X-API-Key", key)
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/nothing", nil))
+	h.ServeHTTP(rec, req)
 
 	out := log.String()
 	want := `level=DEBUG msg=request request_id=log-1 method=GET path=/api/v1/version status=200 duration=`
@@ -374,7 +383,7 @@ func TestInternalErrorHidesDetails(t *testing.T) {
 	c := newContract(t)
 	s, log := newTestServer(Options{})
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/version", nil)
-	req.Header.Set("X-API-Key", "key")
+	req.Header.Set("X-API-Key", testAPIKey)
 	req.Header.Set("X-Request-ID", "fail-1")
 	rec := c.serve(t, s.handler(failServer{s}), req)
 	if rec.Code != http.StatusInternalServerError {
@@ -390,7 +399,7 @@ func TestInternalErrorHidesDetails(t *testing.T) {
 }
 
 func TestHTTPServerTimeouts(t *testing.T) {
-	srv := NewServer(Options{}).HTTPServer(":8090")
+	srv := NewServer(Options{APIKey: testAPIKey}).HTTPServer(":8090")
 	if srv.Addr != ":8090" || srv.ReadHeaderTimeout != 5*time.Second || srv.ReadTimeout != 60*time.Second ||
 		srv.WriteTimeout != 30*time.Second || srv.IdleTimeout != 120*time.Second {
 		t.Errorf("server = addr %q, timeouts %v %v %v %v; want :8090, 5s 60s 30s 120s",

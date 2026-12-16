@@ -13,6 +13,12 @@
       "default": ":8090",
       "examples": [":8090", "127.0.0.1:8090"]
     },
+    "APIKey": {
+      "description": "Key that every API request except /api/v1/health sends in the X-API-Key header: at least 16 visible ASCII characters, no spaces. Leave it empty to have the daemon generate one at the first start and keep it in its database; vela apikey show prints it, vela apikey rotate replaces it. A key set here is not kept in the database and cannot be rotated. Env: VELA_API_KEY.",
+      "type": "string",
+      "pattern": "^([!-~]{16,})?$",
+      "default": ""
+    },
     "DataDir": {
       "description": "Directory of the daemon's own state (database, piece completion). Created if missing; must be writable. Env: VELA_DATA_DIR.",
       "type": "string",

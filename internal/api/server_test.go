@@ -73,7 +73,7 @@ func TestStubNotImplemented(t *testing.T) {
 		"GET /api/v1/health",
 		"GET /api/v1/version",
 	}
-	h := NewServer(Options{}).Handler()
+	h := NewServer(Options{APIKey: testAPIKey}).Handler()
 	for _, op := range operations(t) {
 		if slices.Contains(implemented, op.method+" "+op.path) {
 			continue
@@ -84,6 +84,7 @@ func TestStubNotImplemented(t *testing.T) {
 				req = httptest.NewRequest(op.method, op.path, strings.NewReader(`{"magnet":"magnet:?xt=urn:btih:`+testHash+`"}`))
 				req.Header.Set("Content-Type", "application/json")
 			}
+			req.Header.Set("X-API-Key", testAPIKey)
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
 
@@ -109,8 +110,8 @@ func TestStubNotImplemented(t *testing.T) {
 func TestBindErrorIsJSON(t *testing.T) {
 	c := newContract(t)
 	req := httptest.NewRequest(http.MethodDelete, "/api/v1/torrents/"+testHash+"?deleteFiles=maybe", nil)
-	req.Header.Set("X-API-Key", "key")
-	rec := c.serve(t, NewServer(Options{}).Handler(), req)
+	req.Header.Set("X-API-Key", testAPIKey)
+	rec := c.serve(t, NewServer(Options{APIKey: testAPIKey}).Handler(), req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400; body: %s", rec.Code, rec.Body)
 	}
@@ -160,7 +161,7 @@ func (torrentServer) GetTorrent(_ context.Context, req gen.GetTorrentRequestObje
 // pass the contract check.
 func TestContractAccepts(t *testing.T) {
 	c := newContract(t)
-	s := NewServer(Options{})
+	s := NewServer(Options{APIKey: testAPIKey})
 	h := s.handler(torrentServer{s})
 	for _, tc := range []struct {
 		id   string
@@ -170,7 +171,7 @@ func TestContractAccepts(t *testing.T) {
 		{strings.Repeat("0", 40), http.StatusNotFound},
 	} {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/torrents/"+tc.id, nil)
-		req.Header.Set("X-API-Key", "key")
+		req.Header.Set("X-API-Key", testAPIKey)
 		if rec := c.serve(t, h, req); rec.Code != tc.want {
 			t.Errorf("GET %s: status = %d, want %d", tc.id, rec.Code, tc.want)
 		}
@@ -211,7 +212,7 @@ func TestContractAdd(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/torrents", strings.NewReader(tc.body))
 			req.Header.Set("Content-Type", tc.ctype)
-			req.Header.Set("X-API-Key", "key")
+			req.Header.Set("X-API-Key", testAPIKey)
 			rec := httptest.NewRecorder()
 			rec.Header().Set("Content-Type", "application/json")
 			if tc.location {
@@ -259,7 +260,7 @@ func TestContractRejects(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, tc.target, nil)
 			if tc.key {
-				req.Header.Set("X-API-Key", "key")
+				req.Header.Set("X-API-Key", testAPIKey)
 			}
 			rec := httptest.NewRecorder()
 			rec.Header().Set("Content-Type", tc.ctype)

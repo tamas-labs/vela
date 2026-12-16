@@ -21,6 +21,10 @@ import (
 type Config struct {
 	// ListenAddr is the host:port the REST API listens on.
 	ListenAddr string `yaml:"ListenAddr"`
+	// APIKey is the key that every API request but /health must send in the
+	// X-API-Key header. Empty means the key generated at the first start and
+	// kept in the database; see vela apikey show.
+	APIKey string `yaml:"APIKey"`
 	// DataDir holds the daemon's own state (database, piece completion).
 	DataDir string `yaml:"DataDir"`
 	// DownloadDir is the root that every download is saved under.
@@ -74,6 +78,7 @@ type envVar struct {
 func envVars(c *Config) []envVar {
 	return []envVar{
 		{"VELA_LISTEN_ADDR", &c.ListenAddr},
+		{"VELA_API_KEY", &c.APIKey},
 		{"VELA_DATA_DIR", &c.DataDir},
 		{"VELA_DOWNLOAD_DIR", &c.DownloadDir},
 		{"VELA_LOG_LEVEL", &c.LogLevel},
@@ -169,6 +174,9 @@ func (c Config) Validate() error {
 	if err := validateListenAddr(c.ListenAddr); err != nil {
 		errs = append(errs, err)
 	}
+	if err := validateAPIKey(c.APIKey); err != nil {
+		errs = append(errs, err)
+	}
 	if c.DataDir == "" {
 		errs = append(errs, errors.New("DataDir is empty"))
 	}
@@ -200,6 +208,27 @@ func validateListenAddr(addr string) error {
 	}
 	if _, err := strconv.ParseUint(port, 10, 16); err != nil {
 		return fmt.Errorf("ListenAddr %q has an invalid port %q", addr, port)
+	}
+	return nil
+}
+
+// minAPIKeyLen is the shortest API key accepted from the configuration.
+const minAPIKeyLen = 16
+
+// validateAPIKey accepts an empty key (one is generated) or one of at least
+// minAPIKeyLen visible ASCII characters, which an HTTP header carries as it
+// is. The error does not show the key: it would end up in a log.
+func validateAPIKey(key string) error {
+	if key == "" {
+		return nil
+	}
+	if len(key) < minAPIKeyLen {
+		return fmt.Errorf("APIKey is too short, want at least %d characters", minAPIKeyLen)
+	}
+	for _, c := range []byte(key) {
+		if c < '!' || c > '~' {
+			return errors.New("APIKey has a character other than visible ASCII (no spaces)")
+		}
 	}
 	return nil
 }
@@ -277,11 +306,16 @@ func checkWritable(dir string) error {
 	return nil
 }
 
-// LogValue logs the configuration as a group. Secrets added later must be
-// redacted here.
+// LogValue logs the configuration as a group. Secrets are redacted: of the
+// API key it tells only whether it is set.
 func (c Config) LogValue() slog.Value {
+	apiKey := "unset"
+	if c.APIKey != "" {
+		apiKey = "set"
+	}
 	return slog.GroupValue(
 		slog.String("ListenAddr", c.ListenAddr),
+		slog.String("APIKey", apiKey),
 		slog.String("DataDir", c.DataDir),
 		slog.String("DownloadDir", c.DownloadDir),
 		slog.String("LogLevel", c.LogLevel),
