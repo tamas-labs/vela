@@ -33,6 +33,9 @@ type Options struct {
 	// APIKey is the key every request but GET /api/v1/health must send in the
 	// X-API-Key header. Empty lets no such request through.
 	APIKey string
+	// Torrents serves the endpoints of the torrents. Every server but one in
+	// a test of other endpoints needs it.
+	Torrents Torrents
 	// Started is when the daemon started, for the uptime. Zero means when
 	// NewServer is called.
 	Started time.Time
@@ -44,10 +47,11 @@ type Options struct {
 // server interface generated from it. The endpoints not written yet return
 // errNotImplemented.
 type Server struct {
-	version string
-	apiKey  string
-	started time.Time
-	logger  *slog.Logger
+	version  string
+	apiKey   string
+	torrents Torrents
+	started  time.Time
+	logger   *slog.Logger
 }
 
 // The compiler checks that Server implements every endpoint of the spec, with
@@ -56,7 +60,7 @@ var _ gen.StrictServerInterface = (*Server)(nil)
 
 // NewServer returns a Server.
 func NewServer(opts Options) *Server {
-	s := &Server{version: opts.Version, apiKey: opts.APIKey, started: opts.Started, logger: opts.Logger}
+	s := &Server{version: opts.Version, apiKey: opts.APIKey, torrents: opts.Torrents, started: opts.Started, logger: opts.Logger}
 	if s.started.IsZero() {
 		s.started = time.Now()
 	}
@@ -134,28 +138,13 @@ func (s *Server) GetVersion(context.Context, gen.GetVersionRequestObject) (gen.G
 	return gen.GetVersion200JSONResponse{Version: s.version, ApiVersion: APIVersion}, nil
 }
 
-// ListTorrents lists the torrents in the order of the queue.
-func (s *Server) ListTorrents(context.Context, gen.ListTorrentsRequestObject) (gen.ListTorrentsResponseObject, error) {
-	return nil, errNotImplemented
-}
-
 // AddTorrent adds a torrent from a magnet link or a .torrent file.
 func (s *Server) AddTorrent(context.Context, gen.AddTorrentRequestObject) (gen.AddTorrentResponseObject, error) {
 	return nil, errNotImplemented
 }
 
-// GetTorrent returns a torrent.
-func (s *Server) GetTorrent(context.Context, gen.GetTorrentRequestObject) (gen.GetTorrentResponseObject, error) {
-	return nil, errNotImplemented
-}
-
 // DeleteTorrent removes a torrent, and its files if asked.
 func (s *Server) DeleteTorrent(context.Context, gen.DeleteTorrentRequestObject) (gen.DeleteTorrentResponseObject, error) {
-	return nil, errNotImplemented
-}
-
-// ListTorrentFiles lists the files of a torrent.
-func (s *Server) ListTorrentFiles(context.Context, gen.ListTorrentFilesRequestObject) (gen.ListTorrentFilesResponseObject, error) {
 	return nil, errNotImplemented
 }
 

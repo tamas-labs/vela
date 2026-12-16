@@ -1,17 +1,49 @@
 package anacrolix
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/anacrolix/torrent/metainfo"
 	"github.com/anacrolix/torrent/storage"
 
 	"github.com/tamas-labs/vela/internal/engine"
 )
+
+// Files returns the files of the torrent without the padding files (BEP 47),
+// which the storage does not write either. Until the metadata is there the
+// list is empty: the client sets up the files after the info, and GotInfo is
+// closed only then.
+func (e *Engine) Files(ctx context.Context, hash engine.InfoHash) ([]engine.File, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	e.mu.Lock()
+	ent, err := e.lookupLocked(hash)
+	e.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	select {
+	case <-ent.t.GotInfo():
+	default:
+		return []engine.File{}, nil
+	}
+	files := ent.t.Files()
+	list := make([]engine.File, 0, len(files))
+	for _, f := range files {
+		if strings.ContainsRune(f.FileInfo().Attr, 'p') {
+			continue
+		}
+		list = append(list, engine.File{Path: f.Path(), Size: f.Length(), BytesCompleted: f.BytesCompleted()})
+	}
+	return list, nil
+}
 
 // missingFiles checks that every file of info is under savePath with at
 // least its length, under its own name or, if the storage has not renamed it

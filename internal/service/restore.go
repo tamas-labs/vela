@@ -63,7 +63,7 @@ func (s *Service) finishRemovalLocked(ctx context.Context, row store.Torrent) {
 		}
 	}
 	if err := s.store.DeleteTorrent(ctx, row.InfoHash); err != nil && !errors.Is(err, store.ErrNotFound) {
-		s.removePendingLocked(row.InfoHash, row.SavePath, engine.Status{Name: row.Name, AddedAt: row.AddedAt}, err)
+		s.removePendingLocked(row.InfoHash, savedEntry(row), engine.Status{Name: row.Name, AddedAt: row.AddedAt}, err)
 		return
 	}
 	s.logger.Info("removal finished", "hash", row.InfoHash, "name", row.Name)
@@ -158,13 +158,9 @@ func (s *Service) restoreLocked(ctx context.Context, row store.Torrent, active *
 		return err
 	}
 
-	ent := &entry{
-		dir:       slashDir(rel),
-		paused:    row.Paused,
-		hasMeta:   row.HasMetaInfo,
-		completed: completed,
-		lastErr:   row.LastError,
-	}
+	ent := savedEntry(row)
+	ent.dir = slashDir(rel)
+	ent.hasMeta = row.HasMetaInfo
 	s.torrents[row.InfoHash] = ent
 	if row.Paused || completed {
 		return nil
@@ -189,6 +185,19 @@ func (s *Service) restoreLocked(ctx context.Context, row store.Torrent, active *
 	return nil
 }
 
+// savedEntry returns the entry of a saved torrent with what the store keeps
+// of it: the place in the order, the pause, the completion and the last
+// error.
+func savedEntry(row store.Torrent) *entry {
+	return &entry{
+		dir:         row.SavePath,
+		queuePos:    row.QueuePos,
+		paused:      row.Paused,
+		completedAt: row.CompletedAt,
+		lastErr:     row.LastError,
+	}
+}
+
 // queueLocked puts a torrent that is paused in the engine at the end of the
 // queue. The caller holds mu too.
 func (s *Service) queueLocked(hash engine.InfoHash, name string) {
@@ -203,16 +212,13 @@ func (s *Service) queueLocked(hash engine.InfoHash, name string) {
 func (s *Service) notRestoredLocked(ctx context.Context, row store.Torrent, err error) {
 	reason := fmt.Errorf("%w: %w", ErrNotRestored, err).Error()
 	s.logger.Error("torrent not restored", "hash", row.InfoHash, "name", row.Name, "err", err)
-	ent := &entry{
-		dir:     row.SavePath,
-		lastErr: row.LastError,
-		broken: &engine.Status{
-			InfoHash: row.InfoHash,
-			Name:     row.Name,
-			State:    engine.StateError,
-			AddedAt:  row.AddedAt,
-			Error:    reason,
-		},
+	ent := savedEntry(row)
+	ent.broken = &engine.Status{
+		InfoHash: row.InfoHash,
+		Name:     row.Name,
+		State:    engine.StateError,
+		AddedAt:  row.AddedAt,
+		Error:    reason,
 	}
 	s.torrents[row.InfoHash] = ent
 	if reason == row.LastError {

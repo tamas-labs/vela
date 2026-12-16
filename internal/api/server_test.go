@@ -72,6 +72,9 @@ func TestStubNotImplemented(t *testing.T) {
 	implemented := []string{
 		"GET /api/v1/health",
 		"GET /api/v1/version",
+		"GET /api/v1/torrents",
+		"GET /api/v1/torrents/" + testHash,
+		"GET /api/v1/torrents/" + testHash + "/files",
 	}
 	h := NewServer(Options{APIKey: testAPIKey}).Handler()
 	for _, op := range operations(t) {

@@ -1,6 +1,8 @@
 package service
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -87,9 +89,10 @@ type Service struct {
 	// engine, the store and the entries in agreement, and two calls cannot
 	// both take the last free slot.
 	opMu sync.Mutex
-	// mu guards what Get and List read: the torrents map, and the dir,
-	// queued and broken fields of an entry. Those change only under opMu
-	// and mu both, the other fields below and of an entry under opMu alone.
+	// mu guards what Get, List and Files read: the torrents map, and the
+	// dir, queuePos, queued, paused, completedAt and broken fields of an
+	// entry. Those change only under opMu and mu both, the other fields
+	// below and of an entry under opMu alone.
 	// An operation that changes torrents holds both for its whole run; the
 	// poll loop takes mu only while it starts queued torrents or changes
 	// what mu guards, so Get and List, which read-lock it, do not wait for
@@ -113,11 +116,16 @@ func (s *Service) unlock() {
 	s.opMu.Unlock()
 }
 
-// entry is what the service knows about a torrent beyond the engine.
+// entry is what the service knows about a torrent beyond the engine. Get and
+// List report it without reading the store.
 type entry struct {
-	dir    string // save directory relative to the root, slash-separated
-	queued bool   // held back by the queue; paused in the engine
-	paused bool   // paused by the user; the queue does not start it
+	dir      string // save directory relative to the root, slash-separated
+	queuePos int64  // the saved place in the order of the torrents, from 1
+	queued   bool   // held back by the queue; paused in the engine
+	paused   bool   // paused by the user; the queue does not start it
+	// completedAt is when the download completed, in UTC, as saved; zero
+	// until then.
+	completedAt time.Time
 
 	// downloading is set while the torrent was last seen in StateMetadata
 	// or StateDownloading: neither paused nor queued, it takes a download
@@ -125,10 +133,10 @@ type entry struct {
 	// it, so the queue asks the engine only about these torrents.
 	downloading bool
 
-	// What the store has, so each is saved once.
-	hasMeta   bool   // the metainfo
-	completed bool   // the completion time
-	lastErr   string // the last error
+	// What the store has, so each is saved once; completedAt above is the
+	// third.
+	hasMeta bool   // the metainfo
+	lastErr string // the last error
 
 	// broken is set for a saved torrent that could not be restored, or
 	// whose removal has not finished: it is not in the engine, and this is
@@ -148,12 +156,21 @@ type Source struct {
 }
 
 // Torrent is the status of a torrent as the service reports it: the engine's
-// status, with StateQueued for a torrent the queue holds back.
+// status, with StateQueued for a torrent the queue holds back, and what the
+// service keeps of it.
 type Torrent struct {
 	engine.Status
 	// Dir is the save directory relative to the download root, with forward
 	// slashes; "" is the root itself.
 	Dir string
+	// QueuePos is the torrent's place in the order of the torrents, from 1:
+	// the queue starts the lowest first. A removal leaves a gap.
+	QueuePos int64
+	// Paused is set when the user paused the torrent; it can be set in
+	// StateError too.
+	Paused bool
+	// CompletedAt is when the download completed, in UTC; zero until then.
+	CompletedAt time.Time
 }
 
 // New returns a service and starts its queue. First it puts the torrents
@@ -295,7 +312,12 @@ func (s *Service) Add(ctx context.Context, src Source, dir string) (Torrent, err
 		return Torrent{}, fmt.Errorf("save torrent: %w", err)
 	}
 
-	ent := &entry{dir: slashDir(rel), hasMeta: saved.HasMetaInfo, downloading: isDownloading(st.State)}
+	ent := &entry{
+		dir:         slashDir(rel),
+		queuePos:    saved.QueuePos,
+		hasMeta:     saved.HasMetaInfo,
+		downloading: isDownloading(st.State),
+	}
 	s.torrents[st.InfoHash] = ent
 	if queue {
 		s.queueLocked(st.InfoHash, st.Name)
@@ -303,8 +325,9 @@ func (s *Service) Add(ctx context.Context, src Source, dir string) (Torrent, err
 	return ent.torrent(st), nil
 }
 
-// Get returns the status of one torrent. It passes on the errors of
-// engine.Engine.Get, e.g. engine.ErrNotFound.
+// Get returns the status of one torrent, also of one that could not be
+// restored. It returns an error matching engine.ErrNotFound for an unknown
+// torrent, and passes on the other errors of engine.Engine.Get.
 func (s *Service) Get(ctx context.Context, hash engine.InfoHash) (Torrent, error) {
 	ctx, end, err := s.begin(ctx)
 	if err != nil {
@@ -313,18 +336,23 @@ func (s *Service) Get(ctx context.Context, hash engine.InfoHash) (Torrent, error
 	defer end()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if ent, ok := s.torrents[hash]; ok && ent.broken != nil {
+	ent, err := s.lookupLocked(hash)
+	if err != nil {
+		return Torrent{}, fmt.Errorf("get torrent: %w", err)
+	}
+	if ent.broken != nil {
 		return ent.torrent(*ent.broken), nil
 	}
 	st, err := s.eng.Get(ctx, hash)
 	if err != nil {
 		return Torrent{}, fmt.Errorf("get torrent: %w", err)
 	}
-	return s.entryOf(hash).torrent(st), nil
+	return ent.torrent(st), nil
 }
 
-// List returns every torrent, oldest first, with those that could not be
-// restored.
+// List returns every torrent in the order of QueuePos, with those that could
+// not be restored. It reads the engine's current status and the entries, not
+// the store, and does not wait for the network.
 func (s *Service) List(ctx context.Context) ([]Torrent, error) {
 	ctx, end, err := s.begin(ctx)
 	if err != nil {
@@ -337,31 +365,52 @@ func (s *Service) List(ctx context.Context) ([]Torrent, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list torrents: %w", err)
 	}
-	ts := make([]Torrent, len(sts))
-	for i, st := range sts {
-		ts[i] = s.entryOf(st.InfoHash).torrent(st)
+	ts := make([]Torrent, 0, len(s.torrents))
+	for _, st := range sts {
+		// The engine has only the torrents the service added: Add and
+		// Remove change both under mu.
+		if ent, ok := s.torrents[st.InfoHash]; ok && ent.broken == nil {
+			ts = append(ts, ent.torrent(st))
+		}
 	}
-	n := len(ts)
 	for _, ent := range s.torrents {
 		if ent.broken != nil {
 			ts = append(ts, ent.torrent(*ent.broken))
 		}
 	}
-	if len(ts) > n {
-		// The engine keeps its torrents in the order they were restored and
-		// added; those it does not have go in by the time they were added.
-		slices.SortStableFunc(ts, func(a, b Torrent) int { return a.AddedAt.Compare(b.AddedAt) })
-	}
+	slices.SortFunc(ts, func(a, b Torrent) int {
+		if c := cmp.Compare(a.QueuePos, b.QueuePos); c != 0 {
+			return c
+		}
+		return bytes.Compare(a.InfoHash[:], b.InfoHash[:])
+	})
 	return ts, nil
 }
 
-// entryOf returns the entry of hash, or an empty one for a torrent the
-// service did not add. The caller holds mu, read-locked at least.
-func (s *Service) entryOf(hash engine.InfoHash) *entry {
-	if ent, ok := s.torrents[hash]; ok {
-		return ent
+// Files returns the files of a torrent; see engine.Engine.Files. A torrent
+// that could not be restored, or whose removal has not finished, is not in
+// the engine and has none. It returns an error matching engine.ErrNotFound
+// for an unknown torrent.
+func (s *Service) Files(ctx context.Context, hash engine.InfoHash) ([]engine.File, error) {
+	ctx, end, err := s.begin(ctx)
+	if err != nil {
+		return nil, err
 	}
-	return &entry{}
+	defer end()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	ent, err := s.lookupLocked(hash)
+	if err != nil {
+		return nil, fmt.Errorf("list the files: %w", err)
+	}
+	if ent.broken != nil {
+		return []engine.File{}, nil
+	}
+	files, err := s.eng.Files(ctx, hash)
+	if err != nil {
+		return nil, fmt.Errorf("list the files: %w", err)
+	}
+	return files, nil
 }
 
 // torrent combines the engine's status with what the entry knows.
@@ -369,5 +418,5 @@ func (e *entry) torrent(st engine.Status) Torrent {
 	if e.queued {
 		st.State = engine.StateQueued
 	}
-	return Torrent{Status: st, Dir: e.dir}
+	return Torrent{Status: st, Dir: e.dir, QueuePos: e.queuePos, Paused: e.paused, CompletedAt: e.completedAt}
 }

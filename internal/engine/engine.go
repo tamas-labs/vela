@@ -52,6 +52,12 @@ type Engine interface {
 	// its metadata.
 	MetaInfo(ctx context.Context, hash InfoHash) ([]byte, error)
 
+	// Files returns the files of the torrent, in the order of its metadata,
+	// with how much of each is downloaded. It returns an empty list, and no
+	// error, while a magnet link waits for its metadata. It does not wait
+	// for the network, and keeps nothing of the list after it returns.
+	Files(ctx context.Context, hash InfoHash) ([]File, error)
+
 	// Close stops the engine and releases its resources. After Close every
 	// other method returns ErrClosed.
 	Close() error
@@ -134,6 +140,20 @@ func (r AddRequest) Validate() error {
 		return fmt.Errorf("%w: SavePath %q is not absolute", ErrInvalidInput, r.SavePath)
 	}
 	return nil
+}
+
+// File is a file of a torrent.
+type File struct {
+	// Path is where the file is under the torrent's SavePath, with forward
+	// slashes: the torrent's name for a single-file torrent, and the
+	// torrent's name, its directory, followed by the file's path for a
+	// multi-file one.
+	Path string
+	// Size is the length of the file in bytes.
+	Size int64
+	// BytesCompleted is the number of bytes of the file downloaded, from 0
+	// to Size.
+	BytesCompleted int64
 }
 
 // Status is a snapshot of one torrent.

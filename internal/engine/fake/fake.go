@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -220,6 +221,29 @@ func (e *Engine) MetaInfo(ctx context.Context, hash engine.InfoHash) ([]byte, er
 		return nil, err
 	}
 	return bytes.Clone(t.metainfo), nil
+}
+
+// Files returns the files of the torrent's metadata, without padding files;
+// an empty list until the metadata is there. The fake downloads in order:
+// the bytes of Status.BytesCompleted fill the files from the first on.
+func (e *Engine) Files(ctx context.Context, hash engine.InfoHash) ([]engine.File, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	t, err := e.lookup(ctx, hash)
+	if err != nil {
+		return nil, err
+	}
+	list := make([]engine.File, 0, len(t.files))
+	left := t.status.BytesCompleted
+	for _, f := range t.files {
+		done := min(f.length, max(left, 0))
+		left -= f.length
+		if f.padding {
+			continue
+		}
+		list = append(list, engine.File{Path: strings.Join(f.path, "/"), Size: f.length, BytesCompleted: done})
+	}
+	return list, nil
 }
 
 // GotMetadata lets a test deliver the metadata of a magnet link, as a peer

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -70,6 +71,45 @@ func TestAddMultiFileTorrent(t *testing.T) {
 	}
 	if st.Name != "dir" || st.Size != 1000 {
 		t.Errorf("Name, Size = %q, %d; want dir, 1000", st.Name, st.Size)
+	}
+}
+
+// TestFilesFillInOrder checks that the fake spreads the downloaded bytes over
+// the files from the first on, padding files included but not listed.
+func TestFilesFillInOrder(t *testing.T) {
+	data, hash := enginetest.MultiFileTorrent("dir",
+		enginetest.TorrentFile{Path: "a", Size: 100},
+		enginetest.TorrentFile{Path: ".pad/50", Size: 50, Padding: true},
+		enginetest.TorrentFile{Path: "b", Size: 200},
+		enginetest.TorrentFile{Path: "c", Size: 300},
+	)
+	e := fake.New()
+	if _, err := e.Add(t.Context(), engine.AddRequest{Torrent: data, SavePath: "/dl"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		completed int64
+		want      []int64
+	}{
+		{0, []int64{0, 0, 0}},
+		{120, []int64{100, 0, 0}},
+		{250, []int64{100, 100, 0}},
+		{650, []int64{100, 200, 300}},
+	} {
+		if err := e.Update(hash, func(st *engine.Status) { st.BytesCompleted = tc.completed }); err != nil {
+			t.Fatal(err)
+		}
+		files, err := e.Files(t.Context(), hash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := make([]int64, len(files))
+		for i, f := range files {
+			got[i] = f.BytesCompleted
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("BytesCompleted %d: files have %v, want %v", tc.completed, got, tc.want)
+		}
 	}
 }
 

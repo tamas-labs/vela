@@ -777,23 +777,37 @@ func listeningAddr(addr string) bool {
 
 func TestRunServesAPI(t *testing.T) {
 	vars := testEnv(t, nil)
-	var status int
-	var body string
-	_, stderr, err := runUntilListening(t, nil, vars, func() {
-		res, err := http.Get("http://" + vars["VELA_LISTEN_ADDR"] + "/api/v1/health")
+	// get sends GET path with the API key and returns the status and body.
+	get := func(path string) (int, string) {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+vars["VELA_LISTEN_ADDR"]+path, nil)
 		if err != nil {
-			t.Errorf("GET /api/v1/health: %v", err)
-			return
+			t.Fatal(err)
+		}
+		req.Header.Set("X-API-Key", testAPIKey)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Errorf("GET %s: %v", path, err)
+			return 0, ""
 		}
 		defer res.Body.Close() //nolint:errcheck // test
 		b, _ := io.ReadAll(res.Body)
-		status, body = res.StatusCode, string(b)
+		return res.StatusCode, string(b)
+	}
+	var status, listStatus int
+	var body, list string
+	_, stderr, err := runUntilListening(t, nil, vars, func() {
+		status, body = get("/api/v1/health")
+		// The torrents come from the service.
+		listStatus, list = get("/api/v1/torrents")
 	})
 	if err != nil {
 		t.Fatalf("run() error = %v", err)
 	}
 	if status != http.StatusOK || !strings.Contains(body, `"status":"ok"`) || !strings.Contains(body, `"version":"dev"`) {
 		t.Errorf("GET /api/v1/health = %d %s, want 200 with ok and version dev", status, body)
+	}
+	if listStatus != http.StatusOK || strings.TrimSpace(list) != "[]" {
+		t.Errorf("GET /api/v1/torrents = %d %s, want 200 []", listStatus, list)
 	}
 	if strings.Contains(stderr, "level=ERROR") {
 		t.Errorf("errors in the log:\n%s", stderr)

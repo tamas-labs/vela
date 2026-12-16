@@ -235,6 +235,11 @@ func TestDownload(t *testing.T) {
 				t.Errorf("Add() = %+v, want name Album, SavePath %s", st, savePath)
 			}
 
+			// Without a peer, a magnet link has no metadata, so no files.
+			if files, err := leecher.Files(t.Context(), hash); err != nil || (st.State == engine.StateMetadata && len(files) != 0) {
+				t.Errorf("Files() before any peer = %+v, %v; want none for a magnet link", files, err)
+			}
+
 			leecher.lookup(t, hash).t.AddPeers([]torrent.PeerInfo{{Addr: seederAddr, Source: torrent.PeerSourceDirect, Trusted: true}})
 			obs := watchDownload(t, leecher, st, deadline)
 
@@ -257,6 +262,16 @@ func TestDownload(t *testing.T) {
 				t.Errorf("status after the download = %+v, want %d of %d bytes, progress 1", st, size, size)
 			}
 			t.Logf("peak download rate %.1f MiB/s", float64(obs.maxDownRate)/(1<<20))
+
+			// Every file is complete, also for the magnet link, whose files
+			// come with the metadata.
+			wantFiles := []engine.File{
+				{Path: "Album/a.bin", Size: 6<<20 + 123, BytesCompleted: 6<<20 + 123},
+				{Path: "Album/sub/b.bin", Size: 4 << 20, BytesCompleted: 4 << 20},
+			}
+			if files, err := leecher.Files(t.Context(), hash); err != nil || !slices.Equal(files, wantFiles) {
+				t.Errorf("Files() after the download = %+v, %v; want %+v", files, err, wantFiles)
+			}
 
 			// The metainfo is there, also for the magnet link, and has the
 			// torrent's info hash.
