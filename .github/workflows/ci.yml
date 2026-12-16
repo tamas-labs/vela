@@ -27,13 +27,22 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-          # The module cache holds govulncheck's modules too.
+          # The module cache holds the modules of the tools (govulncheck,
+          # oapi-codegen) too.
           cache-dependency-path: |
             go.sum
             tools/go.sum
 
       - name: go mod tidy
         run: make tidy-check
+
+      # The generated API code must be what api/openapi.yaml gives: edit the
+      # spec and run `make gen`, never the generated file.
+      - name: generated code is up to date
+        run: |
+          make gen
+          git diff --exit-code
+          test -z "$(git status --porcelain)" || { git status --porcelain; exit 1; }
 
       - name: go vet
         run: go vet ./...

@@ -1,0 +1,11 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/oapi-codegen/oapi-codegen/v2.9.0/configuration-schema.json
+#
+# Generates the models, the strict server interface and the net/http routing
+# of the API from api/openapi.yaml. Run `make gen`; never edit api.gen.go.
+package: gen
+generate:
+  std-http-server: true
+  strict-server: true
+  models: true
+  # No embedded-spec: it would link kin-openapi into the daemon.
+output: api.gen.go

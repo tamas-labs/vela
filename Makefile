@@ -34,7 +34,7 @@ check_golangci_lint = \
 
 .DEFAULT_GOAL := build
 
-.PHONY: help build build-arm64 test lint fmt vuln tidy-check clean
+.PHONY: help build build-arm64 test lint fmt gen vuln tidy-check clean
 
 help: ## list the targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -57,6 +57,12 @@ lint: ## check the code without changing it (golangci-lint)
 fmt: ## fix the formatting (gofumpt, goimports)
 	@$(check_golangci_lint)
 	$(GOLANGCI_LINT) fmt ./...
+
+# oapi-codegen is pinned in tools/go.mod; the go:generate line of
+# internal/api/gen runs it from there. The generated code is committed, and
+# CI fails if it differs from what this target writes.
+gen: ## generate the API code from api/openapi.yaml (oapi-codegen)
+	$(GO) generate ./...
 
 # govulncheck is pinned in tools/go.mod, a module of its own, so that its
 # dependencies do not move those of the daemon. -C .. scans this module.
