@@ -75,6 +75,11 @@ func TestStubNotImplemented(t *testing.T) {
 		"GET /api/v1/torrents",
 		"GET /api/v1/torrents/" + testHash,
 		"GET /api/v1/torrents/" + testHash + "/files",
+		"POST /api/v1/torrents",
+		"DELETE /api/v1/torrents/" + testHash,
+		"POST /api/v1/torrents/" + testHash + "/pause",
+		"POST /api/v1/torrents/" + testHash + "/resume",
+		"POST /api/v1/torrents/" + testHash + "/redownload",
 	}
 	h := NewServer(Options{APIKey: testAPIKey}).Handler()
 	for _, op := range operations(t) {
@@ -83,10 +88,6 @@ func TestStubNotImplemented(t *testing.T) {
 		}
 		t.Run(op.method+" "+op.path, func(t *testing.T) {
 			req := httptest.NewRequest(op.method, op.path, nil)
-			if op.method == http.MethodPost && op.path == "/api/v1/torrents" {
-				req = httptest.NewRequest(op.method, op.path, strings.NewReader(`{"magnet":"magnet:?xt=urn:btih:`+testHash+`"}`))
-				req.Header.Set("Content-Type", "application/json")
-			}
 			req.Header.Set("X-API-Key", testAPIKey)
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)

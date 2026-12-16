@@ -351,9 +351,10 @@ func TestUnknownTorrent(t *testing.T) {
 		t.Fatal("test hashes collide")
 	}
 	for name, call := range map[string]func() error{
-		"Pause":  func() error { return svc.Pause(ctx, missing) },
-		"Resume": func() error { return svc.Resume(ctx, missing) },
-		"Remove": func() error { return svc.Remove(ctx, missing, true) },
+		"Pause":      func() error { return svc.Pause(ctx, missing) },
+		"Resume":     func() error { return svc.Resume(ctx, missing) },
+		"Redownload": func() error { return svc.Redownload(ctx, missing) },
+		"Remove":     func() error { return svc.Remove(ctx, missing, true) },
 	} {
 		if err := call(); !errors.Is(err, engine.ErrNotFound) {
 			t.Errorf("%s() of an unknown torrent error = %v, want ErrNotFound", name, err)

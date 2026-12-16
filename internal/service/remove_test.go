@@ -30,7 +30,7 @@ func rowGone(t *testing.T, st store.Store, hash engine.InfoHash) bool {
 
 // wantRemovePending fails the test unless the service reports hash as a
 // removal that has not finished: out of the engine, in StateError with
-// ErrRemovePending, and refused by Pause and Resume.
+// ErrRemovePending, and refused by Pause, Resume and Redownload.
 func wantRemovePending(t *testing.T, svc *service.Service, eng engine.Engine, hash engine.InfoHash, name string) {
 	t.Helper()
 	if _, err := eng.Get(t.Context(), hash); !errors.Is(err, engine.ErrNotFound) {
@@ -54,6 +54,9 @@ func wantRemovePending(t *testing.T, svc *service.Service, eng engine.Engine, ha
 	}
 	if err := svc.Resume(t.Context(), hash); !errors.Is(err, service.ErrRemovePending) {
 		t.Errorf("Resume() error = %v, want ErrRemovePending", err)
+	}
+	if err := svc.Redownload(t.Context(), hash); !errors.Is(err, service.ErrRemovePending) {
+		t.Errorf("Redownload() error = %v, want ErrRemovePending", err)
 	}
 }
 

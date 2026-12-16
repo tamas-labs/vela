@@ -117,6 +117,93 @@ func (s *Service) Resume(ctx context.Context, hash engine.InfoHash) error {
 	return nil
 }
 
+// Redownload checks every piece of a torrent on the disk again and
+// downloads the missing and damaged ones, e.g. after files of a completed
+// torrent were deleted; see engine.Engine.Verify. It works on a torrent in
+// StateError and on a seeding one alike, and returns before the check ends.
+//
+// The saved completion time and last error are cleared first: with the
+// completion time kept, a restart before the download ends would find the
+// files missing and stop the torrent again. If the engine then fails, both
+// are put back. The torrent gets a download slot through the queue: it waits
+// if MaxActiveDownloads torrents are already downloading. A torrent the user
+// paused stays paused, and a queued one stays queued; the check runs either
+// way. It returns an error matching engine.ErrNotFound for an unknown
+// torrent, and one matching ErrNotRestored for a torrent that could not be
+// restored.
+func (s *Service) Redownload(ctx context.Context, hash engine.InfoHash) error {
+	ctx, end, err := s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer end()
+	s.lock()
+	defer s.unlock()
+	ent, err := s.runningLocked(hash)
+	if err != nil {
+		return err
+	}
+	completedAt, lastErr := ent.completedAt, ent.lastErr
+	if err := s.saveRedownload(ctx, hash, time.Time{}, ""); err != nil {
+		return err
+	}
+	ent.completedAt, ent.lastErr = time.Time{}, ""
+	// fail puts back what was saved before.
+	fail := func(err error) error {
+		ent.completedAt, ent.lastErr = completedAt, lastErr
+		if uerr := s.saveRedownload(context.WithoutCancel(ctx), hash, completedAt, lastErr); uerr != nil {
+			return errors.Join(err, fmt.Errorf("undo: %w", uerr))
+		}
+		return err
+	}
+
+	running := !ent.paused && !ent.queued
+	queue := false
+	if running {
+		active, err := s.activeLocked(ctx)
+		if err != nil {
+			return fail(err)
+		}
+		if ent.downloading {
+			// It holds its slot already.
+			active--
+		}
+		queue = active >= s.maxActive
+	}
+	if err := s.eng.Verify(ctx, hash); err != nil {
+		return fail(fmt.Errorf("check torrent: %w", err))
+	}
+	if !running {
+		return nil
+	}
+	if queue {
+		if err := s.eng.Pause(ctx, hash); err != nil {
+			// The check runs; the download goes over the limit until it ends.
+			s.logger.Warn("queue the torrent to download again", "hash", hash, "err", err)
+			ent.downloading = true
+			return nil
+		}
+		st, _ := s.eng.Get(ctx, hash)
+		s.queueLocked(hash, st.Name)
+		return nil
+	}
+	// Until the check ends the torrent counts as downloading.
+	ent.downloading = true
+	return nil
+}
+
+// saveRedownload saves the completion time and the last error of a torrent
+// that is downloaded again, or puts them back.
+func (s *Service) saveRedownload(ctx context.Context, hash engine.InfoHash, completedAt time.Time, lastErr string) error {
+	if err := s.store.SetCompleted(ctx, hash, completedAt); err != nil {
+		return fmt.Errorf("save the completion time: %w", err)
+	}
+	if err := s.store.SetError(ctx, hash, lastErr); err != nil {
+		return fmt.Errorf("save the last error: %w", err)
+	}
+	return nil
+}
+
 // clearErrorLocked clears the saved last error of a torrent that was resumed,
 // so it is not reported once the torrent runs again. The resume has
 // succeeded by then, so a failure is only logged.

@@ -27,6 +27,10 @@ type entry struct {
 	meter  rateMeter
 	err    string // the storage error that stopped the torrent
 	paused bool
+	// verifying is set while Verify's check runs; verifyAgain asks it to
+	// start over once it ends.
+	verifying   bool
+	verifyAgain bool
 }
 
 // saveDirs maps info hashes to save paths for the file storage. It has its

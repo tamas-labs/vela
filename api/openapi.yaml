@@ -113,10 +113,14 @@ paths:
       description: |
         Adds a torrent from a magnet link (`application/json`) or from a
         .torrent file (`multipart/form-data`) and saves it under `path`. The
-        folder is created if it does not exist. The torrent waits in the queue
-        when every download slot is taken.
+        folder is created if it does not exist; a `path` outside the download
+        root is refused before anything is created. The torrent waits in the
+        queue when every download slot is taken.
 
         The JSON body may be at most 64 KiB, the multipart body at most 10 MiB.
+        The form has a `file` field and an optional `path` field of at most
+        4 KiB, each at most once, and no other field. A body of any other
+        content type is a 400.
       tags: [torrents]
       requestBody:
         required: true
@@ -304,10 +308,13 @@ paths:
       summary: Download the missing files of a torrent again
       description: |
         Clears the error of the torrent, checks every piece on disk again and
-        downloads the missing or damaged ones through the queue. Checking a
-        large torrent can take minutes, so it runs in the background: the
-        answer comes at once, with the torrent as it is then. A paused torrent
-        stays paused.
+        downloads the missing or damaged ones through the queue. Works on a
+        torrent in the `error` state and on a seeding one. Checking a large
+        torrent can take minutes, so it runs in the background: the answer
+        comes at once, with the torrent as it is then. While the check runs,
+        the torrent is `downloading` (or `queued`, `paused`), and
+        `completedAt` is null until the download completes again. A paused
+        torrent stays paused.
       tags: [torrents]
       responses:
         "202":

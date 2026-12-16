@@ -19,6 +19,18 @@ type Torrents interface {
 	// Files returns the files of a torrent, or an error matching
 	// engine.ErrNotFound.
 	Files(ctx context.Context, hash engine.InfoHash) ([]engine.File, error)
+	// Add adds a torrent that saves its files under dir, relative to the
+	// download root.
+	Add(ctx context.Context, src service.Source, dir string) (service.Torrent, error)
+	// Pause pauses a torrent.
+	Pause(ctx context.Context, hash engine.InfoHash) error
+	// Resume resumes a torrent.
+	Resume(ctx context.Context, hash engine.InfoHash) error
+	// Redownload checks the data of a torrent again and downloads what is
+	// missing.
+	Redownload(ctx context.Context, hash engine.InfoHash) error
+	// Remove removes a torrent, with its files if deleteFiles is set.
+	Remove(ctx context.Context, hash engine.InfoHash, deleteFiles bool) error
 }
 
 var _ Torrents = (*service.Service)(nil)
