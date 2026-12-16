@@ -1,0 +1,840 @@
+openapi: 3.1.0
+
+info:
+  title: Vela API
+  summary: REST API of the vela torrent daemon.
+  description: |
+    Vela is a torrent daemon for a Synology NAS. This API controls it from the
+    local network or a VPN: adding, listing, pausing, resuming, removing and
+    re-downloading torrents, and choosing the folder they are saved in.
+
+    Conventions:
+
+    - Every request except `GET /api/v1/health` needs the API key in the
+      `X-API-Key` header.
+    - Field names are camelCase. Times are RFC 3339 in UTC, sizes are in bytes,
+      rates in bytes per second.
+    - A torrent is identified by its info hash: 40 hexadecimal digits, in
+      lowercase in responses; requests may use either case.
+    - A save path is relative to the download root of the daemon, with `/` as
+      the separator, e.g. `Series/Something/S01`. The empty path is the root
+      itself. A path may not lead out of the root.
+    - An error comes as `{"error": {"code": "...", "message": "..."}}`. Clients
+      branch on `code`; `message` is for people and may change.
+  version: 1.0.0
+  license:
+    name: MIT
+    identifier: MIT
+
+security:
+  - apiKey: []
+
+tags:
+  - name: system
+    description: Health and version of the daemon.
+  - name: torrents
+    description: The torrents and their files.
+  - name: folders
+    description: The folders under the download root.
+
+paths:
+  /api/v1/health:
+    get:
+      operationId: getHealth
+      summary: Tell whether the daemon is up
+      description: Needs no API key, so that a monitor can call it.
+      tags: [system]
+      security: []
+      responses:
+        "200":
+          description: The daemon is up.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+        "500":
+          $ref: "#/components/responses/Internal"
+
+  /api/v1/version:
+    get:
+      operationId: getVersion
+      summary: Get the version of the daemon and of the API
+      description: The mobile app checks `apiVersion` to know what it may call.
+      tags: [system]
+      responses:
+        "200":
+          description: The versions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Version"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/Internal"
+
+  /api/v1/torrents:
+    get:
+      operationId: listTorrents
+      summary: List the torrents
+      description: |
+        Every torrent, in the order of the download queue (`queuePosition`).
+        The answer comes from the current state of the daemon; it does not
+        wait for the network.
+      tags: [torrents]
+      parameters:
+        - name: state
+          in: query
+          required: false
+          description: Only the torrents in this state. An unknown state is a 400.
+          schema:
+            $ref: "#/components/schemas/TorrentState"
+      responses:
+        "200":
+          description: The torrents.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Torrent"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/ShuttingDown"
+    post:
+      operationId: addTorrent
+      summary: Add a torrent
+      description: |
+        Adds a torrent from a magnet link (`application/json`) or from a
+        .torrent file (`multipart/form-data`) and saves it under `path`. The
+        folder is created if it does not exist. The torrent waits in the queue
+        when every download slot is taken.
+
+        The JSON body may be at most 64 KiB, the multipart body at most 10 MiB.
+      tags: [torrents]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddTorrentRequest"
+          multipart/form-data:
+            schema:
+              $ref: "#/components/schemas/AddTorrentForm"
+      responses:
+        "201":
+          description: The torrent was added.
+          headers:
+            Location:
+              description: The URL of the new torrent, e.g. `/api/v1/torrents/{id}`.
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Torrent"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/RequestTooLarge"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/ShuttingDown"
+
+  /api/v1/torrents/{id}:
+    parameters:
+      - $ref: "#/components/parameters/TorrentId"
+    get:
+      operationId: getTorrent
+      summary: Get a torrent
+      tags: [torrents]
+      responses:
+        "200":
+          description: The torrent.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Torrent"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/ShuttingDown"
+    delete:
+      operationId: deleteTorrent
+      summary: Remove a torrent
+      description: |
+        Removes the torrent, and its files too if `deleteFiles` is true. Works
+        on a torrent in any state, also on one that could not be restored.
+      tags: [torrents]
+      parameters:
+        - name: deleteFiles
+          in: query
+          required: false
+          description: Delete the downloaded files as well.
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "204":
+          description: The torrent was removed.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/ShuttingDown"
+
+  /api/v1/torrents/{id}/files:
+    parameters:
+      - $ref: "#/components/parameters/TorrentId"
+    get:
+      operationId: listTorrentFiles
+      summary: List the files of a torrent
+      description: |
+        The files of the torrent with their size and progress, in the order of
+        the torrent. The list is empty until the metadata of a magnet link
+        arrives, and for a torrent that could not be restored.
+      tags: [torrents]
+      responses:
+        "200":
+          description: The files.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/TorrentFile"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/ShuttingDown"
+
+  /api/v1/torrents/{id}/pause:
+    parameters:
+      - $ref: "#/components/parameters/TorrentId"
+    post:
+      operationId: pauseTorrent
+      summary: Pause a torrent
+      description: Pausing a paused torrent is not an error.
+      tags: [torrents]
+      responses:
+        "200":
+          description: The torrent, paused.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Torrent"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/ShuttingDown"
+
+  /api/v1/torrents/{id}/resume:
+    parameters:
+      - $ref: "#/components/parameters/TorrentId"
+    post:
+      operationId: resumeTorrent
+      summary: Resume a torrent
+      description: |
+        Resuming a torrent that is not paused is not an error. A torrent in the
+        `error` state tries again. A resumed torrent may wait in the queue.
+      tags: [torrents]
+      responses:
+        "200":
+          description: The torrent, resumed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Torrent"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/ShuttingDown"
+
+  /api/v1/torrents/{id}/redownload:
+    parameters:
+      - $ref: "#/components/parameters/TorrentId"
+    post:
+      operationId: redownloadTorrent
+      summary: Download the missing files of a torrent again
+      description: |
+        Clears the error of the torrent, checks every piece on disk again and
+        downloads the missing or damaged ones through the queue. Checking a
+        large torrent can take minutes, so it runs in the background: the
+        answer comes at once, with the torrent as it is then. A paused torrent
+        stays paused.
+      tags: [torrents]
+      responses:
+        "202":
+          description: The check has started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Torrent"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/ShuttingDown"
+
+  /api/v1/folders:
+    get:
+      operationId: listFolders
+      summary: List the subfolders of a folder
+      description: |
+        The folders directly under `path`, sorted by name. System folders of
+        the NAS (`@eaDir`, `#recycle`), folders whose name starts with `.` or
+        `@`, and symbolic links are left out.
+      tags: [folders]
+      parameters:
+        - name: path
+          in: query
+          required: false
+          description: The folder to list, relative to the download root. Empty or missing is the root.
+          schema:
+            type: string
+            default: ""
+          example: Series
+      responses:
+        "200":
+          description: The subfolders.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Folder"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/ShuttingDown"
+
+  /api/v1/stats:
+    get:
+      operationId: getStats
+      summary: Get the totals of the daemon
+      description: The rates and counts are computed from the same data as the torrent list.
+      tags: [system]
+      responses:
+        "200":
+          description: The totals.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Stats"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/ShuttingDown"
+
+components:
+  securitySchemes:
+    apiKey:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: The API key of the daemon; `vela apikey show` prints it.
+
+  parameters:
+    TorrentId:
+      name: id
+      in: path
+      required: true
+      description: The info hash of the torrent, 40 hexadecimal digits.
+      schema:
+        type: string
+        pattern: "^[0-9a-fA-F]{40}$"
+      example: c9e15763f722f23e98a29decdfae341b98d53056
+
+  responses:
+    BadRequest:
+      description: The input or the save path is not valid (`invalid_input`, `invalid_path`).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: invalid_path
+              message: the path leads out of the download root
+    Unauthorized:
+      description: The API key is missing or wrong (`unauthorized`).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: unauthorized
+              message: missing or wrong API key
+    NotFound:
+      description: There is no such torrent or folder (`not_found`).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: not_found
+              message: torrent not found
+    Conflict:
+      description: |
+        The request conflicts with the state of the torrent: it is already
+        there (`already_exists`), it could not be restored at startup and can
+        only be removed (`not_restored`), or its removal is not finished yet
+        (`remove_pending`).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: already_exists
+              message: torrent already exists
+    RequestTooLarge:
+      description: The request body is too large (`request_too_large`).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: request_too_large
+              message: the request body is larger than 10 MiB
+    ShuttingDown:
+      description: The daemon is shutting down (`shutting_down`); try again later.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: shutting_down
+              message: the daemon is shutting down
+    Internal:
+      description: Any other error (`internal`). The details are only in the log of the daemon.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: internal
+              message: internal error
+
+  schemas:
+    TorrentState:
+      type: string
+      description: |
+        The lifecycle state of a torrent:
+
+        - `metadata`: the metadata of a magnet link is being fetched
+        - `queued`: waiting for a free download slot
+        - `downloading`: data is missing and being downloaded
+        - `seeding`: every piece is complete; the torrent only uploads
+        - `paused`: paused by the user
+        - `error`: stopped because of an error, see `error`
+      enum: [metadata, queued, downloading, seeding, paused, error]
+      example: downloading
+
+    Torrent:
+      type: object
+      description: A torrent with its progress.
+      required:
+        - id
+        - name
+        - state
+        - path
+        - sizeBytes
+        - doneBytes
+        - progress
+        - downRate
+        - upRate
+        - peers
+        - queuePosition
+        - paused
+        - addedAt
+        - completedAt
+        - error
+      properties:
+        id:
+          type: string
+          description: The info hash, 40 lowercase hexadecimal digits.
+          pattern: "^[0-9a-f]{40}$"
+        name:
+          type: string
+          description: The name of the torrent; empty until the metadata of a magnet link arrives.
+        state:
+          $ref: "#/components/schemas/TorrentState"
+        path:
+          type: string
+          description: The save path, relative to the download root; empty for the root itself.
+        sizeBytes:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The total size; 0 until the metadata arrives.
+        doneBytes:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The bytes downloaded and verified.
+        progress:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+          description: doneBytes / sizeBytes, from 0 to 1.
+        downRate:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The download rate, in bytes per second.
+        upRate:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The upload rate, in bytes per second.
+        peers:
+          type: integer
+          minimum: 0
+          description: The number of connected peers.
+        queuePosition:
+          type: integer
+          minimum: 1
+          description: The place of the torrent in the queue, from 1. There may be gaps after a removal.
+        paused:
+          type: boolean
+          description: Whether the user paused the torrent. Can be true in the `error` state too.
+        addedAt:
+          type: string
+          format: date-time
+          description: When the torrent was added.
+        completedAt:
+          type: [string, "null"]
+          format: date-time
+          description: When the download completed; null if it has not.
+        error:
+          type: [string, "null"]
+          description: Why the torrent is in the `error` state; null otherwise.
+      example:
+        id: c9e15763f722f23e98a29decdfae341b98d53056
+        name: debian-13.2.0-amd64-netinst.iso
+        state: downloading
+        path: Linux/Debian
+        sizeBytes: 754974720
+        doneBytes: 301989888
+        progress: 0.4
+        downRate: 5242880
+        upRate: 131072
+        peers: 23
+        queuePosition: 1
+        paused: false
+        addedAt: "2026-12-14T07:30:00Z"
+        completedAt: null
+        error: null
+
+    TorrentFile:
+      type: object
+      description: A file of a torrent.
+      required: [path, sizeBytes, doneBytes, progress]
+      properties:
+        path:
+          type: string
+          description: The path of the file within the torrent, with `/` as the separator.
+        sizeBytes:
+          type: integer
+          format: int64
+          minimum: 0
+        doneBytes:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The bytes of the file downloaded and verified.
+        progress:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+          description: doneBytes / sizeBytes, from 0 to 1; 1 for an empty file.
+      example:
+        path: debian-13.2.0-amd64-netinst.iso
+        sizeBytes: 754974720
+        doneBytes: 301989888
+        progress: 0.4
+
+    Folder:
+      type: object
+      description: A folder under the download root.
+      required: [name, path, hasChildren]
+      properties:
+        name:
+          type: string
+          description: The name of the folder.
+        path:
+          type: string
+          description: The path of the folder relative to the download root, with `/` as the separator.
+        hasChildren:
+          type: boolean
+          description: Whether the folder has a visible subfolder.
+      example:
+        name: S01
+        path: Series/Something/S01
+        hasChildren: false
+
+    StateCounts:
+      type: object
+      description: The number of torrents in each state.
+      required: [metadata, queued, downloading, seeding, paused, error]
+      properties:
+        metadata:
+          type: integer
+          minimum: 0
+        queued:
+          type: integer
+          minimum: 0
+        downloading:
+          type: integer
+          minimum: 0
+        seeding:
+          type: integer
+          minimum: 0
+        paused:
+          type: integer
+          minimum: 0
+        error:
+          type: integer
+          minimum: 0
+      example:
+        metadata: 0
+        queued: 2
+        downloading: 3
+        seeding: 10
+        paused: 1
+        error: 0
+
+    Stats:
+      type: object
+      description: The totals of the daemon.
+      required: [downRate, upRate, torrents, freeBytes, totalBytes, version, uptimeSeconds]
+      properties:
+        downRate:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The download rate of all torrents, in bytes per second.
+        upRate:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The upload rate of all torrents, in bytes per second.
+        torrents:
+          $ref: "#/components/schemas/StateCounts"
+        freeBytes:
+          type: [integer, "null"]
+          format: int64
+          minimum: 0
+          description: The free space on the volume of the download root; null where the daemon cannot tell.
+        totalBytes:
+          type: [integer, "null"]
+          format: int64
+          minimum: 0
+          description: The size of the volume of the download root; null where the daemon cannot tell.
+        version:
+          type: string
+          description: The version of the daemon.
+        uptimeSeconds:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The seconds since the daemon started.
+      example:
+        downRate: 5242880
+        upRate: 131072
+        torrents:
+          metadata: 0
+          queued: 2
+          downloading: 3
+          seeding: 10
+          paused: 1
+          error: 0
+        freeBytes: 1099511627776
+        totalBytes: 3998614552576
+        version: v0.3.0
+        uptimeSeconds: 86400
+
+    Health:
+      type: object
+      description: The daemon is up.
+      required: [status, version, uptimeSeconds]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+          x-enum-varnames: [HealthStatusOK]
+        version:
+          type: string
+          description: The version of the daemon.
+        uptimeSeconds:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The seconds since the daemon started.
+      example:
+        status: ok
+        version: v0.3.0
+        uptimeSeconds: 86400
+
+    Version:
+      type: object
+      description: The version of the daemon and of the API.
+      required: [version, apiVersion]
+      properties:
+        version:
+          type: string
+          description: The version of the daemon, from its build.
+        apiVersion:
+          type: string
+          description: The version of this API, `info.version` of this document.
+      example:
+        version: v0.3.0
+        apiVersion: 1.0.0
+
+    AddTorrentRequest:
+      type: object
+      description: A torrent to add from a magnet link.
+      required: [magnet]
+      properties:
+        magnet:
+          type: string
+          description: The magnet link.
+        path:
+          type: string
+          description: The save path, relative to the download root. Empty or missing is the root.
+      example:
+        magnet: magnet:?xt=urn:btih:c9e15763f722f23e98a29decdfae341b98d53056
+        path: Linux/Debian
+
+    AddTorrentForm:
+      type: object
+      description: A torrent to add from a .torrent file.
+      required: [file]
+      properties:
+        file:
+          type: string
+          format: binary
+          description: The .torrent file, at most 10 MiB with the rest of the form.
+        path:
+          type: string
+          description: The save path, relative to the download root. Empty or missing is the root.
+
+    ErrorCode:
+      type: string
+      description: |
+        What went wrong, for the client to branch on:
+
+        - `invalid_input`: a parameter or the body is not valid (400)
+        - `invalid_path`: the save path is not valid or leads out of the download root (400)
+        - `unauthorized`: the API key is missing or wrong (401)
+        - `not_found`: no such torrent, folder or route (404)
+        - `method_not_allowed`: the route does not take this method (405)
+        - `already_exists`: the torrent is already there (409)
+        - `not_restored`: the torrent could not be restored at startup; only removing it works (409)
+        - `remove_pending`: the removal of the torrent is not finished; only removing it again works (409)
+        - `request_too_large`: the request body is too large (413)
+        - `not_implemented`: the endpoint is not implemented yet (501)
+        - `shutting_down`: the daemon is shutting down (503)
+        - `internal`: any other error; the details are only in the log (500)
+      enum:
+        - invalid_input
+        - invalid_path
+        - unauthorized
+        - not_found
+        - method_not_allowed
+        - already_exists
+        - not_restored
+        - remove_pending
+        - request_too_large
+        - not_implemented
+        - shutting_down
+        - internal
+
+    Error:
+      type: object
+      description: An error.
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/ErrorBody"
+      example:
+        error:
+          code: not_found
+          message: torrent not found
+
+    ErrorBody:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          $ref: "#/components/schemas/ErrorCode"
+        message:
+          type: string
+          description: For people; it may change, clients should not parse it.
