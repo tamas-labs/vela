@@ -66,10 +66,18 @@ func operations(t *testing.T) []operation {
 }
 
 // TestStubNotImplemented checks that every operation of the spec is routed to
-// the Server, and that each one answers 501 until it is written.
+// the Server, and that each one not written yet answers 501.
 func TestStubNotImplemented(t *testing.T) {
-	h := NewServer().Handler()
+	// The operations written so far.
+	implemented := []string{
+		"GET /api/v1/health",
+		"GET /api/v1/version",
+	}
+	h := NewServer(Options{}).Handler()
 	for _, op := range operations(t) {
+		if slices.Contains(implemented, op.method+" "+op.path) {
+			continue
+		}
 		t.Run(op.method+" "+op.path, func(t *testing.T) {
 			req := httptest.NewRequest(op.method, op.path, nil)
 			if op.method == http.MethodPost && op.path == "/api/v1/torrents" {
@@ -102,7 +110,7 @@ func TestBindErrorIsJSON(t *testing.T) {
 	c := newContract(t)
 	req := httptest.NewRequest(http.MethodDelete, "/api/v1/torrents/"+testHash+"?deleteFiles=maybe", nil)
 	req.Header.Set("X-API-Key", "key")
-	rec := c.serve(t, NewServer().Handler(), req)
+	rec := c.serve(t, NewServer(Options{}).Handler(), req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400; body: %s", rec.Code, rec.Body)
 	}
@@ -152,7 +160,8 @@ func (torrentServer) GetTorrent(_ context.Context, req gen.GetTorrentRequestObje
 // pass the contract check.
 func TestContractAccepts(t *testing.T) {
 	c := newContract(t)
-	h := handler(torrentServer{NewServer()})
+	s := NewServer(Options{})
+	h := s.handler(torrentServer{s})
 	for _, tc := range []struct {
 		id   string
 		want int
