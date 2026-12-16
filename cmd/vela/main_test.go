@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"maps"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,7 +43,8 @@ func TestMain(m *testing.M) {
 
 // testEnv returns a valid environment with the directories in a temporary
 // directory (the download root exists, the data directory does not yet), a
-// free peer port and no DHT (no network traffic), plus the extra variables.
+// free peer port, a free API port on the loopback and no DHT (no network
+// traffic), plus the extra variables.
 func testEnv(t *testing.T, extra map[string]string) map[string]string {
 	t.Helper()
 	root := t.TempDir()
@@ -53,6 +55,7 @@ func testEnv(t *testing.T, extra map[string]string) map[string]string {
 		"VELA_DATA_DIR":     filepath.Join(root, "data"),
 		"VELA_DOWNLOAD_DIR": filepath.Join(root, "downloads"),
 		"VELA_PEER_PORT":    strconv.Itoa(freePort(t)),
+		"VELA_LISTEN_ADDR":  "127.0.0.1:" + strconv.Itoa(freePort(t)),
 		"VELA_DHT":          "false",
 	}
 	maps.Copy(vars, extra)
@@ -105,9 +108,23 @@ func listening(port string) bool {
 	return true
 }
 
-// runUntilListening runs the daemon until it accepts connections on its peer
-// port, then cancels it like a signal would, and returns its output.
-func runUntilListening(t *testing.T, args []string, vars map[string]string) (stdout, stderr string, err error) {
+// apiPort returns the port of VELA_LISTEN_ADDR.
+func apiPort(vars map[string]string) string {
+	_, port, _ := net.SplitHostPort(vars["VELA_LISTEN_ADDR"])
+	return port
+}
+
+// runUntilListening runs the daemon until it accepts connections on its API
+// port, which it opens last, calls while, if any, then cancels it like a
+// signal would, and returns its output.
+func runUntilListening(t *testing.T, args []string, vars map[string]string, while ...func()) (stdout, stderr string, err error) {
+	t.Helper()
+	return runUntilListeningOn(t, args, vars, apiPort(vars), while...)
+}
+
+// runUntilListeningOn is runUntilListening for an API port that does not come
+// from VELA_LISTEN_ADDR.
+func runUntilListeningOn(t *testing.T, args []string, vars map[string]string, port string, while ...func()) (stdout, stderr string, err error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -116,14 +133,17 @@ func runUntilListening(t *testing.T, args []string, vars map[string]string) (std
 	go func() { done <- run(ctx, args, &outBuf, &errBuf, lookup(vars)) }()
 
 	deadline := time.After(10 * time.Second)
-	for !listening(vars["VELA_PEER_PORT"]) {
+	for !listening(port) {
 		select {
 		case err := <-done:
 			return outBuf.String(), errBuf.String(), fmt.Errorf("run returned before listening: %w", err)
 		case <-deadline:
-			t.Fatalf("the daemon does not listen on port %s after 10s:\n%s", vars["VELA_PEER_PORT"], errBuf.String())
+			t.Fatalf("the daemon does not listen on port %s after 10s:\n%s", port, errBuf.String())
 		case <-time.After(10 * time.Millisecond):
 		}
+	}
+	for _, f := range while {
+		f()
 	}
 	cancel()
 	select {
@@ -189,7 +209,7 @@ func TestRunStartsAndStops(t *testing.T) {
 	}
 
 	msgs, migrated := withoutMigrations(messages(stderr))
-	if want := "starting,database opened,torrent client started,torrents restored,stopping,torrent client stopped,database closed,stopped"; strings.Join(msgs, ",") != want {
+	if want := "starting,database opened,torrent client started,torrents restored,api listening,stopping,torrent client stopped,database closed,stopped"; strings.Join(msgs, ",") != want {
 		t.Fatalf("log messages = %s, want %s (besides the migrations); log:\n%s", strings.Join(msgs, ","), want, stderr)
 	}
 	if migrated == 0 {
@@ -198,7 +218,7 @@ func TestRunStartsAndStops(t *testing.T) {
 	first, _, _ := strings.Cut(stderr, "\n")
 	for _, want := range []string{
 		"version=dev",
-		"config.ListenAddr=:8090",
+		"config.ListenAddr=" + vars["VELA_LISTEN_ADDR"],
 		"config.DataDir=" + vars["VELA_DATA_DIR"],
 		"config.LogLevel=info",
 		"config.PeerPort=" + vars["VELA_PEER_PORT"],
@@ -208,8 +228,13 @@ func TestRunStartsAndStops(t *testing.T) {
 			t.Errorf("first log line %q does not contain %q", first, want)
 		}
 	}
-	if want := "component=torrent port=" + vars["VELA_PEER_PORT"]; !strings.Contains(stderr, want) {
-		t.Errorf("log does not contain %q:\n%s", want, stderr)
+	for _, want := range []string{
+		"component=torrent port=" + vars["VELA_PEER_PORT"],
+		`msg="api listening" component=api addr=` + vars["VELA_LISTEN_ADDR"],
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("log does not contain %q:\n%s", want, stderr)
+		}
 	}
 	if stdout != "" {
 		t.Errorf("stdout = %q, want empty", stdout)
@@ -235,7 +260,7 @@ func TestRunMigratesOnce(t *testing.T) {
 		t.Fatalf("second run() error = %v", err)
 	}
 	got := strings.Join(messages(stderr), ",")
-	if want := "starting,database opened,torrent client started,torrents restored,stopping,torrent client stopped,database closed,stopped"; got != want {
+	if want := "starting,database opened,torrent client started,torrents restored,api listening,stopping,torrent client stopped,database closed,stopped"; got != want {
 		t.Fatalf("second run log messages = %s, want %s; log:\n%s", got, want, stderr)
 	}
 }
@@ -251,7 +276,7 @@ func TestRunCancelledAtStart(t *testing.T) {
 		t.Fatalf("run() with a cancelled context error = %v, want nil; log:\n%s", err, stderr.String())
 	}
 	msgs, _ := withoutMigrations(messages(stderr.String()))
-	if want := "starting,database opened,torrent client started,torrents restored,stopping,torrent client stopped,database closed,stopped"; strings.Join(msgs, ",") != want {
+	if want := "starting,database opened,torrent client started,torrents restored,api listening,stopping,torrent client stopped,database closed,stopped"; strings.Join(msgs, ",") != want {
 		t.Fatalf("log messages = %s, want %s (besides the migrations); log:\n%s", strings.Join(msgs, ","), want, stderr.String())
 	}
 }
@@ -275,15 +300,20 @@ func TestRunDatabaseCannotOpen(t *testing.T) {
 }
 
 func TestRunConfigFile(t *testing.T) {
+	// The API listens on the address of the file: no VELA_LISTEN_ADDR.
+	vars := testEnv(t, nil)
+	port := strconv.Itoa(freePort(t))
+	addr := "127.0.0.1:" + port
+	delete(vars, "VELA_LISTEN_ADDR")
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(path, []byte("ListenAddr: \":9999\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("ListenAddr: \""+addr+"\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, stderr, err := runUntilListening(t, []string{"--config", path}, testEnv(t, nil))
+	_, stderr, err := runUntilListeningOn(t, []string{"--config", path}, vars, port)
 	if err != nil {
 		t.Fatalf("run() error = %v", err)
 	}
-	if !strings.Contains(stderr, "config.ListenAddr=:9999") {
+	if !strings.Contains(stderr, "config.ListenAddr="+addr) {
 		t.Errorf("log does not show the ListenAddr from the file:\n%s", stderr)
 	}
 }
@@ -310,7 +340,7 @@ func TestRunJSONLog(t *testing.T) {
 		msgs = append(msgs, rec.Msg)
 	}
 	msgs, migrated := withoutMigrations(msgs)
-	if got, want := strings.Join(msgs, ","), "starting,database opened,torrent client started,torrents restored,stopping,torrent client stopped,database closed,stopped"; got != want || migrated == 0 {
+	if got, want := strings.Join(msgs, ","), "starting,database opened,torrent client started,torrents restored,api listening,stopping,torrent client stopped,database closed,stopped"; got != want || migrated == 0 {
 		t.Errorf("log messages = %s and %d migrations, want %s and at least one migration", got, migrated, want)
 	}
 }
@@ -478,14 +508,16 @@ func TestShutdownOnSignal(t *testing.T) {
 			if err != nil || !strings.Contains(line, "msg=starting") {
 				t.Fatalf("first line = %q, %v; want the starting line", line, err)
 			}
-			// The database lines come before the torrent client's.
-			for !strings.Contains(line, `msg="torrent client started"`) {
+			// The API comes last.
+			for !strings.Contains(line, `msg="api listening"`) {
 				if line, err = out.ReadString('\n'); err != nil {
-					t.Fatalf("reading the log up to the torrent client started line: %v", err)
+					t.Fatalf("reading the log up to the api listening line: %v", err)
 				}
 			}
-			if !listening(vars["VELA_PEER_PORT"]) {
-				t.Fatalf("the daemon does not listen on port %s", vars["VELA_PEER_PORT"])
+			for _, port := range []string{vars["VELA_PEER_PORT"], apiPort(vars)} {
+				if !listening(port) {
+					t.Fatalf("the daemon does not listen on port %s", port)
+				}
 			}
 
 			sent := time.Now()
@@ -509,9 +541,9 @@ func TestShutdownOnSignal(t *testing.T) {
 	}
 }
 
-// part stands for the service, the torrent client or the database in a
-// shutdown: it records its name in order when it is closed, and blocks until
-// release is closed if that is set.
+// part stands for the HTTP server, the service, the torrent client or the
+// database in a shutdown: it records its name in order when it is closed,
+// and blocks until release is closed if that is set.
 type part struct {
 	name     string
 	order    *[]string
@@ -520,10 +552,14 @@ type part struct {
 	deadline time.Duration // the time left on the context Close got
 }
 
-func (p *part) close() error {
+func (p *part) record(name string) {
 	p.mu.Lock()
-	*p.order = append(*p.order, p.name)
+	*p.order = append(*p.order, name)
 	p.mu.Unlock()
+}
+
+func (p *part) close() error {
+	p.record(p.name)
 	if p.release != nil {
 		<-p.release
 	}
@@ -543,15 +579,41 @@ func (p servicePart) Close(ctx context.Context) error {
 	return p.close()
 }
 
-// newParts returns a service, a torrent client and a database that record
-// the order they are closed in.
-func newParts() (svc servicePart, eng, db *part, order func() []string) {
+// httpPart is the HTTP server. Its Shutdown records the time left on its
+// context; if hang is set, it waits for the context to end, as for a request
+// that does not finish. Close is recorded as "http close".
+type httpPart struct {
+	*part
+	hang bool
+}
+
+func (p *httpPart) Shutdown(ctx context.Context) error {
+	if d, ok := ctx.Deadline(); ok {
+		p.deadline = time.Until(d)
+	}
+	p.record(p.name)
+	if p.hang {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return nil
+}
+
+func (p *httpPart) Close() error {
+	p.record("http close")
+	return nil
+}
+
+// newParts returns an HTTP server, a service, a torrent client and a database
+// that record the order they are closed in.
+func newParts() (srv *httpPart, svc servicePart, eng, db *part, order func() []string) {
 	var mu sync.Mutex
 	var closed []string
+	srv = &httpPart{part: &part{name: "http server", order: &closed, mu: &mu}}
 	svc = servicePart{&part{name: "service", order: &closed, mu: &mu}}
 	eng = &part{name: "torrent client", order: &closed, mu: &mu}
 	db = &part{name: "database", order: &closed, mu: &mu}
-	return svc, eng, db, func() []string {
+	return srv, svc, eng, db, func() []string {
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Clone(closed)
@@ -559,24 +621,49 @@ func newParts() (svc servicePart, eng, db *part, order func() []string) {
 }
 
 func TestShutdownOrder(t *testing.T) {
-	svc, eng, db, order := newParts()
+	srv, svc, eng, db, order := newParts()
 	var log bytes.Buffer
-	if err := shutdown(svc, eng, db, slog.New(slog.NewTextHandler(&log, nil)), time.Minute, time.Hour); err != nil {
+	if err := shutdown(srv, svc, eng, db, slog.New(slog.NewTextHandler(&log, nil)), time.Minute, time.Hour); err != nil {
 		t.Fatalf("shutdown() error = %v", err)
 	}
-	if got, want := strings.Join(order(), ","), "service,torrent client,database"; got != want {
+	if got, want := strings.Join(order(), ","), "http server,service,torrent client,database"; got != want {
 		t.Errorf("closed %s, want %s", got, want)
 	}
+	if srv.deadline <= 59*time.Second || srv.deadline > time.Minute {
+		t.Errorf("the HTTP server got %v to shut down, want the drain time, 1m", srv.deadline)
+	}
 	if svc.deadline <= 59*time.Second || svc.deadline > time.Minute {
-		t.Errorf("the service got %v to close, want the drain time, 1m", svc.deadline)
+		t.Errorf("the service got %v to close, want what is left of the drain time, about 1m", svc.deadline)
 	}
 	if got, want := strings.Join(messages(log.String()), ","), "stopping,stopped"; got != want {
 		t.Errorf("log messages = %s, want %s", got, want)
 	}
 }
 
+// TestShutdownDrainTimeout checks that requests running past the drain time
+// have their connections closed, and that the service is closed after them
+// with the time left, none.
+func TestShutdownDrainTimeout(t *testing.T) {
+	srv, svc, eng, db, order := newParts()
+	srv.hang = true
+	var log bytes.Buffer
+	const drain = 50 * time.Millisecond
+	if err := shutdown(srv, svc, eng, db, slog.New(slog.NewTextHandler(&log, nil)), drain, time.Hour); err != nil {
+		t.Fatalf("shutdown() error = %v", err)
+	}
+	if got, want := strings.Join(order(), ","), "http server,http close,service,torrent client,database"; got != want {
+		t.Errorf("closed %s, want %s", got, want)
+	}
+	if svc.deadline > 0 {
+		t.Errorf("the service got %v to close, want nothing left of the drain time", svc.deadline)
+	}
+	if !strings.Contains(log.String(), "level=WARN msg=\"requests still running after the drain time, closing their connections\" drain=50ms") {
+		t.Errorf("no warning about the requests cut:\n%s", log.String())
+	}
+}
+
 func TestShutdownTimeout(t *testing.T) {
-	svc, eng, db, order := newParts()
+	srv, svc, eng, db, order := newParts()
 	// The torrent client does not return: the shutdown gives up on it.
 	eng.release = make(chan struct{})
 	t.Cleanup(func() { close(eng.release) })
@@ -584,18 +671,154 @@ func TestShutdownTimeout(t *testing.T) {
 
 	const limit = 100 * time.Millisecond
 	start := time.Now()
-	err := shutdown(svc, eng, db, slog.New(slog.NewTextHandler(&log, nil)), time.Minute, limit)
+	err := shutdown(srv, svc, eng, db, slog.New(slog.NewTextHandler(&log, nil)), time.Minute, limit)
 	if elapsed := time.Since(start); elapsed < limit || elapsed > 2*time.Second {
 		t.Errorf("shutdown took %v, want a little over %v", elapsed, limit)
 	}
 	if want := "shutdown did not finish within 100ms, still stopping the torrent client"; err == nil || err.Error() != want {
 		t.Fatalf("shutdown() error = %v, want %q", err, want)
 	}
-	if got, want := strings.Join(order(), ","), "service,torrent client"; got != want {
+	if got, want := strings.Join(order(), ","), "http server,service,torrent client"; got != want {
 		t.Errorf("closed %s, want %s", got, want)
 	}
 	if got, want := strings.Join(messages(log.String()), ","), "stopping"; got != want {
 		t.Errorf("log messages = %s, want %s: no stopped line", got, want)
+	}
+}
+
+// TestShutdownHTTPTimeout checks that a hanging HTTP shutdown is named in the
+// error.
+func TestShutdownHTTPTimeout(t *testing.T) {
+	srv, svc, eng, db, _ := newParts()
+	srv.hang = true
+	err := shutdown(srv, svc, eng, db, slog.New(slog.DiscardHandler), time.Hour, 50*time.Millisecond)
+	if want := "shutdown did not finish within 50ms, still stopping the http server"; err == nil || err.Error() != want {
+		t.Fatalf("shutdown() error = %v, want %q", err, want)
+	}
+}
+
+// TestShutdownLetsRequestFinish runs a real HTTP server: on shutdown, the
+// request in progress still gets its answer, and a new connection is refused.
+func TestShutdownLetsRequestFinish(t *testing.T) {
+	inHandler := make(chan struct{})
+	finish := make(chan struct{})
+	srv := &http.Server{
+		ReadHeaderTimeout: time.Second,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			close(inHandler)
+			<-finish
+			_, _ = io.WriteString(w, "done")
+		}),
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	go func() { _ = srv.Serve(ln) }()
+
+	type answer struct {
+		body string
+		err  error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		res, err := http.Get("http://" + addr + "/")
+		if err != nil {
+			answered <- answer{err: err}
+			return
+		}
+		defer res.Body.Close() //nolint:errcheck // test
+		b, err := io.ReadAll(res.Body)
+		answered <- answer{string(b), err}
+	}()
+	<-inHandler
+
+	_, svc, eng, db, order := newParts()
+	stopped := make(chan error, 1)
+	go func() {
+		stopped <- shutdown(srv, svc, eng, db, slog.New(slog.DiscardHandler), 10*time.Second, time.Minute)
+	}()
+
+	// The listener closes at once; the running request holds the shutdown.
+	deadline := time.Now().Add(5 * time.Second)
+	for listeningAddr(addr) {
+		if time.Now().After(deadline) {
+			t.Fatal("the server still takes connections 5s after the shutdown began")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := order(); len(got) != 0 {
+		t.Errorf("closed %v while a request runs, want nothing yet", got)
+	}
+
+	close(finish)
+	if a := <-answered; a.err != nil || a.body != "done" {
+		t.Errorf("the running request got %q, %v; want done", a.body, a.err)
+	}
+	if err := <-stopped; err != nil {
+		t.Fatalf("shutdown() error = %v", err)
+	}
+	if got, want := strings.Join(order(), ","), "service,torrent client,database"; got != want {
+		t.Errorf("closed %s, want %s", got, want)
+	}
+}
+
+// listeningAddr reports whether something accepts TCP connections on addr.
+func listeningAddr(addr string) bool {
+	c, err := net.DialTimeout("tcp", addr, time.Second)
+	if err != nil {
+		return false
+	}
+	_ = c.Close()
+	return true
+}
+
+func TestRunServesAPI(t *testing.T) {
+	vars := testEnv(t, nil)
+	var status int
+	var body string
+	_, stderr, err := runUntilListening(t, nil, vars, func() {
+		res, err := http.Get("http://" + vars["VELA_LISTEN_ADDR"] + "/api/v1/health")
+		if err != nil {
+			t.Errorf("GET /api/v1/health: %v", err)
+			return
+		}
+		defer res.Body.Close() //nolint:errcheck // test
+		b, _ := io.ReadAll(res.Body)
+		status, body = res.StatusCode, string(b)
+	})
+	if err != nil {
+		t.Fatalf("run() error = %v", err)
+	}
+	if status != http.StatusOK || !strings.Contains(body, `"status":"ok"`) || !strings.Contains(body, `"version":"dev"`) {
+		t.Errorf("GET /api/v1/health = %d %s, want 200 with ok and version dev", status, body)
+	}
+	if strings.Contains(stderr, "level=ERROR") {
+		t.Errorf("errors in the log:\n%s", stderr)
+	}
+}
+
+func TestRunListenAddrInUse(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close() //nolint:errcheck // test cleanup
+
+	vars := testEnv(t, map[string]string{"VELA_LISTEN_ADDR": l.Addr().String()})
+	var stdout, stderr syncBuffer
+	err = run(context.Background(), nil, &stdout, &stderr, lookup(vars))
+	if err == nil || !strings.Contains(err.Error(), "http server: listen tcp "+l.Addr().String()) {
+		t.Fatalf("run() error = %v, want an http server listen error", err)
+	}
+	// Everything started before is closed.
+	msgs, _ := withoutMigrations(messages(stderr.String()))
+	if want := "starting,database opened,torrent client started,torrents restored,torrent client stopped,database closed"; strings.Join(msgs, ",") != want {
+		t.Errorf("log messages = %s, want %s; log:\n%s", strings.Join(msgs, ","), want, stderr.String())
+	}
+	if listening(vars["VELA_PEER_PORT"]) {
+		t.Errorf("the peer port %s is still open", vars["VELA_PEER_PORT"])
 	}
 }
 
