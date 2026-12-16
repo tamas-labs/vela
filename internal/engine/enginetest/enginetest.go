@@ -39,6 +39,7 @@ func Run(t *testing.T, newEngine NewEngine) {
 		{"AddedAt", testAddedAt},
 		{"Completed", testCompleted},
 		{"ErrorState", testErrorState},
+		{"Files", testFiles},
 		{"Closed", testClosed},
 	}
 	for _, tt := range tests {
@@ -251,6 +252,9 @@ func testNotFound(t *testing.T, e engine.Engine) {
 	if err := e.Resume(ctx, hash); !errors.Is(err, engine.ErrNotFound) {
 		t.Errorf("Resume error = %v, want ErrNotFound", err)
 	}
+	if _, err := e.Files(ctx, hash); !errors.Is(err, engine.ErrNotFound) {
+		t.Errorf("Files error = %v, want ErrNotFound", err)
+	}
 	for _, deleteFiles := range []bool{false, true} {
 		if err := e.Remove(ctx, hash, deleteFiles); !errors.Is(err, engine.ErrNotFound) {
 			t.Errorf("Remove(deleteFiles=%v) error = %v, want ErrNotFound", deleteFiles, err)
@@ -289,6 +293,9 @@ func testClosed(t *testing.T, e engine.Engine) {
 	}
 	if _, err := e.MetaInfo(ctx, hash); !errors.Is(err, engine.ErrClosed) {
 		t.Errorf("MetaInfo error = %v, want ErrClosed", err)
+	}
+	if _, err := e.Files(ctx, hash); !errors.Is(err, engine.ErrClosed) {
+		t.Errorf("Files error = %v, want ErrClosed", err)
 	}
 }
 
@@ -414,6 +421,70 @@ func testMetaInfo(t *testing.T, newEngine NewEngine) {
 	if st.InfoHash != hash || st.Name != "meta.bin" || st.Size != 50_000 {
 		t.Errorf("Add of the metainfo = %s %q %d bytes, want %s %q %d bytes", st.InfoHash, st.Name, st.Size, hash, "meta.bin", 50_000)
 	}
+}
+
+// testFiles lists the files of torrents: none while a magnet link waits for
+// its metadata, then every file but the padding, in the order of the
+// metadata, with its path under the save path.
+func testFiles(t *testing.T, e engine.Engine) {
+	ctx := t.Context()
+	files := func(t *testing.T, hash engine.InfoHash) []engine.File {
+		t.Helper()
+		list, err := e.Files(ctx, hash)
+		if err != nil {
+			t.Fatalf("Files(%s) error = %v", hash, err)
+		}
+		for _, f := range list {
+			if f.BytesCompleted < 0 || f.BytesCompleted > f.Size {
+				t.Errorf("Files(%s): %s has BytesCompleted %d, want 0 to its size %d", hash, f.Path, f.BytesCompleted, f.Size)
+			}
+		}
+		return list
+	}
+	wantPaths := func(t *testing.T, got []engine.File, want []engine.File) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatalf("Files() = %+v, want %+v", got, want)
+		}
+		for i := range want {
+			if got[i].Path != want[i].Path || got[i].Size != want[i].Size {
+				t.Errorf("Files()[%d] = %s, %d bytes; want %s, %d bytes", i, got[i].Path, got[i].Size, want[i].Path, want[i].Size)
+			}
+		}
+	}
+
+	t.Run("magnet without metadata", func(t *testing.T) {
+		st := mustAdd(t, e, engine.AddRequest{Magnet: Magnet(Hash(t.Name()), "waiting"), SavePath: t.TempDir()})
+		if got := files(t, st.InfoHash); len(got) != 0 {
+			t.Errorf("Files() = %+v, want an empty list before the metadata", got)
+		}
+	})
+
+	t.Run("single file", func(t *testing.T) {
+		data, hash := Torrent("single.bin", 50_000)
+		mustAdd(t, e, engine.AddRequest{Torrent: data, SavePath: t.TempDir()})
+		got := files(t, hash)
+		wantPaths(t, got, []engine.File{{Path: "single.bin", Size: 50_000}})
+		if len(got) == 1 && got[0].BytesCompleted != 0 {
+			t.Errorf("BytesCompleted = %d, want 0 without any data", got[0].BytesCompleted)
+		}
+	})
+
+	t.Run("multi-file", func(t *testing.T) {
+		data, hash := MultiFileTorrent("album",
+			TorrentFile{Path: "cover.jpg", Size: 1000},
+			TorrentFile{Path: ".pad/15384", Size: pieceLength - 1000, Padding: true},
+			TorrentFile{Path: "disc 1/01.flac", Size: 40_000},
+			TorrentFile{Path: "empty.txt", Size: 0},
+		)
+		// A paused torrent lists its files too.
+		mustAdd(t, e, engine.AddRequest{Torrent: data, SavePath: t.TempDir(), Paused: true})
+		wantPaths(t, files(t, hash), []engine.File{
+			{Path: "album/cover.jpg", Size: 1000},
+			{Path: "album/disc 1/01.flac", Size: 40_000},
+			{Path: "album/empty.txt", Size: 0},
+		})
+	})
 }
 
 func testAddedAt(t *testing.T, e engine.Engine) {

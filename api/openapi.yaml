@@ -214,8 +214,9 @@ paths:
       summary: List the files of a torrent
       description: |
         The files of the torrent with their size and progress, in the order of
-        the torrent. The list is empty until the metadata of a magnet link
-        arrives, and for a torrent that could not be restored.
+        the torrent, all of them at once. Padding files (BEP 47) are left out.
+        The list is empty until the metadata of a magnet link arrives, and for
+        a torrent that could not be restored.
       tags: [torrents]
       responses:
         "200":
@@ -600,7 +601,11 @@ components:
       properties:
         path:
           type: string
-          description: The path of the file within the torrent, with `/` as the separator.
+          description: |
+            Where the file is under the save path of the torrent (its `path`),
+            with `/` as the separator: the name of a single-file torrent, or
+            the name of a multi-file torrent, its directory, then the path of
+            the file in it.
         sizeBytes:
           type: integer
           format: int64

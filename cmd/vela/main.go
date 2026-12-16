@@ -152,7 +152,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 	// The API comes last, once there is a service behind it. A port in use
 	// stops the daemon.
 	apiLogger := logger.With("component", "api")
-	srv := api.NewServer(api.Options{Version: version, APIKey: apiKey, Started: started, Logger: apiLogger}).HTTPServer(cfg.ListenAddr)
+	srv := api.NewServer(api.Options{
+		Version:  version,
+		APIKey:   apiKey,
+		Torrents: svc,
+		Started:  started,
+		Logger:   apiLogger,
+	}).HTTPServer(cfg.ListenAddr)
 	var lc net.ListenConfig
 	ln, err := lc.Listen(startCtx, "tcp", cfg.ListenAddr)
 	if err != nil {

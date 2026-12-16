@@ -1,0 +1,122 @@
+package api
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/tamas-labs/vela/internal/api/gen"
+	"github.com/tamas-labs/vela/internal/engine"
+	"github.com/tamas-labs/vela/internal/service"
+)
+
+// Torrents is what the endpoints of the torrents need of the service;
+// *service.Service implements it.
+type Torrents interface {
+	// List returns every torrent in the order of the queue.
+	List(ctx context.Context) ([]service.Torrent, error)
+	// Get returns one torrent, or an error matching engine.ErrNotFound.
+	Get(ctx context.Context, hash engine.InfoHash) (service.Torrent, error)
+	// Files returns the files of a torrent, or an error matching
+	// engine.ErrNotFound.
+	Files(ctx context.Context, hash engine.InfoHash) ([]engine.File, error)
+}
+
+var _ Torrents = (*service.Service)(nil)
+
+// ListTorrents lists the torrents in the order of the queue, those in the
+// state asked for only.
+func (s *Server) ListTorrents(ctx context.Context, req gen.ListTorrentsRequestObject) (gen.ListTorrentsResponseObject, error) {
+	var state gen.TorrentState
+	if req.Params.State != nil {
+		// The generated code takes any string for the enum.
+		state = *req.Params.State
+		if !state.Valid() {
+			return nil, fmt.Errorf("%w: unknown state %q", engine.ErrInvalidInput, state)
+		}
+	}
+	ts, err := s.torrents.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	list := make(gen.ListTorrents200JSONResponse, 0, len(ts))
+	for _, t := range ts {
+		dto := torrentDTO(t)
+		if state == "" || dto.State == state {
+			list = append(list, dto)
+		}
+	}
+	return list, nil
+}
+
+// GetTorrent returns a torrent.
+func (s *Server) GetTorrent(ctx context.Context, req gen.GetTorrentRequestObject) (gen.GetTorrentResponseObject, error) {
+	hash, err := engine.ParseInfoHash(req.Id)
+	if err != nil {
+		return nil, err
+	}
+	t, err := s.torrents.Get(ctx, hash)
+	if err != nil {
+		return nil, err
+	}
+	return gen.GetTorrent200JSONResponse(torrentDTO(t)), nil
+}
+
+// ListTorrentFiles lists the files of a torrent.
+func (s *Server) ListTorrentFiles(ctx context.Context, req gen.ListTorrentFilesRequestObject) (gen.ListTorrentFilesResponseObject, error) {
+	hash, err := engine.ParseInfoHash(req.Id)
+	if err != nil {
+		return nil, err
+	}
+	files, err := s.torrents.Files(ctx, hash)
+	if err != nil {
+		return nil, err
+	}
+	// Not nil, so that no files is [], not null.
+	list := make(gen.ListTorrentFiles200JSONResponse, len(files))
+	for i, f := range files {
+		list[i] = fileDTO(f)
+	}
+	return list, nil
+}
+
+// torrentDTO is the answer for a torrent: the only place that maps the
+// service's torrent to the API's. The times are in UTC; completedAt and
+// error are null when there is none.
+func torrentDTO(t service.Torrent) gen.Torrent {
+	dto := gen.Torrent{
+		Id:            t.InfoHash.String(),
+		Name:          t.Name,
+		State:         gen.TorrentState(t.State),
+		Path:          t.Dir,
+		SizeBytes:     t.Size,
+		DoneBytes:     t.BytesCompleted,
+		Progress:      t.Progress,
+		DownRate:      t.DownloadRate,
+		UpRate:        t.UploadRate,
+		Peers:         t.Peers,
+		QueuePosition: int(t.QueuePos),
+		Paused:        t.Paused,
+		AddedAt:       t.AddedAt.UTC(),
+	}
+	if !t.CompletedAt.IsZero() {
+		at := t.CompletedAt.UTC()
+		dto.CompletedAt = &at
+	}
+	// The error says why a torrent is in the error state. A queued torrent
+	// may still carry the error it was resumed from.
+	if t.State == engine.StateError && t.Error != "" {
+		msg := t.Error
+		dto.Error = &msg
+	}
+	return dto
+}
+
+// fileDTO is the answer for a file of a torrent; an empty file counts as
+// complete.
+func fileDTO(f engine.File) gen.TorrentFile {
+	progress := 1.0
+	if f.Size > 0 {
+		progress = float64(f.BytesCompleted) / float64(f.Size)
+	}
+	return gen.TorrentFile{Path: f.Path, SizeBytes: f.Size, DoneBytes: f.BytesCompleted, Progress: progress}
+}

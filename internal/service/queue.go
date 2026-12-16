@@ -202,7 +202,7 @@ func (s *Service) Remove(ctx context.Context, hash engine.InfoHash, deleteFiles 
 	s.dequeueLocked(hash)
 	err = s.store.DeleteTorrent(ctx, hash)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		s.removePendingLocked(hash, ent.dir, st, err)
+		s.removePendingLocked(hash, ent, st, err)
 		err = fmt.Errorf("delete the saved torrent: %w; it is tried again", err)
 	} else {
 		err = nil
@@ -227,13 +227,17 @@ func (s *Service) statusLocked(ctx context.Context, hash engine.InfoHash, ent *e
 
 // removePendingLocked keeps a torrent that is out of the engine but whose
 // saved row could not be deleted: it is reported in StateError with the
-// reason, and the poll loop deletes the row. The caller holds mu too.
-func (s *Service) removePendingLocked(hash engine.InfoHash, dir string, st engine.Status, err error) {
+// reason, with what old knew of it, and the poll loop deletes the row. The
+// caller holds mu too.
+func (s *Service) removePendingLocked(hash engine.InfoHash, old *entry, st engine.Status, err error) {
 	reason := fmt.Errorf("%w: %w", ErrRemovePending, err).Error()
 	s.logger.Warn("removal not finished, trying again", "hash", hash, "name", st.Name, "err", err)
 	s.torrents[hash] = &entry{
-		dir:      dir,
-		removing: true,
+		dir:         old.dir,
+		queuePos:    old.queuePos,
+		paused:      old.paused,
+		completedAt: old.completedAt,
+		removing:    true,
 		broken: &engine.Status{
 			InfoHash: hash,
 			Name:     st.Name,
@@ -421,8 +425,9 @@ func (s *Service) poll(interval time.Duration) {
 // watchLocked saves what changed in the running torrents: the metainfo once
 // the metadata is there, the completion time once, and a new error. Paused
 // and queued torrents do not change, so with only those it does nothing. A
-// failure is logged and tried again at the next poll. It runs without mu:
-// what it changes, Get and List do not read.
+// failure is logged and tried again at the next poll. It runs without mu,
+// and takes it only to note the completion time, which Get and List read:
+// they do not wait for its store writes.
 func (s *Service) watchLocked(ctx context.Context) {
 	if !s.anyRunningLocked() {
 		return
@@ -471,11 +476,15 @@ func (s *Service) saveChangesLocked(ctx context.Context, ent *entry, st engine.S
 			}
 		}
 	}
-	if !ent.completed && complete(st) {
-		if err := s.store.SetCompleted(ctx, hash, time.Now()); err != nil {
+	if ent.completedAt.IsZero() && complete(st) {
+		at := time.Now().UTC()
+		if err := s.store.SetCompleted(ctx, hash, at); err != nil {
 			s.logger.Warn("save completion", "hash", hash, "err", err)
 		} else {
-			ent.completed = true
+			// Get and List read it.
+			s.mu.Lock()
+			ent.completedAt = at
+			s.mu.Unlock()
 			s.logger.Info("download completed", "hash", hash, "name", st.Name)
 		}
 	}

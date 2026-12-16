@@ -70,10 +70,12 @@ type metainfo struct {
 }
 
 // file is a file of a torrent: its path under the save path, starting with
-// the torrent's name, and its length.
+// the torrent's name, and its length. A padding file (BEP 47) only fills the
+// space up to the next piece; it is never shown.
 type file struct {
-	path   []string
-	length int64
+	path    []string
+	length  int64
+	padding bool
 }
 
 // parseTorrent reads a .torrent file: the info hash is the SHA-1 of the raw
@@ -163,7 +165,8 @@ func infoFiles(name string, info map[string]any) ([]file, error) {
 			}
 			path = append(path, s)
 		}
-		files = append(files, file{path: path, length: length})
+		attr, _ := dict["attr"].(string)
+		files = append(files, file{path: path, length: length, padding: strings.ContainsRune(attr, 'p')})
 	}
 	return files, nil
 }

@@ -314,7 +314,10 @@ type TorrentFile struct {
 	// DoneBytes The bytes of the file downloaded and verified.
 	DoneBytes int64 `json:"doneBytes"`
 
-	// Path The path of the file within the torrent, with `/` as the separator.
+	// Path Where the file is under the save path of the torrent (its `path`),
+	// with `/` as the separator: the name of a single-file torrent, or
+	// the name of a multi-file torrent, its directory, then the path of
+	// the file in it.
 	Path string `json:"path"`
 
 	// Progress doneBytes / sizeBytes, from 0 to 1; 1 for an empty file.
