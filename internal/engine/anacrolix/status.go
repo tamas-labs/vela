@@ -155,15 +155,16 @@ func (e *Engine) List(ctx context.Context) ([]engine.Status, error) {
 
 // snapshot is the part of an entry guarded by Engine.mu.
 type snapshot struct {
-	down, up int64
-	err      string
-	paused   bool
+	down, up  int64
+	err       string
+	paused    bool
+	verifying bool
 }
 
 // snapshot copies the guarded fields; the caller holds Engine.mu. A paused
 // torrent moves no data, so its rates are zero.
 func (ent *entry) snapshot() snapshot {
-	snap := snapshot{err: ent.err, paused: ent.paused}
+	snap := snapshot{err: ent.err, paused: ent.paused, verifying: ent.verifying}
 	if !ent.paused {
 		snap.down, snap.up = ent.meter.rates()
 	}
@@ -198,7 +199,9 @@ func (ent *entry) status(snap snapshot) engine.Status {
 		st.State = engine.StatePaused
 	case info == nil:
 		st.State = engine.StateMetadata
-	case ent.t.Complete().Bool():
+	case ent.t.Complete().Bool() && !snap.verifying:
+		// Between two pieces of a check anacrolix reports the torrent
+		// complete; it is not known to be until the check ends.
 		st.State = engine.StateSeeding
 	default:
 		st.State = engine.StateDownloading

@@ -48,6 +48,13 @@ func (f failingStore) SetPaused(ctx context.Context, hash engine.InfoHash, pause
 	return f.Store.SetPaused(ctx, hash, paused)
 }
 
+func (f failingStore) SetCompleted(ctx context.Context, hash engine.InfoHash, at time.Time) error {
+	if f.fails("SetCompleted") {
+		return errInjected
+	}
+	return f.Store.SetCompleted(ctx, hash, at)
+}
+
 func (f failingStore) SetRemoving(ctx context.Context, hash engine.InfoHash, removing, deleteFiles bool) error {
 	if f.fails("SetRemoving") {
 		return errInjected
@@ -69,14 +76,21 @@ func (f failingStore) SetSetting(ctx context.Context, key, value string) error {
 	return f.Store.SetSetting(ctx, key, value)
 }
 
-// failingEngine is the fake engine with failing Pause, Resume and Remove,
-// when set. With failRemove, Remove fails and keeps the torrent; with
+// failingEngine is the fake engine with failing Pause, Resume, Verify and
+// Remove, when set. With failRemove, Remove fails and keeps the torrent; with
 // failRemoveAfter, it takes the torrent out and then fails, as the real
 // engine does when it cannot delete a file.
 type failingEngine struct {
 	*fake.Engine
-	failPause, failResume       bool
-	failRemove, failRemoveAfter bool
+	failPause, failResume, failVerify bool
+	failRemove, failRemoveAfter       bool
+}
+
+func (f *failingEngine) Verify(ctx context.Context, hash engine.InfoHash) error {
+	if f.failVerify {
+		return errInjected
+	}
+	return f.Engine.Verify(ctx, hash)
 }
 
 func (f *failingEngine) Pause(ctx context.Context, hash engine.InfoHash) error {

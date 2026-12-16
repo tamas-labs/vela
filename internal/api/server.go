@@ -138,32 +138,6 @@ func (s *Server) GetVersion(context.Context, gen.GetVersionRequestObject) (gen.G
 	return gen.GetVersion200JSONResponse{Version: s.version, ApiVersion: APIVersion}, nil
 }
 
-// AddTorrent adds a torrent from a magnet link or a .torrent file.
-func (s *Server) AddTorrent(context.Context, gen.AddTorrentRequestObject) (gen.AddTorrentResponseObject, error) {
-	return nil, errNotImplemented
-}
-
-// DeleteTorrent removes a torrent, and its files if asked.
-func (s *Server) DeleteTorrent(context.Context, gen.DeleteTorrentRequestObject) (gen.DeleteTorrentResponseObject, error) {
-	return nil, errNotImplemented
-}
-
-// PauseTorrent pauses a torrent.
-func (s *Server) PauseTorrent(context.Context, gen.PauseTorrentRequestObject) (gen.PauseTorrentResponseObject, error) {
-	return nil, errNotImplemented
-}
-
-// ResumeTorrent resumes a torrent.
-func (s *Server) ResumeTorrent(context.Context, gen.ResumeTorrentRequestObject) (gen.ResumeTorrentResponseObject, error) {
-	return nil, errNotImplemented
-}
-
-// RedownloadTorrent checks the pieces of a torrent again and downloads the
-// missing ones.
-func (s *Server) RedownloadTorrent(context.Context, gen.RedownloadTorrentRequestObject) (gen.RedownloadTorrentResponseObject, error) {
-	return nil, errNotImplemented
-}
-
 // ListFolders lists the subfolders of a folder under the download root.
 func (s *Server) ListFolders(context.Context, gen.ListFoldersRequestObject) (gen.ListFoldersResponseObject, error) {
 	return nil, errNotImplemented

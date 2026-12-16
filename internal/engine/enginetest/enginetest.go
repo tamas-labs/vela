@@ -39,6 +39,7 @@ func Run(t *testing.T, newEngine NewEngine) {
 		{"AddedAt", testAddedAt},
 		{"Completed", testCompleted},
 		{"ErrorState", testErrorState},
+		{"Verify", testVerify},
 		{"Files", testFiles},
 		{"Closed", testClosed},
 	}
@@ -255,6 +256,9 @@ func testNotFound(t *testing.T, e engine.Engine) {
 	if _, err := e.Files(ctx, hash); !errors.Is(err, engine.ErrNotFound) {
 		t.Errorf("Files error = %v, want ErrNotFound", err)
 	}
+	if err := e.Verify(ctx, hash); !errors.Is(err, engine.ErrNotFound) {
+		t.Errorf("Verify error = %v, want ErrNotFound", err)
+	}
 	for _, deleteFiles := range []bool{false, true} {
 		if err := e.Remove(ctx, hash, deleteFiles); !errors.Is(err, engine.ErrNotFound) {
 			t.Errorf("Remove(deleteFiles=%v) error = %v, want ErrNotFound", deleteFiles, err)
@@ -287,6 +291,9 @@ func testClosed(t *testing.T, e engine.Engine) {
 	}
 	if err := e.Resume(ctx, hash); !errors.Is(err, engine.ErrClosed) {
 		t.Errorf("Resume error = %v, want ErrClosed", err)
+	}
+	if err := e.Verify(ctx, hash); !errors.Is(err, engine.ErrClosed) {
+		t.Errorf("Verify error = %v, want ErrClosed", err)
 	}
 	if err := e.Remove(ctx, hash, false); !errors.Is(err, engine.ErrClosed) {
 		t.Errorf("Remove error = %v, want ErrClosed", err)
@@ -617,6 +624,91 @@ func testErrorState(t *testing.T, e engine.Engine) {
 			t.Fatalf("Resume error = %v", err)
 		}
 		wantResumed(t, hash, "after Resume")
+	})
+}
+
+// testVerify checks torrents again: Verify clears the error as Resume does
+// but keeps the pause, and returns before the check ends. Remove stops a
+// running check; Close stops the others (the cleanup closes the engine
+// while they may still run).
+func testVerify(t *testing.T, e engine.Engine) {
+	ctx := t.Context()
+	// failed adds a completed torrent without its files, as testErrorState.
+	failed := func(t *testing.T, paused bool) engine.InfoHash {
+		t.Helper()
+		data, hash := Torrent(strings.ReplaceAll(t.Name(), "/", "-")+".bin", 500_000)
+		st := mustAdd(t, e, engine.AddRequest{Torrent: data, SavePath: t.TempDir(), Completed: true, Paused: paused})
+		if st.State != engine.StateError {
+			t.Fatalf("State after Add = %s, want %s", st.State, engine.StateError)
+		}
+		return hash
+	}
+	verify := func(t *testing.T, hash engine.InfoHash, times int) {
+		t.Helper()
+		for i := range times {
+			if err := e.Verify(ctx, hash); err != nil {
+				t.Fatalf("Verify #%d error = %v", i+1, err)
+			}
+		}
+	}
+	want := func(t *testing.T, hash engine.InfoHash, state engine.State, when string) {
+		t.Helper()
+		if st := mustGet(t, e, hash); st.State != state || st.Error != "" {
+			t.Errorf("State, Error %s = %s, %q; want %s and no error", when, st.State, st.Error, state)
+		}
+	}
+
+	t.Run("error", func(t *testing.T) {
+		hash := failed(t, false)
+		// The second call while the first check may still run is no error.
+		verify(t, hash, 2)
+		// The files are missing, so the check cannot find the torrent
+		// complete.
+		want(t, hash, engine.StateDownloading, "after Verify")
+	})
+
+	t.Run("paused", func(t *testing.T) {
+		hash := failed(t, true)
+		verify(t, hash, 1)
+		want(t, hash, engine.StatePaused, "after Verify")
+		if err := e.Resume(ctx, hash); err != nil {
+			t.Fatalf("Resume error = %v", err)
+		}
+		want(t, hash, engine.StateDownloading, "after Verify and Resume")
+	})
+
+	t.Run("paused after the error", func(t *testing.T) {
+		hash := failed(t, false)
+		if err := e.Pause(ctx, hash); err != nil {
+			t.Fatalf("Pause error = %v", err)
+		}
+		verify(t, hash, 1)
+		want(t, hash, engine.StatePaused, "after Pause and Verify")
+	})
+
+	t.Run("running", func(t *testing.T) {
+		data, hash := Torrent("verify-running.bin", 500_000)
+		mustAdd(t, e, engine.AddRequest{Torrent: data, SavePath: t.TempDir()})
+		verify(t, hash, 1)
+		want(t, hash, engine.StateDownloading, "after Verify")
+	})
+
+	t.Run("magnet", func(t *testing.T) {
+		hash := Hash(t.Name())
+		mustAdd(t, e, engine.AddRequest{Magnet: Magnet(hash, ""), SavePath: t.TempDir()})
+		verify(t, hash, 1)
+		want(t, hash, engine.StateMetadata, "after Verify")
+	})
+
+	t.Run("remove", func(t *testing.T) {
+		hash := failed(t, false)
+		verify(t, hash, 1)
+		if err := e.Remove(ctx, hash, true); err != nil {
+			t.Fatalf("Remove right after Verify error = %v", err)
+		}
+		if _, err := e.Get(ctx, hash); !errors.Is(err, engine.ErrNotFound) {
+			t.Errorf("Get after Remove error = %v, want ErrNotFound", err)
+		}
 	})
 }
 

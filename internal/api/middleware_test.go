@@ -217,8 +217,8 @@ func TestErrAbortHandlerPassesThrough(t *testing.T) {
 }
 
 func TestBodyLimit(t *testing.T) {
-	c := newContract(t)
-	h := NewServer(Options{APIKey: testAPIKey}).Handler()
+	a := newTorrentAPI(t, 2)
+	c, h := a.c, a.h
 
 	magnet := `{"magnet":"magnet:?xt=urn:btih:` + testHash + `"}`
 	bigJSON := `{"magnet":"` + strings.Repeat("a", maxJSONBody) + `"}`
@@ -247,11 +247,13 @@ func TestBodyLimit(t *testing.T) {
 		chunked bool
 		want    int
 	}{
-		{"small JSON", "application/json", magnet, false, http.StatusNotImplemented},
+		{"small JSON", "application/json", magnet, false, http.StatusCreated},
 		{"JSON over 64 KiB, by length", "application/json", bigJSON, false, http.StatusRequestEntityTooLarge},
 		{"JSON over 64 KiB, while read", "application/json", bigJSON, true, http.StatusRequestEntityTooLarge},
-		{"multipart over 64 KiB", smallForm, smallBody, false, http.StatusNotImplemented},
+		// Read whole, but it is no .torrent file.
+		{"multipart over 64 KiB", smallForm, smallBody, false, http.StatusBadRequest},
 		{"multipart over 10 MiB, by length", bigForm, bigBody, false, http.StatusRequestEntityTooLarge},
+		{"multipart over 10 MiB, while read", bigForm, bigBody, true, http.StatusRequestEntityTooLarge},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/torrents", strings.NewReader(tc.body))
@@ -260,14 +262,7 @@ func TestBodyLimit(t *testing.T) {
 			}
 			req.Header.Set("Content-Type", tc.ctype)
 			req.Header.Set("X-API-Key", testAPIKey)
-			var rec *httptest.ResponseRecorder
-			if tc.want == http.StatusNotImplemented {
-				// The stub answers 501, which the spec does not know.
-				rec = httptest.NewRecorder()
-				h.ServeHTTP(rec, req)
-			} else {
-				rec = c.serve(t, h, req)
-			}
+			rec := c.serve(t, h, req)
 			if rec.Code != tc.want {
 				t.Fatalf("status = %d, want %d; body: %s", rec.Code, tc.want, rec.Body)
 			}

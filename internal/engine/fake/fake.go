@@ -26,6 +26,10 @@ type torrent struct {
 	metainfo    []byte // the .torrent file; nil until the metadata is there
 	files       []file // the files of the metadata
 	completed   bool   // AddRequest.Completed
+	// paused is set by Pause and AddRequest.Paused, and cleared by Resume:
+	// a torrent in StateError keeps it, so Verify knows to stay paused.
+	paused   bool
+	verifies int // the calls of Verify
 }
 
 var _ engine.Engine = (*Engine)(nil)
@@ -51,7 +55,7 @@ func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status,
 		return engine.Status{}, err
 	}
 
-	t := &torrent{status: engine.Status{SavePath: req.SavePath}, completed: req.Completed}
+	t := &torrent{status: engine.Status{SavePath: req.SavePath}, completed: req.Completed, paused: req.Paused}
 	if req.Magnet != "" {
 		hash, name, err := parseMagnet(req.Magnet)
 		if err != nil {
@@ -178,6 +182,7 @@ func (e *Engine) Pause(ctx context.Context, hash engine.InfoHash) error {
 	if t.status.State != engine.StateError {
 		t.status.State = engine.StatePaused
 	}
+	t.paused = true
 	t.status.DownloadRate, t.status.UploadRate = 0, 0
 	return nil
 }
@@ -195,7 +200,44 @@ func (e *Engine) Resume(ctx context.Context, hash engine.InfoHash) error {
 	if t.status.State == engine.StatePaused || t.status.State == engine.StateError {
 		t.status.State, t.status.Error = t.runningState(), ""
 	}
+	t.paused = false
 	return nil
+}
+
+// Verify clears the error of a torrent in StateError, which goes back to
+// StatePaused if it was paused and otherwise to the state of its metadata
+// and progress. The fake has no data to check, so the check ends at once
+// and the progress stays: a test that wants the check to find missing data
+// lowers BytesCompleted with Update. Verifies counts the calls.
+func (e *Engine) Verify(ctx context.Context, hash engine.InfoHash) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	t, err := e.lookup(ctx, hash)
+	if err != nil {
+		return err
+	}
+	t.verifies++
+	if t.status.State != engine.StateError {
+		return nil
+	}
+	t.status.Error = ""
+	if t.paused {
+		t.status.State = engine.StatePaused
+	} else {
+		t.status.State = t.runningState()
+	}
+	return nil
+}
+
+// Verifies returns how many times Verify was called for the torrent; 0 for
+// an unknown one.
+func (e *Engine) Verifies(hash engine.InfoHash) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if t, ok := e.torrents[hash]; ok {
+		return t.verifies
+	}
+	return 0
 }
 
 // Remove drops the torrent. The fake has no files, so deleteFiles changes

@@ -319,6 +319,9 @@ func TestRestoreBrokenRows(t *testing.T) {
 			if err := svc.Resume(t.Context(), hash); !errors.Is(err, service.ErrNotRestored) {
 				t.Errorf("Resume() error = %v, want ErrNotRestored", err)
 			}
+			if err := svc.Redownload(t.Context(), hash); !errors.Is(err, service.ErrNotRestored) {
+				t.Errorf("Redownload() error = %v, want ErrNotRestored", err)
+			}
 		})
 	}
 	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {

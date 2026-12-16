@@ -18,27 +18,35 @@ import (
 	"github.com/tamas-labs/vela/internal/engine/enginetest"
 	"github.com/tamas-labs/vela/internal/engine/fake"
 	"github.com/tamas-labs/vela/internal/service"
+	"github.com/tamas-labs/vela/internal/store"
 	"github.com/tamas-labs/vela/internal/store/sqlite"
 )
 
 // torrentAPI is the API on a real service, with the fake engine and a
 // SQLite store in a temporary directory.
 type torrentAPI struct {
-	t   *testing.T
-	c   *contract
-	h   http.Handler
-	svc *service.Service
-	eng *fake.Engine
+	t    *testing.T
+	c    *contract
+	h    http.Handler
+	svc  *service.Service
+	eng  *fake.Engine
+	root string // the download root
 }
 
 // newTorrentAPI returns the API on a service that lets limit torrents
-// download at once. The poll loop stays out of the way.
-func newTorrentAPI(t *testing.T, limit int) *torrentAPI {
+// download at once. The poll loop stays out of the way. The rows are saved
+// before the service starts, so it restores them.
+func newTorrentAPI(t *testing.T, limit int, rows ...store.Torrent) *torrentAPI {
 	t.Helper()
 	eng := fake.New()
 	db, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), sqlite.FileName), nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if _, err := db.CreateTorrent(t.Context(), row); err != nil {
+			t.Fatal(err)
+		}
 	}
 	root := filepath.Join(t.TempDir(), "downloads")
 	if err := os.Mkdir(root, 0o750); err != nil {
@@ -60,7 +68,7 @@ func newTorrentAPI(t *testing.T, limit int) *torrentAPI {
 		_ = db.Close()
 	})
 	h := NewServer(Options{APIKey: testAPIKey, Torrents: svc}).Handler()
-	return &torrentAPI{t: t, c: newContract(t), h: h, svc: svc, eng: eng}
+	return &torrentAPI{t: t, c: newContract(t), h: h, svc: svc, eng: eng, root: root}
 }
 
 // add adds a magnet link derived from seed under dir.

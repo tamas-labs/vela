@@ -40,6 +40,19 @@ type Engine interface {
 	// StateError is not an error and changes nothing.
 	Resume(ctx context.Context, hash InfoHash) error
 
+	// Verify checks every piece of the torrent on the disk again, and
+	// downloads the missing and damaged ones. It clears the error of a
+	// torrent in StateError, as Resume does, but keeps the pause: a paused
+	// torrent is checked, and downloads what it lacks after Resume.
+	//
+	// It returns at once; the check runs in the background, and on a large
+	// torrent it can take minutes. Until it ends, the torrent is not in
+	// StateSeeding: it is not known to be complete. Remove and Close stop it.
+	// A Verify while a check runs has the check start over once it ends.
+	// While a magnet link waits for its metadata there is nothing to check
+	// yet: Verify only clears the error.
+	Verify(ctx context.Context, hash InfoHash) error
+
 	// Remove takes the torrent out of the engine. With deleteFiles it also
 	// deletes the torrent's own files and the directories it created that are
 	// left empty, but never the SavePath directory itself nor anything
@@ -92,7 +105,8 @@ const (
 	// StateQueued: waiting for a free download slot. The engine never reports
 	// it; the service sets it for torrents it holds back.
 	StateQueued State = "queued"
-	// StateDownloading: the metadata is there and data is missing.
+	// StateDownloading: the metadata is there and data is missing, or Verify
+	// is checking the data.
 	StateDownloading State = "downloading"
 	// StateSeeding: every piece is complete; the torrent uploads only.
 	StateSeeding State = "seeding"
