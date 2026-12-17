@@ -1,0 +1,20 @@
+{
+  "rid": 2,
+  "server_state": {
+    "dl_info_speed": 1048576,
+    "up_info_speed": 0
+  },
+  "torrents": {
+    "54eddd830a5b58480a6143d616a97e3a6c23c439": {
+      "completed": 1048576,
+      "dlspeed": 1048576,
+      "name": "Big Buck Bunny",
+      "num_seeds": 4,
+      "progress": 0.0037,
+      "size": 276445467,
+      "state": "downloading",
+      "total_size": 276445467
+    }
+  },
+  "torrents_removed": ["8c212779b4abde7c6bc608063a0d008b7e40ce32"]
+}

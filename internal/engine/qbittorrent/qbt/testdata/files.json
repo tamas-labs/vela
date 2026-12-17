@@ -1,0 +1,32 @@
+[
+  {
+    "availability": 1,
+    "index": 0,
+    "is_seed": false,
+    "name": "Big Buck Bunny/Big Buck Bunny.en.srt",
+    "piece_range": [0, 0],
+    "priority": 1,
+    "progress": 1,
+    "size": 140
+  },
+  {
+    "availability": 0.62,
+    "index": 1,
+    "is_seed": false,
+    "name": "Big Buck Bunny/Big Buck Bunny.mp4",
+    "piece_range": [0, 1054],
+    "priority": 1,
+    "progress": 0.0038,
+    "size": 276134947
+  },
+  {
+    "availability": 1,
+    "index": 2,
+    "is_seed": false,
+    "name": "Big Buck Bunny/poster.jpg",
+    "piece_range": [1054, 1054],
+    "priority": 0,
+    "progress": 0,
+    "size": 310380
+  }
+]

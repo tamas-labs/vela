@@ -1,0 +1,59 @@
+{
+  "rid": 1,
+  "full_update": true,
+  "categories": {},
+  "tags": ["vela"],
+  "server_state": {
+    "alltime_dl": 734003200,
+    "alltime_ul": 792723456,
+    "connection_status": "connected",
+    "dht_nodes": 312,
+    "dl_info_data": 0,
+    "dl_info_speed": 0,
+    "free_space_on_disk": 2199023255552,
+    "up_info_data": 0,
+    "up_info_speed": 16384
+  },
+  "torrents": {
+    "8c212779b4abde7c6bc608063a0d008b7e40ce32": {
+      "added_on": 1765900000,
+      "completed": 734003200,
+      "completion_on": 1765903600,
+      "dlspeed": 0,
+      "infohash_v1": "8c212779b4abde7c6bc608063a0d008b7e40ce32",
+      "infohash_v2": "",
+      "name": "debian-13.2.0-arm64-netinst.iso",
+      "num_leechs": 1,
+      "num_seeds": 0,
+      "progress": 1,
+      "save_path": "/volume1/downloads/Linux",
+      "size": 734003200,
+      "state": "stalledUP",
+      "tags": "vela",
+      "total_size": 734003200,
+      "tracker": "http://bttracker.debian.org:6969/announce",
+      "trackers_count": 1,
+      "upspeed": 16384
+    },
+    "54eddd830a5b58480a6143d616a97e3a6c23c439": {
+      "added_on": 1765995000,
+      "completed": 0,
+      "completion_on": -28800,
+      "dlspeed": 0,
+      "infohash_v1": "54eddd830a5b58480a6143d616a97e3a6c23c439",
+      "infohash_v2": "",
+      "name": "54eddd830a5b58480a6143d616a97e3a6c23c439",
+      "num_leechs": 0,
+      "num_seeds": 0,
+      "progress": 0,
+      "save_path": "/volume1/downloads/Filmek",
+      "size": 0,
+      "state": "metaDL",
+      "tags": "vela",
+      "total_size": -1,
+      "tracker": "",
+      "trackers_count": 0,
+      "upspeed": 0
+    }
+  }
+}
