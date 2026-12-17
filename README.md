@@ -33,9 +33,11 @@ The REST API is described in [api/openapi.yaml](api/openapi.yaml) (OpenAPI 3.1).
 
 `make vuln` runs [govulncheck](https://go.dev/doc/security/vuln/), pinned in [tools/go.mod](tools/go.mod), like oapi-codegen. That is a module of its own, so the tools' dependencies do not change the daemon's. govulncheck needs network access for the vulnerability database. To update a tool: `go -C tools get -tool golang.org/x/vuln/cmd/govulncheck@latest && go -C tools mod tidy` (for oapi-codegen: `github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@latest`, then `make gen`).
 
-CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every PR and on `main`: `make tidy-check`, `make gen` with a check that nothing changed, `go vet`, golangci-lint, `make test`, `make vuln`, shellcheck, the `deploy.sh` test and `make build-arm64`. It uploads `vela-linux-arm64` and `vela-dev-linux-arm64` as artifacts, kept for 14 days. `main` only takes rebase merges: its history is linear.
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every PR and on `main`: `make tidy-check`, `make gen` with a check that nothing changed, `go vet`, golangci-lint, `make test`, `make vuln`, shellcheck, the tests of `deploy.sh` and `smoke.sh` and `make build-arm64`. It uploads `vela-linux-arm64` and `vela-dev-linux-arm64` as artifacts, kept for 14 days. `main` only takes rebase merges: its history is linear.
 
 `scripts/deploy.sh` builds the NAS binaries and copies them to the NAS over SSH (`NAS_HOST=nas.local NAS_USER=admin scripts/deploy.sh`). The steps on the NAS are in [deploy/synology/README.md](deploy/synology/README.md). Its test, `bash scripts/deploy_test.sh`, runs without a NAS.
+
+`scripts/smoke.sh` runs the whole API against a running daemon, from health to removing a test torrent with its files (`VELA_URL=http://nas.local:8090 VELA_API_KEY=... scripts/smoke.sh`; needs curl and jq). It adds a small legal torrent to `Teszt/Smoke`, and removes it even if a step fails. Its test, `bash scripts/smoke_test.sh`, runs without a daemon.
 
 ## Run
 

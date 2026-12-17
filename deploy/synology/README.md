@@ -148,3 +148,36 @@ sha256sum /volume1/downloads/Teszt/Egy/*.iso   # compare with Debian's SHA256SUM
 - with `-persist`, saves the torrents in the database of `vela`, so that `vela` restores them at its next start.
 
 See the README of the repository for its flags.
+
+## 9. Trying the API (`smoke.sh`)
+
+Start `vela` on the NAS as in section 7, and leave it running. On the development machine, with curl and jq, read the key without it reaching the shell history, then run the smoke test:
+
+```sh
+read -rs VELA_API_KEY && export VELA_API_KEY   # paste the output of: sudo -u vela ./vela apikey show
+VELA_URL=http://nas.local:8090 scripts/smoke.sh
+```
+
+It adds a small legal torrent (Sintel, 129 MB, with a web seed) to `Teszt/Smoke`, waits for it (30 minutes at most), goes through every endpoint, and removes it with its files. It ends with `PASS: smoke against …`; a failure names the step and still removes the torrent. Another magnet: `VELA_SMOKE_MAGNET`.
+
+### From outside
+
+The router forwards only the peer port, 51413. On a phone on mobile data (Wi-Fi off), open `http://<the public address of the router>:8090/api/v1/health`: it must not load. The public address is on the router's status page or at a "what is my IP" site.
+
+### Memory under load
+
+Query the list every second for 10 minutes, as the mobile app would, and note the RSS every minute. On the development machine:
+
+```sh
+umask 077; printf 'X-API-Key: %s\n' "$VELA_API_KEY" >~/.vela-key
+for i in $(seq 600); do curl -sS -o /dev/null -H @"$HOME/.vela-key" http://nas.local:8090/api/v1/torrents; sleep 1; done
+```
+
+At the same time, on the NAS (the PID as in section 7):
+
+```sh
+for i in $(seq 0 10); do echo "$i min: $(grep -E '^VmRSS' "/proc/$pid/status")"; sleep 60; done
+grep -E '^VmHWM' "/proc/$pid/status"   # peak
+```
+
+The RSS must not grow steadily and must stay under 150 MB. Record the eleven values and the peak in `docs/3. fázis – REST API.md`, in section 3.7, then `rm ~/.vela-key`.
