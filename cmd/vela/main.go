@@ -153,11 +153,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 	// stops the daemon.
 	apiLogger := logger.With("component", "api")
 	srv := api.NewServer(api.Options{
-		Version:  version,
-		APIKey:   apiKey,
-		Torrents: svc,
-		Started:  started,
-		Logger:   apiLogger,
+		Version:      version,
+		APIKey:       apiKey,
+		Torrents:     svc,
+		DownloadRoot: svc,
+		Started:      started,
+		Logger:       apiLogger,
 	}).HTTPServer(cfg.ListenAddr)
 	var lc net.ListenConfig
 	ln, err := lc.Listen(startCtx, "tcp", cfg.ListenAddr)

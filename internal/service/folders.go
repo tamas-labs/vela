@@ -95,14 +95,28 @@ func (s *Service) makeDir(rel string) error {
 	return nil
 }
 
-// ListFolders returns the names of the directories in dir, a directory
-// relative to the download root ("" is the root), sorted. It leaves out
-// symbolic links, hidden directories (a leading dot) and the system
-// directories of Synology DSM (a leading @, and #recycle).
+// Folder is a directory under the download root, as ListFolders reports it.
+type Folder struct {
+	// Name is the name of the directory.
+	Name string
+	// Path is the directory relative to the download root, with forward
+	// slashes.
+	Path string
+	// HasChildren is set when the directory has a subfolder that
+	// ListFolders would report.
+	HasChildren bool
+}
+
+// ListFolders returns the directories in dir, a directory relative to the
+// download root ("" is the root), sorted by name. It leaves out symbolic
+// links, hidden directories (a leading dot) and the system directories of
+// Synology DSM (a leading @, and #recycle). It looks into every directory it
+// reports, up to the first subfolder it would report there: a directory that
+// cannot be read has no children.
 //
 // It returns an error matching ErrInvalidPath if dir is not inside the root,
 // and one matching fs.ErrNotExist if dir does not exist.
-func (s *Service) ListFolders(ctx context.Context, dir string) ([]string, error) {
+func (s *Service) ListFolders(ctx context.Context, dir string) ([]Folder, error) {
 	ctx, end, err := s.begin(ctx)
 	if err != nil {
 		return nil, err
@@ -123,9 +137,36 @@ func (s *Service) ListFolders(ctx context.Context, dir string) ([]string, error)
 		return nil, fmt.Errorf("list %s: %w", slashDir(rel), fs.ErrNotExist)
 	}
 
-	f, err := s.root.Open(rel)
+	names, err := s.folderNames(ctx, rel, false)
 	if err != nil {
 		return nil, fmt.Errorf("list %s: %w", slashDir(rel), err)
+	}
+	slices.Sort(names)
+	folders := make([]Folder, len(names))
+	for i, name := range names {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		sub := filepath.Join(rel, name)
+		children, err := s.folderNames(ctx, sub, true)
+		if err != nil && ctx.Err() == nil {
+			s.logger.Warn("cannot look into a folder", "path", slashDir(sub), "err", err)
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		folders[i] = Folder{Name: name, Path: slashDir(sub), HasChildren: len(children) > 0}
+	}
+	return folders, nil
+}
+
+// folderNames returns the names of the directories in rel that ListFolders
+// reports, in the order the file system gives them; with first set, it stops
+// at the first one.
+func (s *Service) folderNames(ctx context.Context, rel string, first bool) ([]string, error) {
+	f, err := s.root.Open(rel)
+	if err != nil {
+		return nil, err
 	}
 	defer func() { _ = f.Close() }() // read only: a close error loses nothing
 
@@ -137,20 +178,21 @@ func (s *Service) ListFolders(ctx context.Context, dir string) ([]string, error)
 		for _, e := range entries {
 			if e.IsDir() && !hiddenFolder(e.Name()) {
 				names = append(names, e.Name())
+				if first {
+					return names, nil
+				}
 			}
 		}
 		if errors.Is(err, io.EOF) {
-			break
+			return names, nil
 		}
 		if err != nil {
-			return nil, fmt.Errorf("list %s: %w", slashDir(rel), err)
+			return nil, err
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 	}
-	slices.Sort(names)
-	return names, nil
 }
 
 // readDirBatch is how many directory entries ListFolders reads at once.

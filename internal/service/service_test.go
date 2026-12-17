@@ -296,22 +296,27 @@ func TestListFolders(t *testing.T) {
 	svc, _, root := newService(t)
 	ctx := t.Context()
 
-	for _, dir := range []string{"Filmek", "Sorozatok/X/S01", "Sorozatok/Y", "Zene", ".hidden", "@eaDir", "#recycle", "Sorozatok/@eaDir"} {
+	for _, dir := range []string{
+		"Filmek", "Sorozatok/X/S01", "Sorozatok/Y/.hidden", "Sorozatok/Y/@eaDir", "Sorozatok/Y/#recycle",
+		"Zene", ".hidden", "@eaDir", "#recycle", "Sorozatok/@eaDir",
+	} {
 		mkdir(t, filepath.Join(root, filepath.FromSlash(dir)))
 	}
 	writeFile(t, filepath.Join(root, "notes.txt"))
+	writeFile(t, filepath.Join(root, "Zene", "notes.txt"))
 	symlink(t, "Filmek", filepath.Join(root, "link"))
 	symlink(t, filepath.Dir(root), filepath.Join(root, "out"))
+	symlink(t, "../Filmek", filepath.Join(root, "Zene", "link"))
 
 	tests := []struct {
 		dir  string
-		want []string
+		want []service.Folder
 	}{
-		{"", []string{"Filmek", "Sorozatok", "Zene"}},
-		{".", []string{"Filmek", "Sorozatok", "Zene"}},
-		{"Sorozatok", []string{"X", "Y"}},
-		{"Sorozatok/X/", []string{"S01"}},
-		{"Sorozatok/X/S01", []string{}},
+		{"", []service.Folder{{"Filmek", "Filmek", false}, {"Sorozatok", "Sorozatok", true}, {"Zene", "Zene", false}}},
+		{".", []service.Folder{{"Filmek", "Filmek", false}, {"Sorozatok", "Sorozatok", true}, {"Zene", "Zene", false}}},
+		{"Sorozatok", []service.Folder{{"X", "Sorozatok/X", true}, {"Y", "Sorozatok/Y", false}}},
+		{"Sorozatok/X/", []service.Folder{{"S01", "Sorozatok/X/S01", false}}},
+		{"Sorozatok/X/S01", []service.Folder{}},
 	}
 	for _, tt := range tests {
 		got, err := svc.ListFolders(ctx, tt.dir)
@@ -324,7 +329,7 @@ func TestListFolders(t *testing.T) {
 		}
 	}
 
-	for _, dir := range []string{"..", "/", "../downloads", "Filmek/../..", "link", "out", "notes.txt"} {
+	for _, dir := range []string{"..", "/", "../downloads", "Filmek/../..", "link", "out", "notes.txt", "Zene/link"} {
 		if _, err := svc.ListFolders(ctx, dir); !errors.Is(err, service.ErrInvalidPath) {
 			t.Errorf("ListFolders(%q) error = %v, want ErrInvalidPath", dir, err)
 		}
@@ -340,7 +345,31 @@ func TestListFolders(t *testing.T) {
 	}
 }
 
-// TestListFoldersMany lists a directory whose entries take several reads.
+// TestListFoldersUnreadable lists a folder that cannot be read: it is
+// reported, with no children.
+func TestListFoldersUnreadable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every folder")
+	}
+	svc, _, root := newService(t)
+	mkdir(t, filepath.Join(root, "Zárt", "Belül"))
+	locked := filepath.Join(root, "Zárt")
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o750) }) //nolint:gosec // the test's own folder
+
+	got, err := svc.ListFolders(t.Context(), "")
+	if err != nil {
+		t.Fatalf("ListFolders() error = %v", err)
+	}
+	if want := []service.Folder{{"Zárt", "Zárt", false}}; !slices.Equal(got, want) {
+		t.Errorf("ListFolders() = %#v, want %#v", got, want)
+	}
+}
+
+// TestListFoldersMany lists a directory whose entries take several reads,
+// and looks for children past the first read.
 func TestListFoldersMany(t *testing.T) {
 	svc, _, root := newService(t)
 	var want []string
@@ -353,12 +382,25 @@ func TestListFoldersMany(t *testing.T) {
 			writeFile(t, filepath.Join(root, name))
 		}
 	}
+	// The only subfolder of d000 comes after more files than one read takes.
+	for i := range 2 * 256 {
+		writeFile(t, filepath.Join(root, "d000", fmt.Sprintf("f%03d", i)))
+	}
+	mkdir(t, filepath.Join(root, "d000", "zzz"))
+
 	got, err := svc.ListFolders(t.Context(), "")
 	if err != nil {
 		t.Fatalf("ListFolders() error = %v", err)
 	}
-	if !slices.Equal(got, want) {
-		t.Errorf("ListFolders() = %d names, want the %d folders in order", len(got), len(want))
+	names := make([]string, len(got))
+	for i, f := range got {
+		names[i] = f.Name
+		if f.HasChildren != (f.Name == "d000") {
+			t.Errorf("ListFolders() reports %s with HasChildren %v", f.Name, f.HasChildren)
+		}
+	}
+	if !slices.Equal(names, want) {
+		t.Errorf("ListFolders() = %d names, want the %d folders in order", len(names), len(want))
 	}
 }
 

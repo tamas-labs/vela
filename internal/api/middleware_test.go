@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"mime/multipart"
 	"net/http"
@@ -349,6 +350,7 @@ func TestClassify(t *testing.T) {
 		{fmt.Errorf("add: %w", engine.ErrInvalidInput), http.StatusBadRequest, gen.ErrorCodeInvalidInput},
 		{fmt.Errorf("add: %w", service.ErrInvalidPath), http.StatusBadRequest, gen.ErrorCodeInvalidPath},
 		{fmt.Errorf("get: %w", engine.ErrNotFound), http.StatusNotFound, gen.ErrorCodeNotFound},
+		{fmt.Errorf("%w: %w", errFolderNotFound, fs.ErrNotExist), http.StatusNotFound, gen.ErrorCodeNotFound},
 		{fmt.Errorf("add: %w", engine.ErrAlreadyExists), http.StatusConflict, gen.ErrorCodeAlreadyExists},
 		{fmt.Errorf("pause: %w", service.ErrNotRestored), http.StatusConflict, gen.ErrorCodeNotRestored},
 		{fmt.Errorf("pause: %w", service.ErrRemovePending), http.StatusConflict, gen.ErrorCodeRemovePending},
