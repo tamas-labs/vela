@@ -1,0 +1,6 @@
+[
+  {"msg": "", "num_downloaded": 0, "num_leeches": 0, "num_peers": 31, "num_seeds": 0, "status": 2, "tier": -1, "url": "** [DHT] **"},
+  {"msg": "", "num_downloaded": 0, "num_leeches": 0, "num_peers": 2, "num_seeds": 0, "status": 2, "tier": -1, "url": "** [PeX] **"},
+  {"msg": "", "num_downloaded": 0, "num_leeches": 0, "num_peers": 0, "num_seeds": 0, "status": 2, "tier": -1, "url": "** [LSD] **"},
+  {"msg": "client not allowed", "num_downloaded": -1, "num_leeches": -1, "num_peers": -1, "num_seeds": -1, "status": 4, "tier": 0, "url": "https://tracker.example/announce"}
+]
