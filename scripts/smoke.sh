@@ -132,6 +132,7 @@ fi
 [ "$status" = 201 ] || fail "POST /torrents: status $status, want 201"
 check "not a torrent with a 40-digit id" '.id | test("^[0-9a-f]{40}$")'
 id="$(field .id)"
+# shellcheck disable=SC2016 # $p is a jq variable
 check "the path is not $DIR" --arg p "$DIR" '.path == $p'
 echo "    added $id to $DIR"
 
@@ -171,10 +172,12 @@ echo "    $(field length) files"
 
 begin folders
 expect 200 GET "/folders?path=$PARENT"
+# shellcheck disable=SC2016 # $p is a jq variable
 check "$DIR is not listed under $PARENT" --arg p "$DIR" 'any(.[]; .path == $p)'
 
 begin stats
 expect 200 GET /stats
+# shellcheck disable=SC2016 # $v is a jq variable
 check "the version differs from /version" --arg v "$version" '.version == $v'
 check "no torrent counted" '[.torrents[]] | add >= 1'
 check "no free space: statfs gave nothing" '(.freeBytes | type) == "number" and (.totalBytes | type) == "number"'
