@@ -66,6 +66,9 @@ jobs:
       - name: deploy.sh test
         run: bash scripts/deploy_test.sh
 
+      - name: smoke.sh test
+        run: bash scripts/smoke_test.sh
+
       - name: make build-arm64
         run: make build-arm64
 
