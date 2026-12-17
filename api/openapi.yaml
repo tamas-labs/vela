@@ -343,7 +343,9 @@ paths:
       description: |
         The folders directly under `path`, sorted by name. System folders of
         the NAS (`@eaDir`, `#recycle`), folders whose name starts with `.` or
-        `@`, and symbolic links are left out.
+        `@`, and symbolic links are left out. A `path` outside the download
+        root or through a symbolic link is a 400 (`invalid_path`), one that
+        does not exist a 404.
       tags: [folders]
       parameters:
         - name: path
@@ -647,7 +649,7 @@ components:
           description: The path of the folder relative to the download root, with `/` as the separator.
         hasChildren:
           type: boolean
-          description: Whether the folder has a visible subfolder.
+          description: Whether the folder has a subfolder this endpoint would list; false for a folder the daemon cannot read.
       example:
         name: S01
         path: Series/Something/S01
@@ -705,12 +707,12 @@ components:
           type: [integer, "null"]
           format: int64
           minimum: 0
-          description: The free space on the volume of the download root; null where the daemon cannot tell.
+          description: The space on the volume of the download root that the daemon may still write; null where the daemon cannot tell (on any system but Linux).
         totalBytes:
           type: [integer, "null"]
           format: int64
           minimum: 0
-          description: The size of the volume of the download root; null where the daemon cannot tell.
+          description: The size of the volume of the download root; null where the daemon cannot tell (on any system but Linux).
         version:
           type: string
           description: The version of the daemon.

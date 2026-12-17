@@ -117,11 +117,13 @@ func TestCloseRefusesNewOperations(t *testing.T) {
 	_, getErr := svc.Get(ctx, hash)
 	_, listErr := svc.List(ctx)
 	_, foldersErr := svc.ListFolders(ctx, "")
+	_, spaceErr := svc.Space(ctx)
 	for name, err := range map[string]error{
 		"Add":                   addErr,
 		"Get":                   getErr,
 		"List":                  listErr,
 		"ListFolders":           foldersErr,
+		"Space":                 spaceErr,
 		"Pause":                 svc.Pause(ctx, hash),
 		"Resume":                svc.Resume(ctx, hash),
 		"Remove":                svc.Remove(ctx, hash, false),

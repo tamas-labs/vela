@@ -50,7 +50,7 @@ func classify(err error) apiError {
 		return apiError{http.StatusBadRequest, gen.ErrorCodeInvalidPath, err.Error()}
 	case errors.Is(err, engine.ErrInvalidInput):
 		return apiError{http.StatusBadRequest, gen.ErrorCodeInvalidInput, err.Error()}
-	case errors.Is(err, engine.ErrNotFound):
+	case errors.Is(err, engine.ErrNotFound), errors.Is(err, errFolderNotFound):
 		return apiError{http.StatusNotFound, gen.ErrorCodeNotFound, err.Error()}
 	case errors.Is(err, engine.ErrAlreadyExists):
 		return apiError{http.StatusConflict, gen.ErrorCodeAlreadyExists, err.Error()}

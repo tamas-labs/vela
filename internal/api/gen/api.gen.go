@@ -181,7 +181,7 @@ type ErrorCode string
 //
 // Example: {"hasChildren":false,"name":"S01","path":"Series/Something/S01"}
 type Folder struct {
-	// HasChildren Whether the folder has a visible subfolder.
+	// HasChildren Whether the folder has a subfolder this endpoint would list; false for a folder the daemon cannot read.
 	HasChildren bool `json:"hasChildren"`
 
 	// Name The name of the folder.
@@ -226,7 +226,7 @@ type Stats struct {
 	// DownRate The download rate of all torrents, in bytes per second.
 	DownRate int64 `json:"downRate"`
 
-	// FreeBytes The free space on the volume of the download root; null where the daemon cannot tell.
+	// FreeBytes The space on the volume of the download root that the daemon may still write; null where the daemon cannot tell (on any system but Linux).
 	FreeBytes *int64 `json:"freeBytes"`
 
 	// Torrents The number of torrents in each state.
@@ -234,7 +234,7 @@ type Stats struct {
 	// Example: {"downloading":3,"error":0,"metadata":0,"paused":1,"queued":2,"seeding":10}
 	Torrents StateCounts `json:"torrents"`
 
-	// TotalBytes The size of the volume of the download root; null where the daemon cannot tell.
+	// TotalBytes The size of the volume of the download root; null where the daemon cannot tell (on any system but Linux).
 	TotalBytes *int64 `json:"totalBytes"`
 
 	// UpRate The upload rate of all torrents, in bytes per second.

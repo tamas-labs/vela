@@ -33,9 +33,12 @@ type Options struct {
 	// APIKey is the key every request but GET /api/v1/health must send in the
 	// X-API-Key header. Empty lets no such request through.
 	APIKey string
-	// Torrents serves the endpoints of the torrents. Every server but one in
-	// a test of other endpoints needs it.
+	// Torrents serves the endpoints of the torrents and the counts of
+	// /stats. Every server but one in a test of other endpoints needs it.
 	Torrents Torrents
+	// DownloadRoot serves /folders and the space of /stats. Every server but
+	// one in a test of other endpoints needs it.
+	DownloadRoot DownloadRoot
 	// Started is when the daemon started, for the uptime. Zero means when
 	// NewServer is called.
 	Started time.Time
@@ -50,6 +53,7 @@ type Server struct {
 	version  string
 	apiKey   string
 	torrents Torrents
+	root     DownloadRoot
 	started  time.Time
 	logger   *slog.Logger
 }
@@ -60,7 +64,14 @@ var _ gen.StrictServerInterface = (*Server)(nil)
 
 // NewServer returns a Server.
 func NewServer(opts Options) *Server {
-	s := &Server{version: opts.Version, apiKey: opts.APIKey, torrents: opts.Torrents, started: opts.Started, logger: opts.Logger}
+	s := &Server{
+		version:  opts.Version,
+		apiKey:   opts.APIKey,
+		torrents: opts.Torrents,
+		root:     opts.DownloadRoot,
+		started:  opts.Started,
+		logger:   opts.Logger,
+	}
 	if s.started.IsZero() {
 		s.started = time.Now()
 	}
@@ -136,14 +147,4 @@ func (s *Server) GetHealth(context.Context, gen.GetHealthRequestObject) (gen.Get
 // GetVersion returns the version of the daemon and of the API.
 func (s *Server) GetVersion(context.Context, gen.GetVersionRequestObject) (gen.GetVersionResponseObject, error) {
 	return gen.GetVersion200JSONResponse{Version: s.version, ApiVersion: APIVersion}, nil
-}
-
-// ListFolders lists the subfolders of a folder under the download root.
-func (s *Server) ListFolders(context.Context, gen.ListFoldersRequestObject) (gen.ListFoldersResponseObject, error) {
-	return nil, errNotImplemented
-}
-
-// GetStats returns the totals of the daemon.
-func (s *Server) GetStats(context.Context, gen.GetStatsRequestObject) (gen.GetStatsResponseObject, error) {
-	return nil, errNotImplemented
 }

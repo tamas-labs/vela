@@ -1,0 +1,222 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"testing"
+
+	"github.com/tamas-labs/vela/internal/api/gen"
+	"github.com/tamas-labs/vela/internal/engine"
+	"github.com/tamas-labs/vela/internal/service"
+)
+
+// mkdirs creates the folders under the download root.
+func (a *torrentAPI) mkdirs(dirs ...string) {
+	a.t.Helper()
+	for _, dir := range dirs {
+		if err := os.MkdirAll(filepath.Join(a.root, filepath.FromSlash(dir)), 0o750); err != nil {
+			a.t.Fatal(err)
+		}
+	}
+}
+
+// folders lists target and returns the answer.
+func (a *torrentAPI) folders(target string) []gen.Folder {
+	a.t.Helper()
+	var got []gen.Folder
+	decode(a.t, a.get(target), &got)
+	return got
+}
+
+func TestListFolders(t *testing.T) {
+	a := newTorrentAPI(t, 1)
+	a.mkdirs("Filmek", "Sorozatok/Valami/S01", "Sorozatok/Más/@eaDir", "@eaDir", "#recycle", ".git", "Sorozatok/#recycle")
+	if err := os.WriteFile(filepath.Join(a.root, "notes.txt"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("Filmek", filepath.Join(a.root, "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		target string
+		want   []gen.Folder
+	}{
+		{"/api/v1/folders", []gen.Folder{{Name: "Filmek", Path: "Filmek"}, {Name: "Sorozatok", Path: "Sorozatok", HasChildren: true}}},
+		{"/api/v1/folders?path=", []gen.Folder{{Name: "Filmek", Path: "Filmek"}, {Name: "Sorozatok", Path: "Sorozatok", HasChildren: true}}},
+		{"/api/v1/folders?path=Sorozatok", []gen.Folder{
+			{Name: "Más", Path: "Sorozatok/Más"},
+			{Name: "Valami", Path: "Sorozatok/Valami", HasChildren: true},
+		}},
+		{"/api/v1/folders?path=Sorozatok%2FValami", []gen.Folder{{Name: "S01", Path: "Sorozatok/Valami/S01"}}},
+		{"/api/v1/folders?path=Sorozatok%2FValami%2FS01", []gen.Folder{}},
+	} {
+		got := a.folders(tc.target)
+		if got == nil || !slices.Equal(got, tc.want) {
+			t.Errorf("GET %s = %+v, want %+v", tc.target, got, tc.want)
+		}
+	}
+
+	for target, want := range map[string]struct {
+		status int
+		code   gen.ErrorCode
+	}{
+		"/api/v1/folders?path=..":                     {http.StatusBadRequest, gen.ErrorCodeInvalidPath},
+		"/api/v1/folders?path=Filmek%2F..%2F..":       {http.StatusBadRequest, gen.ErrorCodeInvalidPath},
+		"/api/v1/folders?path=%2Fetc":                 {http.StatusBadRequest, gen.ErrorCodeInvalidPath},
+		"/api/v1/folders?path=link":                   {http.StatusBadRequest, gen.ErrorCodeInvalidPath},
+		"/api/v1/folders?path=notes.txt":              {http.StatusBadRequest, gen.ErrorCodeInvalidPath},
+		"/api/v1/folders?path=Hi%C3%A1nyzik":          {http.StatusNotFound, gen.ErrorCodeNotFound},
+		"/api/v1/folders?path=Filmek%2FHi%C3%A1nyzik": {http.StatusNotFound, gen.ErrorCodeNotFound},
+	} {
+		t.Run(target, func(t *testing.T) {
+			wantError(t, a.get(target), want.status, want.code)
+		})
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/folders", nil)
+	wantError(t, a.c.serve(t, a.h, req), http.StatusUnauthorized, gen.ErrorCodeUnauthorized)
+}
+
+// TestStats checks the totals against the torrent list, in every state.
+func TestStats(t *testing.T) {
+	a := newTorrentAPI(t, 4)
+	downloading := a.add("downloading", "")
+	a.add("metadata", "")
+	seeding := a.add("seeding", "")
+	broken := a.add("error", "")
+	a.add("queued", "")
+	paused := a.add("paused", "")
+	if err := a.svc.Pause(t.Context(), paused); err != nil {
+		t.Fatal(err)
+	}
+	for hash, fn := range map[engine.InfoHash]func(*engine.Status){
+		downloading: func(st *engine.Status) {
+			st.State, st.Size, st.BytesCompleted, st.DownloadRate, st.UploadRate = engine.StateDownloading, 1000, 400, 5000, 70
+		},
+		seeding: func(st *engine.Status) {
+			st.State, st.Size, st.BytesCompleted, st.UploadRate = engine.StateSeeding, 1000, 1000, 300
+		},
+		broken: func(st *engine.Status) { st.State, st.Error = engine.StateError, "disk full" },
+	} {
+		if err := a.eng.Update(hash, fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var list []gen.Torrent
+	decode(t, a.get("/api/v1/torrents"), &list)
+	var want gen.Stats
+	for _, tr := range list {
+		want.DownRate += tr.DownRate
+		want.UpRate += tr.UpRate
+		if err := count(&want.Torrents, tr.State); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if one := (gen.StateCounts{Metadata: 1, Queued: 1, Downloading: 1, Seeding: 1, Paused: 1, Error: 1}); want.Torrents != one {
+		t.Fatalf("the list has %+v, want one torrent in each state", want.Torrents)
+	}
+
+	var got gen.Stats
+	decode(t, a.get("/api/v1/stats"), &got)
+	if got.DownRate != want.DownRate || got.UpRate != want.UpRate || got.Torrents != want.Torrents {
+		t.Errorf("stats = %d down, %d up, %+v; want %d, %d, %+v from the list",
+			got.DownRate, got.UpRate, got.Torrents, want.DownRate, want.UpRate, want.Torrents)
+	}
+	if got.DownRate != 5000 || got.UpRate != 370 {
+		t.Errorf("stats rates = %d down, %d up; want 5000 and 370", got.DownRate, got.UpRate)
+	}
+
+	sp, err := a.svc.Space(t.Context())
+	switch {
+	case runtime.GOOS != "linux":
+		if got.FreeBytes != nil || got.TotalBytes != nil {
+			t.Errorf("stats space on %s = %v, %v; want null", runtime.GOOS, got.FreeBytes, got.TotalBytes)
+		}
+	case err != nil:
+		t.Fatal(err)
+	case got.FreeBytes == nil || got.TotalBytes == nil:
+		t.Errorf("stats space = %v, %v; want numbers", got.FreeBytes, got.TotalBytes)
+	case *got.TotalBytes != sp.Total || *got.FreeBytes > sp.Total:
+		t.Errorf("stats space = %d free of %d; want at most %d of %d", *got.FreeBytes, *got.TotalBytes, sp.Total, sp.Total)
+	}
+}
+
+// TestStatsEmpty checks that every state is counted, zeros included.
+func TestStatsEmpty(t *testing.T) {
+	a := newTorrentAPI(t, 1)
+	rec := a.get("/api/v1/stats")
+	var got map[string]any
+	decode(t, rec, &got)
+	counts, ok := got["torrents"].(map[string]any)
+	if !ok {
+		t.Fatalf("torrents = %v, want an object", got["torrents"])
+	}
+	for _, state := range []string{"metadata", "queued", "downloading", "seeding", "paused", "error"} {
+		if n, ok := counts[state].(float64); !ok || n != 0 {
+			t.Errorf("torrents.%s = %v, want 0", state, counts[state])
+		}
+	}
+	if got["downRate"] != 0.0 || got["upRate"] != 0.0 {
+		t.Errorf("rates = %v down, %v up; want 0", got["downRate"], got["upRate"])
+	}
+}
+
+// stubRoot is a download root whose calls fail with err.
+type stubRoot struct {
+	err error
+}
+
+func (r stubRoot) ListFolders(context.Context, string) ([]service.Folder, error) {
+	return nil, r.err
+}
+
+func (r stubRoot) Space(context.Context) (service.Space, error) {
+	return service.Space{}, r.err
+}
+
+// TestDownloadRootErrors checks how the errors of the download root are
+// answered.
+func TestDownloadRootErrors(t *testing.T) {
+	a := newTorrentAPI(t, 1)
+	for _, tc := range []struct {
+		err            error
+		folders, stats int
+	}{
+		{fmt.Errorf("space: %w", errors.ErrUnsupported), http.StatusInternalServerError, http.StatusOK},
+		{fmt.Errorf("list: %w", service.ErrShuttingDown), http.StatusServiceUnavailable, http.StatusServiceUnavailable},
+		{errors.New("statfs /volume1/downloads: input/output error"), http.StatusInternalServerError, http.StatusInternalServerError},
+	} {
+		t.Run(tc.err.Error(), func(t *testing.T) {
+			h := NewServer(Options{APIKey: testAPIKey, Torrents: a.svc, DownloadRoot: stubRoot{tc.err}}).Handler()
+			for target, want := range map[string]int{"/api/v1/folders": tc.folders, "/api/v1/stats": tc.stats} {
+				req := httptest.NewRequest(http.MethodGet, target, nil)
+				req.Header.Set("X-API-Key", testAPIKey)
+				rec := a.c.serve(t, h, req)
+				if rec.Code != want {
+					t.Errorf("GET %s = %d, want %d; body: %s", target, rec.Code, want, rec.Body)
+				}
+			}
+		})
+	}
+
+	// Unsupported: the space is null.
+	h := NewServer(Options{APIKey: testAPIKey, Torrents: a.svc, DownloadRoot: stubRoot{errors.ErrUnsupported}}).Handler()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/stats", nil)
+	req.Header.Set("X-API-Key", testAPIKey)
+	var got map[string]any
+	decode(t, a.c.serve(t, h, req), &got)
+	for _, key := range []string{"freeBytes", "totalBytes"} {
+		if v, ok := got[key]; !ok || v != nil {
+			t.Errorf("%s = %v (present %v), want null", key, v, ok)
+		}
+	}
+}

@@ -80,6 +80,8 @@ func TestStubNotImplemented(t *testing.T) {
 		"POST /api/v1/torrents/" + testHash + "/pause",
 		"POST /api/v1/torrents/" + testHash + "/resume",
 		"POST /api/v1/torrents/" + testHash + "/redownload",
+		"GET /api/v1/folders",
+		"GET /api/v1/stats",
 	}
 	h := NewServer(Options{APIKey: testAPIKey}).Handler()
 	for _, op := range operations(t) {
