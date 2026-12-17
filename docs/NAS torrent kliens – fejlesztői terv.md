@@ -37,7 +37,7 @@ CGO nélkül építünk (`CGO_ENABLED=0`), hogy a cross-compile egy paranccsal m
 
 A teljes szerver egyetlen Go folyamat a NAS-on, négy belső réteggel. A mobilapp ebből csak a REST API-t látja.
 
-&#91;embedded content: Vela architektúra · 4 réteg a NAS-on\]
+*Diagram: Az app csak a REST API-val beszél, a motor a service réteg mögött marad (Vela architektúra · 4 réteg a NAS-on)*
 
 A függőségek felülről lefelé mutatnak: az API a service-t hívja, a service a motort és az állapottárat. Így a motor cserélhető, és a tesztekben mockolható.
 
@@ -48,7 +48,7 @@ A szerver tisztán Go-ban készül, külső webes keretrendszer nélkül. A torr
 | Réteg | Választás | Miért |
 | --- | --- | --- |
 | Nyelv | Go (aktuális stabil) | egy statikus bináris, egyszerű arm64 cross-compile |
-| Torrent motor | [github.com/anacrolix/torrent](https://pkg.go.dev/github.com/anacrolix/torrent) | könyvtárként használható; DHT, PEX, uTP, magnet, titkosítás |
+| Torrent motor | [github.com/anacrolix/torrent](https://pkg.go.dev/github.com/anacrolix/torrent) | második motor; a NAS-on alapból a qBittorrent (qbittorrent-nox 5.x, a helyi WebAPI-n át) fut, mert az nCore csak engedélyezett klienst fogad el (2b. fázis) |
 | Adattárolás a motorban | fájlalapú storage + bolt piece completion | CGO nélkül működik |
 | HTTP | `net/http` (mintás routing) | nincs szükség keretrendszerre |
 | Saját állapot | SQLite, pure-Go meghajtóval (`modernc.org/sqlite`) | a népszerűbb megoldás, CGO nélkül is fut |
@@ -82,7 +82,7 @@ A React Native app külön repóban, külön projektként készül.
 
 ## Fejlesztési fázisok
 
-A fejlesztés nyolc fázisban halad. Minden fázis végén van valami, ami a NAS-on vagy a telefonon ki is próbálható. A 0–4. fázis adja az MVP-t.
+A fejlesztés nyolc fázisban halad. Minden fázis végén van valami, ami a NAS-on vagy a telefonon ki is próbálható. A 0–4. fázis adja az MVP-t. A 2. és a 3. fázis közé kerül egy 2b. fázis: a qBittorrent motor, az nCore szabályai miatt.
 
 0. **Projekt alapok** – repo, `go.mod`, `CLAUDE.md`, Makefile, golangci-lint, CI (teszt + arm64 build).
 1. **Motor réteg** – az anacrolix kliens indítása konfigból; hozzáadás, lista, szünet, folytatás, törlés az `Engine` interfész mögött. Célmappa torrentenként, letöltési sor beállítható limittel. Egy egyszerű CLI-vel tesztelve.
@@ -93,7 +93,7 @@ A fejlesztés nyolc fázisban halad. Minden fázis végén van valami, ami a NAS
 6. **React Native kliens** – lista, hozzáadás (magnet megnyitása, megosztás az appba), részletek, szerver beállítása (cím + API-kulcs).
 7. **Élő frissítés és értesítések** – SSE a szerveren, értesítés befejezett letöltésről.
 
-Kibontott fázisok: 0. fázis – Projekt alapok · 1. fázis – Motor réteg · 2. fázis – Perzisztencia · 3. fázis – REST API · 4. fázis – Telepítés a NAS-ra · 5. fázis – Kényelmi funkciók · 6. fázis – React Native kliens · 7. fázis – Élő frissítés és értesítések
+Kibontott fázisok: 0. fázis – Projekt alapok · 1. fázis – Motor réteg · 2. fázis – Perzisztencia · 2b. fázis – qBittorrent motor · 3. fázis – REST API · 4. fázis – Telepítés a NAS-ra · 5. fázis – Kényelmi funkciók · 6. fázis – React Native kliens · 7. fázis – Élő frissítés és értesítések
 
 ## REST API vázlat
 
