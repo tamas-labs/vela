@@ -71,3 +71,13 @@ AltSpeed:
 
 # The time zone of the clock of AltSpeed. Env: VELA_TIME_ZONE
 TimeZone: Europe/Budapest
+
+# Seed limits: a seeding torrent is paused once it has uploaded
+# SeedRatioLimit times its size (0 is no limit, otherwise at least 0.1, e.g.
+# 2), or SeedTimeLimitMinutes minutes after its download completed (0 is no
+# limit, e.g. 10080 for a week). A torrent resumed by hand after a seed limit
+# paused it seeds without a limit from then on. Limits changed at run time
+# through the API (PATCH /api/v1/settings) are saved in the database and
+# override these. Env: VELA_SEED_RATIO_LIMIT, VELA_SEED_TIME_LIMIT_MINUTES
+SeedRatioLimit: 0
+SeedTimeLimitMinutes: 0

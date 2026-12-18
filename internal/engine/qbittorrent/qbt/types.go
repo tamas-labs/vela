@@ -40,6 +40,9 @@ type Torrent struct {
 	// DLSpeed and UPSpeed are in bytes per second.
 	DLSpeed int64 `json:"dlspeed"`
 	UPSpeed int64 `json:"upspeed"`
+	// Uploaded is the number of bytes uploaded, over every session: it
+	// stays when qBittorrent restarts.
+	Uploaded int64 `json:"uploaded"`
 	// NumSeeds and NumLeechs are the connected seeds and leechers.
 	NumSeeds  int `json:"num_seeds"`
 	NumLeechs int `json:"num_leechs"`

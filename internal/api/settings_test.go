@@ -131,6 +131,12 @@ func TestUpdateSettingsInvalid(t *testing.T) {
 		{"altSpeed unknown field", `{"altSpeed": {"start": "08:00"}}`, "invalid input: altSpeed.start: unknown field"},
 		{"altSpeed days as a string", `{"altSpeed": {"days": "mon"}}`, "invalid input: altSpeed.days: want an array, got string"},
 		{"altSpeed as a number", `{"altSpeed": 1}`, "invalid input: altSpeed: want an object, got number"},
+		{"seed ratio below the lowest", `{"seedRatioLimit": 0.05}`, "seedRatioLimit: 0.05 is invalid, want 0 (no limit) or at least 0.1"},
+		{"seed ratio negative", `{"seedRatioLimit": -1}`, "seedRatioLimit: -1 is invalid, want 0 (no limit) or at least 0.1"},
+		{"seed ratio as a string", `{"seedRatioLimit": "2"}`, "invalid input: seedRatioLimit: want a number, got string"},
+		{"seed ratio null", `{"seedRatioLimit": null}`, "invalid input: seedRatioLimit: must not be null"},
+		{"seed time negative", `{"seedTimeLimitMinutes": -1}`, "seedTimeLimitMinutes: -1 is negative; 0 is no limit"},
+		{"seed time fraction", `{"seedTimeLimitMinutes": 1.5}`, "invalid input: seedTimeLimitMinutes: want an integer, got number 1.5"},
 		{"null body", `null`, "invalid input: the body must be a JSON object"},
 		{"array", `[]`, "invalid input: the body must be a JSON object"},
 		{"number", `5`, "invalid input: the body must be a JSON object"},
@@ -243,6 +249,23 @@ func TestUpdateAltSpeed(t *testing.T) {
 	if got, want := a.eng.RateLimits(), (engine.RateLimits{Download: 5000}); got != want {
 		t.Errorf("engine rate limits after turning them off = %+v, want the global %+v", got, want)
 	}
+}
+
+func TestUpdateSeedLimits(t *testing.T) {
+	a := newTorrentAPI(t, 3)
+	var got gen.Settings
+	decode(t, a.patchSettings(`{"seedRatioLimit": 1.5, "seedTimeLimitMinutes": 10080}`), &got)
+	want := gen.Settings{MaxActiveDownloads: 3, AltSpeed: altOff(), SeedRatioLimit: 1.5, SeedTimeLimitMinutes: 10080}
+	wantSettingsDTO(t, "PATCH /settings", got, want)
+	wantSettingsDTO(t, "GET /settings", a.settings(), want)
+
+	// A whole number is a ratio too; 0 turns a limit off.
+	decode(t, a.patchSettings(`{"seedRatioLimit": 2, "seedTimeLimitMinutes": 0}`), &got)
+	want.SeedRatioLimit, want.SeedTimeLimitMinutes = 2, 0
+	wantSettingsDTO(t, "PATCH /settings", got, want)
+	decode(t, a.patchSettings(`{"seedRatioLimit": 0}`), &got)
+	want.SeedRatioLimit = 0
+	wantSettingsDTO(t, "PATCH /settings", got, want)
 }
 
 // TestSettingErrorNamesTheAPIField checks that a SettingError of the service

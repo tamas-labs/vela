@@ -83,6 +83,24 @@ func (e HealthStatus) Valid() bool {
 	}
 }
 
+// Defines values for PauseReason.
+const (
+	PauseReasonSeedLimit PauseReason = "seedLimit"
+	PauseReasonUser      PauseReason = "user"
+)
+
+// Valid indicates whether the value is a known member of the PauseReason enum.
+func (e PauseReason) Valid() bool {
+	switch e {
+	case PauseReasonSeedLimit:
+		return true
+	case PauseReasonUser:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TorrentState.
 const (
 	TorrentStateDownloading TorrentState = "downloading"
@@ -285,9 +303,17 @@ type Health struct {
 // HealthStatus defines model for Health.Status.
 type HealthStatus string
 
+// PauseReason Why a torrent is paused:
+//
+//   - `user`: the user paused it; this overrides the others
+//   - `seedLimit`: it reached a seed limit (`seedRatioLimit` or
+//     `seedTimeLimitMinutes` of the settings). Resuming it by hand lets
+//     it seed without the seed limits from then on.
+type PauseReason string
+
 // Settings The settings that can be changed at run time.
 //
-// Example: {"altSpeed":{"days":["mon","tue","wed","thu","fri"],"downloadRateLimit":1048576,"enabled":true,"from":"08:00","to":"23:00","uploadRateLimit":131072},"downloadRateLimit":0,"maxActiveDownloads":3,"uploadRateLimit":524288}
+// Example: {"altSpeed":{"days":["mon","tue","wed","thu","fri"],"downloadRateLimit":1048576,"enabled":true,"from":"08:00","to":"23:00","uploadRateLimit":131072},"downloadRateLimit":0,"maxActiveDownloads":3,"seedRatioLimit":2,"seedTimeLimitMinutes":0,"uploadRateLimit":524288}
 type Settings struct {
 	// AltSpeed The alternative rate limits: while they are enabled, on the days
 	// `days` from `from` up to `to`, they apply in place of
@@ -309,6 +335,19 @@ type Settings struct {
 	// no new one until fewer are downloading.
 	MaxActiveDownloads int `json:"maxActiveDownloads"`
 
+	// SeedRatioLimit A seeding torrent is paused once it has uploaded this many times
+	// its size (`uploadedBytes` / `sizeBytes`); 0 is no limit, otherwise
+	// at least 0.1. A torrent resumed by hand after a seed limit paused
+	// it seeds without the seed limits from then on. The daemon checks
+	// the limits once a minute; a lowered limit pauses at once, a raised
+	// one restarts no torrent.
+	SeedRatioLimit float64 `json:"seedRatioLimit"`
+
+	// SeedTimeLimitMinutes A seeding torrent is paused this many minutes after its download
+	// completed (`completedAt`); 0 is no limit. It applies as
+	// `seedRatioLimit` does.
+	SeedTimeLimitMinutes int `json:"seedTimeLimitMinutes"`
+
 	// UploadRateLimit The upload rate of all torrents together, in bytes per second; 0
 	// is no limit. A change applies to the running uploads too.
 	UploadRateLimit int64 `json:"uploadRateLimit"`
@@ -320,10 +359,12 @@ type Settings struct {
 // Example: {"altSpeed":{"enabled":true,"from":"22:00"},"downloadRateLimit":1048576}
 type SettingsPatch struct {
 	// AltSpeed The fields of `AltSpeed` to change; a field left out stays as it is.
-	AltSpeed           *AltSpeedPatch `json:"altSpeed,omitempty"`
-	DownloadRateLimit  *int64         `json:"downloadRateLimit,omitempty"`
-	MaxActiveDownloads *int           `json:"maxActiveDownloads,omitempty"`
-	UploadRateLimit    *int64         `json:"uploadRateLimit,omitempty"`
+	AltSpeed             *AltSpeedPatch `json:"altSpeed,omitempty"`
+	DownloadRateLimit    *int64         `json:"downloadRateLimit,omitempty"`
+	MaxActiveDownloads   *int           `json:"maxActiveDownloads,omitempty"`
+	SeedRatioLimit       *float64       `json:"seedRatioLimit,omitempty"`
+	SeedTimeLimitMinutes *int           `json:"seedTimeLimitMinutes,omitempty"`
+	UploadRateLimit      *int64         `json:"uploadRateLimit,omitempty"`
 }
 
 // StateCounts The number of torrents in each state.
@@ -375,7 +416,7 @@ type TimeOfDay = string
 
 // Torrent A torrent with its progress.
 //
-// Example: {"addedAt":"2026-12-14T07:30:00Z","completedAt":null,"doneBytes":301989888,"downRate":5242880,"error":null,"id":"c9e15763f722f23e98a29decdfae341b98d53056","name":"debian-13.2.0-amd64-netinst.iso","path":"Linux/Debian","paused":false,"peers":23,"progress":0.4,"queuePosition":1,"sizeBytes":754974720,"state":"downloading","upRate":131072}
+// Example: {"addedAt":"2026-12-14T07:30:00Z","completedAt":null,"doneBytes":301989888,"downRate":5242880,"error":null,"id":"c9e15763f722f23e98a29decdfae341b98d53056","name":"debian-13.2.0-amd64-netinst.iso","path":"Linux/Debian","pauseReason":null,"paused":false,"peers":23,"progress":0.4,"queuePosition":1,"sizeBytes":754974720,"state":"downloading","upRate":131072,"uploadedBytes":104857600}
 type Torrent struct {
 	// AddedAt When the torrent was added.
 	AddedAt time.Time `json:"addedAt"`
@@ -401,6 +442,9 @@ type Torrent struct {
 	// Path The save path, relative to the download root; empty for the root itself.
 	Path string `json:"path"`
 
+	// PauseReason Why the torrent is in the `paused` state; null in the other states.
+	PauseReason *PauseReason `json:"pauseReason"`
+
 	// Paused Whether the user paused the torrent. Can be true in the `error` state too.
 	Paused bool `json:"paused"`
 
@@ -422,7 +466,7 @@ type Torrent struct {
 	// - `queued`: waiting for a free download slot
 	// - `downloading`: data is missing and being downloaded
 	// - `seeding`: every piece is complete; the torrent only uploads
-	// - `paused`: paused by the user
+	// - `paused`: paused by the user or by a seed limit, see `pauseReason`
 	// - `error`: stopped because of an error, see `error`
 	//
 	//
@@ -431,6 +475,10 @@ type Torrent struct {
 
 	// UpRate The upload rate, in bytes per second.
 	UpRate int64 `json:"upRate"`
+
+	// UploadedBytes How much of the torrent was uploaded, over every run of the
+	// daemon; uploadedBytes / sizeBytes is its ratio.
+	UploadedBytes int64 `json:"uploadedBytes"`
 }
 
 // TorrentFile A file of a torrent.
@@ -457,7 +505,7 @@ type TorrentFile struct {
 // - `queued`: waiting for a free download slot
 // - `downloading`: data is missing and being downloaded
 // - `seeding`: every piece is complete; the torrent only uploads
-// - `paused`: paused by the user
+// - `paused`: paused by the user or by a seed limit, see `pauseReason`
 // - `error`: stopped because of an error, see `error`
 //
 // Example: downloading

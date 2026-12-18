@@ -189,6 +189,11 @@ func TestSchemaRejectsInvalid(t *testing.T) {
 		"AltSpeed To 24:00":      "AltSpeed:\n  To: \"24:00\"\n",
 		"AltSpeed not a section": "AltSpeed: true\n",
 		"empty TimeZone":         "TimeZone: \"\"\n",
+		"SeedRatioLimit low":     "SeedRatioLimit: 0.05\n",
+		"SeedRatioLimit below 0": "SeedRatioLimit: -1\n",
+		"SeedRatioLimit text":    "SeedRatioLimit: \"2\"\n",
+		"SeedTimeLimit below 0":  "SeedTimeLimitMinutes: -1\n",
+		"SeedTimeLimit fraction": "SeedTimeLimitMinutes: 1.5\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := sch.Validate(yamlValue(t, content)); err == nil {
@@ -214,6 +219,23 @@ func TestSchemaListenAddrMatchesCode(t *testing.T) {
 			schemaOK := sch.Validate(map[string]any{"ListenAddr": addr}) == nil
 			if codeOK != schemaOK {
 				t.Errorf("Validate accepts %q: %v, the schema: %v", addr, codeOK, schemaOK)
+			}
+		})
+	}
+}
+
+// TestSchemaSeedRatioLimitMatchesCode checks that the schema accepts
+// exactly the seed ratio limits that Validate accepts.
+func TestSchemaSeedRatioLimitMatchesCode(t *testing.T) {
+	sch := compileSchema(t)
+	for _, r := range []float64{0, 0.05, 0.0999, 0.1, 0.5, 1, 2.5, 1000, -0.1, -1} {
+		t.Run(fmt.Sprint(r), func(t *testing.T) {
+			cfg := Defaults()
+			cfg.SeedRatioLimit = r
+			codeOK := cfg.Validate() == nil
+			schemaOK := sch.Validate(map[string]any{"SeedRatioLimit": r}) == nil
+			if codeOK != schemaOK {
+				t.Errorf("Validate accepts %v: %v, the schema: %v", r, codeOK, schemaOK)
 			}
 		})
 	}

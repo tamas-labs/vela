@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -85,12 +86,14 @@ func (d *DB) CreateTorrent(ctx context.Context, t store.Torrent) (store.Torrent,
 	t.AddedAt = t.AddedAt.UTC()
 	t.CompletedAt = time.Time{}
 	t.Removing, t.DeleteFiles = false, false
+	t.UploadedBytes, t.PauseReason, t.SeedLimitExempt = 0, "", false
 	return t, nil
 }
 
 // torrentColumns are the columns scanTorrent reads, after the metainfo
 // column the query chooses.
-const torrentColumns = `info_hash, name, magnet, metainfo IS NOT NULL, save_path, paused, queue_pos, added_at, completed_at, last_error, removing, delete_files`
+const torrentColumns = `info_hash, name, magnet, metainfo IS NOT NULL, save_path, paused, queue_pos, added_at, completed_at, last_error, removing, delete_files,
+	uploaded_bytes, pause_reason, seed_limit_exempt`
 
 // scanner is a *sql.Row or *sql.Rows.
 type scanner interface {
@@ -101,13 +104,14 @@ type scanner interface {
 // torrentColumns.
 func scanTorrent(row scanner) (store.Torrent, error) {
 	var (
-		t                    store.Torrent
-		hash                 string
-		magnet, lastError    sql.NullString
-		addedAt, completedAt sql.NullString
+		t                              store.Torrent
+		hash                           string
+		magnet, lastError, pauseReason sql.NullString
+		addedAt, completedAt           sql.NullString
 	)
 	err := row.Scan(&t.MetaInfo, &hash, &t.Name, &magnet, &t.HasMetaInfo, &t.SavePath, &t.Paused,
-		&t.QueuePos, &addedAt, &completedAt, &lastError, &t.Removing, &t.DeleteFiles)
+		&t.QueuePos, &addedAt, &completedAt, &lastError, &t.Removing, &t.DeleteFiles,
+		&t.UploadedBytes, &pauseReason, &t.SeedLimitExempt)
 	if err != nil {
 		return store.Torrent{}, err
 	}
@@ -122,6 +126,7 @@ func scanTorrent(row scanner) (store.Torrent, error) {
 	}
 	t.Magnet = magnet.String
 	t.LastError = lastError.String
+	t.PauseReason = pauseReason.String
 	return t, nil
 }
 
@@ -203,6 +208,47 @@ func (d *DB) SetError(ctx context.Context, hash engine.InfoHash, msg string) err
 func (d *DB) SetRemoving(ctx context.Context, hash engine.InfoHash, removing, deleteFiles bool) error {
 	return d.update(ctx, "set removing", hash, `UPDATE torrents SET removing = ?, delete_files = ? WHERE info_hash = ?`,
 		removing, removing && deleteFiles)
+}
+
+// SetUploaded implements store.Store.
+func (d *DB) SetUploaded(ctx context.Context, uploaded map[engine.InfoHash]int64) (err error) {
+	if len(uploaded) == 0 {
+		return nil
+	}
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("set uploaded: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			if rbErr := tx.Rollback(); rbErr != nil {
+				err = errors.Join(err, fmt.Errorf("roll back: %w", rbErr))
+			}
+		}
+	}()
+	stmt, err := tx.PrepareContext(ctx, `UPDATE torrents SET uploaded_bytes = ? WHERE info_hash = ?`)
+	if err != nil {
+		return fmt.Errorf("set uploaded: %w", err)
+	}
+	defer stmt.Close() //nolint:errcheck // the commit reports the errors that matter
+	// In the order of the hashes, so the writes are the same every time.
+	for _, hash := range slices.SortedFunc(maps.Keys(uploaded), func(a, b engine.InfoHash) int {
+		return bytes.Compare(a[:], b[:])
+	}) {
+		if _, err := stmt.ExecContext(ctx, uploaded[hash], hash.String()); err != nil {
+			return fmt.Errorf("set uploaded %s: %w", hash, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("set uploaded: %w", err)
+	}
+	return nil
+}
+
+// SetPauseReason implements store.Store.
+func (d *DB) SetPauseReason(ctx context.Context, hash engine.InfoHash, reason string, seedLimitExempt bool) error {
+	return d.update(ctx, "set pause reason", hash, `UPDATE torrents SET pause_reason = ?, seed_limit_exempt = ? WHERE info_hash = ?`,
+		nullString(reason), seedLimitExempt)
 }
 
 // DeleteTorrent implements store.Store.

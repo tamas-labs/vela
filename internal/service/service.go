@@ -48,6 +48,13 @@ type Options struct {
 	AltSpeed AltSpeed
 	// Location is the zone of the clock of AltSpeed. Nil means UTC.
 	Location *time.Location
+	// SeedRatioLimit and SeedTimeLimitMinutes are the seed limits: a
+	// seeding torrent is paused once it has uploaded SeedRatioLimit times
+	// its size, or SeedTimeLimitMinutes minutes after its download
+	// completed. 0 is no limit; a SeedRatioLimit is otherwise at least 0.1.
+	// Limits saved in the store by UpdateSettings override them.
+	SeedRatioLimit       float64
+	SeedTimeLimitMinutes int
 	// PollInterval is how often the service looks for what the engine does
 	// not announce: downloads that finished or failed, to start the next one,
 	// and the metadata of magnet links, to save it. Each round also checks
@@ -68,10 +75,15 @@ type Options struct {
 //
 // Every change the user makes, and the metadata, completion and errors the
 // engine reports, are saved in the store at once, so a sudden stop loses
-// nothing. The changes and the writes run one at a time; Get and List do not
-// wait for the writes of the poll loop. New puts the saved torrents back in
-// the engine. Close waits for the running operations and refuses new ones
-// with ErrShuttingDown.
+// nothing. The uploaded bytes are counted every round of the poll loop and
+// saved once a minute and by Close. The changes and the writes run one at a
+// time; Get and List do not wait for the writes of the poll loop. New puts
+// the saved torrents back in the engine. Close waits for the running
+// operations and refuses new ones with ErrShuttingDown.
+//
+// The seed limits pause a seeding torrent that has seeded enough (see
+// Settings); they are checked once a minute, with the save. Resume exempts
+// such a torrent from them for good.
 type Service struct {
 	eng    engine.Engine
 	store  store.Store
@@ -100,8 +112,8 @@ type Service struct {
 	// both take the last free slot.
 	opMu sync.Mutex
 	// mu guards what Get, List, Files and Settings read: the settings, the
-	// torrents map, and the dir, queuePos, queued, paused, completedAt and
-	// broken fields of an entry. Those change only under opMu and mu both, the other fields
+	// torrents map, and the dir, queuePos, queued, paused, completedAt,
+	// uploaded, pauseReason and broken fields of an entry. Those change only under opMu and mu both, the other fields
 	// below and of an entry under opMu alone.
 	// An operation that changes torrents holds both for its whole run; the
 	// poll loop takes mu only while it starts queued torrents or changes
@@ -145,6 +157,13 @@ type entry struct {
 	// completedAt is when the download completed, in UTC, as saved; zero
 	// until then.
 	completedAt time.Time
+	// uploaded is how much of the torrent was uploaded, over every run of
+	// the daemon: the saved count, with what the engine's counter grew by
+	// since (see countUpload).
+	uploaded int64
+	// pauseReason is why the service paused the torrent on its own, as
+	// saved; "" if it did not.
+	pauseReason PauseReason
 
 	// downloading is set while the torrent was last seen in StateMetadata
 	// or StateDownloading: neither paused nor queued, it takes a download
@@ -154,8 +173,16 @@ type entry struct {
 
 	// What the store has, so each is saved once; completedAt above is the
 	// third.
-	hasMeta bool   // the metainfo
-	lastErr string // the last error
+	hasMeta     bool   // the metainfo
+	lastErr     string // the last error
+	uploadSaved int64  // the uploaded bytes
+
+	// engUploaded is the engine's upload counter of the torrent at the
+	// last reading.
+	engUploaded int64
+	// seedExempt is set, as saved, when the seed limits skip the torrent:
+	// the user resumed it after a seed limit paused it.
+	seedExempt bool
 
 	// broken is set for a saved torrent that could not be restored, or
 	// whose removal has not finished: it is not in the engine, and this is
@@ -190,6 +217,13 @@ type Torrent struct {
 	Paused bool
 	// CompletedAt is when the download completed, in UTC; zero until then.
 	CompletedAt time.Time
+	// UploadedBytes is how much of the torrent was uploaded, over every run
+	// of the daemon. It is counted every round of the poll loop.
+	UploadedBytes int64
+	// PauseReason says why a torrent in StatePaused is paused: PauseUser if
+	// the user paused it, which overrides the others, otherwise the reason
+	// of the service. It is empty in the other states.
+	PauseReason PauseReason
 }
 
 // New returns a service and starts its queue. First it puts the torrents
@@ -203,10 +237,12 @@ func New(ctx context.Context, eng engine.Engine, st store.Store, opts Options) (
 		opts.AltSpeed.Days = schedule.AllDays
 	}
 	def := Settings{
-		MaxActiveDownloads: opts.MaxActiveDownloads,
-		DownloadRateLimit:  opts.DownloadRateLimit,
-		UploadRateLimit:    opts.UploadRateLimit,
-		AltSpeed:           opts.AltSpeed,
+		MaxActiveDownloads:   opts.MaxActiveDownloads,
+		DownloadRateLimit:    opts.DownloadRateLimit,
+		UploadRateLimit:      opts.UploadRateLimit,
+		AltSpeed:             opts.AltSpeed,
+		SeedRatioLimit:       opts.SeedRatioLimit,
+		SeedTimeLimitMinutes: opts.SeedTimeLimitMinutes,
 	}
 	if err := def.validate(); err != nil {
 		return nil, fmt.Errorf("options: %w", err)
@@ -329,6 +365,8 @@ func (s *Service) Add(ctx context.Context, src Source, dir string) (Torrent, err
 		queuePos:    saved.QueuePos,
 		hasMeta:     saved.HasMetaInfo,
 		downloading: isDownloading(st.State),
+		// The engine's first reading is the base of the count.
+		engUploaded: st.BytesUploaded,
 	}
 	s.torrents[st.InfoHash] = ent
 	if queue {
@@ -430,5 +468,13 @@ func (e *entry) torrent(st engine.Status) Torrent {
 	if e.queued {
 		st.State = engine.StateQueued
 	}
-	return Torrent{Status: st, Dir: e.dir, QueuePos: e.queuePos, Paused: e.paused, CompletedAt: e.completedAt}
+	return Torrent{
+		Status:        st,
+		Dir:           e.dir,
+		QueuePos:      e.queuePos,
+		Paused:        e.paused,
+		CompletedAt:   e.completedAt,
+		UploadedBytes: e.uploaded,
+		PauseReason:   e.pauseReasonIn(st.State),
+	}
 }

@@ -174,15 +174,17 @@ func (ent *entry) snapshot() snapshot {
 // status combines snap with what the client knows of the torrent. It does
 // not wait for the network.
 func (ent *entry) status(snap snapshot) engine.Status {
+	stats := ent.t.Stats()
 	st := engine.Status{
-		InfoHash:     ent.hash,
-		Name:         ent.name(),
-		DownloadRate: snap.down,
-		UploadRate:   snap.up,
-		Peers:        ent.t.Stats().ActivePeers,
-		SavePath:     ent.savePath,
-		AddedAt:      ent.addedAt,
-		Error:        snap.err,
+		InfoHash:      ent.hash,
+		Name:          ent.name(),
+		DownloadRate:  snap.down,
+		UploadRate:    snap.up,
+		BytesUploaded: stats.BytesWrittenData.Int64(),
+		Peers:         stats.ActivePeers,
+		SavePath:      ent.savePath,
+		AddedAt:       ent.addedAt,
+		Error:         snap.err,
 	}
 	info := ent.t.Info()
 	if info != nil {

@@ -113,8 +113,9 @@ func (s *Service) deleteFilesLocked(ctx context.Context, row store.Torrent) erro
 
 // restoreLocked puts one saved torrent back in the engine, from its metainfo
 // if it is saved, so that no peer is needed for the metadata, and otherwise
-// from its magnet link. A paused torrent stays paused and a completed one
-// seeds, unless the engine finds its files missing. The others take the free
+// from its magnet link. A torrent paused by the user or by the service stays
+// paused and a completed one seeds, unless the engine finds its files
+// missing. The others take the free
 // download slots in their order and queue after that; active counts the
 // slots taken so far. The caller holds mu too.
 func (s *Service) restoreLocked(ctx context.Context, row store.Torrent, active *int) error {
@@ -128,12 +129,13 @@ func (s *Service) restoreLocked(ctx context.Context, row store.Torrent, active *
 		return err
 	}
 	completed := !row.CompletedAt.IsZero()
+	stopped := row.Paused || row.PauseReason != ""
 	req := engine.AddRequest{
 		Magnet:   row.Magnet,
 		SavePath: filepath.Join(s.dir, rel),
 		// A completed torrent seeds at once and takes no slot; the others
 		// wait paused until one is found for them below.
-		Paused:    row.Paused || !completed,
+		Paused:    stopped || !completed,
 		AddedAt:   row.AddedAt,
 		Completed: completed,
 	}
@@ -161,8 +163,10 @@ func (s *Service) restoreLocked(ctx context.Context, row store.Torrent, active *
 	ent := savedEntry(row)
 	ent.dir = slashDir(rel)
 	ent.hasMeta = row.HasMetaInfo
+	// The engine's first reading is the base of the count.
+	ent.engUploaded = st.BytesUploaded
 	s.torrents[row.InfoHash] = ent
-	if row.Paused || completed {
+	if stopped || completed {
 		return nil
 	}
 	// The engine may have every piece although the completion was not saved
@@ -186,8 +190,8 @@ func (s *Service) restoreLocked(ctx context.Context, row store.Torrent, active *
 }
 
 // savedEntry returns the entry of a saved torrent with what the store keeps
-// of it: the place in the order, the pause, the completion and the last
-// error.
+// of it: the place in the order, the pause and its reason, the completion,
+// the last error, the uploaded bytes and the exemption from the seed limits.
 func savedEntry(row store.Torrent) *entry {
 	return &entry{
 		dir:         row.SavePath,
@@ -195,6 +199,10 @@ func savedEntry(row store.Torrent) *entry {
 		paused:      row.Paused,
 		completedAt: row.CompletedAt,
 		lastErr:     row.LastError,
+		uploaded:    row.UploadedBytes,
+		uploadSaved: row.UploadedBytes,
+		pauseReason: PauseReason(row.PauseReason),
+		seedExempt:  row.SeedLimitExempt,
 	}
 }
 
