@@ -107,6 +107,8 @@ Every field is optional. Order of precedence: built-in defaults < the YAML file 
 | `MaxConnsPerTorrent` | `VELA_MAX_CONNS_PER_TORRENT` | `25` | most peer connections per torrent; each costs memory |
 | `DHT` | `VELA_DHT` | `true` | find peers through the DHT as well as trackers (`true` or `false`) |
 | `MaxActiveDownloads` | `VELA_MAX_ACTIVE_DOWNLOADS` | `3` | how many torrents download at once, 1 to 20; the rest wait in a queue, seeding does not count; a limit changed at run time through `PATCH /api/v1/settings` is saved and overrides it |
+| `DownloadRateLimit` | `VELA_DOWNLOAD_RATE_LIMIT` | `0` | download rate of all torrents together, in bytes per second, e.g. `1048576` for 1 MiB/s; `0` is no limit; a limit changed at run time through `PATCH /api/v1/settings` is saved and overrides it |
+| `UploadRateLimit` | `VELA_UPLOAD_RATE_LIMIT` | `0` | upload rate of all torrents together, in bytes per second; `0` is no limit; changed at run time like `DownloadRateLimit` |
 
 `DataDir` is created at startup if missing. `DownloadDir` must already exist: on the NAS it is a shared folder, and creating it would hide a missing or unmounted volume by filling the system disk. The daemon does not start unless both are writable. Every download is saved in a directory inside `DownloadDir`; paths leading outside it, through `..` or a symbolic link, are refused. The defaults are the NAS paths; on a development machine point them elsewhere, e.g. `mkdir -p /tmp/vela && VELA_DATA_DIR=./data VELA_DOWNLOAD_DIR=/tmp/vela ./vela`.
 

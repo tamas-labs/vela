@@ -210,21 +210,31 @@ type HealthStatus string
 
 // Settings The settings that can be changed at run time.
 //
-// Example: {"maxActiveDownloads":3}
+// Example: {"downloadRateLimit":0,"maxActiveDownloads":3,"uploadRateLimit":524288}
 type Settings struct {
+	// DownloadRateLimit The download rate of all torrents together, in bytes per second;
+	// 0 is no limit. A change applies to the running downloads too.
+	DownloadRateLimit int64 `json:"downloadRateLimit"`
+
 	// MaxActiveDownloads How many torrents download at once; the rest wait in the queue.
 	// Seeding torrents do not count. Raising it starts queued torrents
 	// at once; lowering it stops no running download, the queue starts
 	// no new one until fewer are downloading.
 	MaxActiveDownloads int `json:"maxActiveDownloads"`
+
+	// UploadRateLimit The upload rate of all torrents together, in bytes per second; 0
+	// is no limit. A change applies to the running uploads too.
+	UploadRateLimit int64 `json:"uploadRateLimit"`
 }
 
 // SettingsPatch The settings to change, with the fields of `Settings`; a field left
 // out stays as it is. No field may be `null`.
 //
-// Example: {"maxActiveDownloads":5}
+// Example: {"downloadRateLimit":1048576}
 type SettingsPatch struct {
-	MaxActiveDownloads *int `json:"maxActiveDownloads,omitempty"`
+	DownloadRateLimit  *int64 `json:"downloadRateLimit,omitempty"`
+	MaxActiveDownloads *int   `json:"maxActiveDownloads,omitempty"`
+	UploadRateLimit    *int64 `json:"uploadRateLimit,omitempty"`
 }
 
 // StateCounts The number of torrents in each state.

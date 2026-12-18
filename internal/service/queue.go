@@ -474,6 +474,7 @@ func (s *Service) poll(interval time.Duration) {
 			return
 		case <-ticker.C:
 			s.opMu.Lock()
+			s.applyRateLimitsLocked(ctx)
 			s.watchLocked(ctx)
 			s.mu.Lock()
 			s.startQueuedLocked(ctx)

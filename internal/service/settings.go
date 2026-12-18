@@ -19,7 +19,11 @@ const (
 
 // The store's keys of the settings: the names of the fields of Settings,
 // which are those of the configuration too. The values are text.
-const settingMaxActiveDownloads = "MaxActiveDownloads"
+const (
+	settingMaxActiveDownloads = "MaxActiveDownloads"
+	settingDownloadRateLimit  = "DownloadRateLimit"
+	settingUploadRateLimit    = "UploadRateLimit"
+)
 
 // Settings are the settings that can be changed at run time. The
 // configuration gives their defaults; a value saved by UpdateSettings
@@ -28,12 +32,18 @@ type Settings struct {
 	// MaxActiveDownloads is how many torrents may download at once, from 1
 	// to 20. Seeding torrents do not count.
 	MaxActiveDownloads int
+	// DownloadRateLimit and UploadRateLimit limit the rates of all the
+	// torrents together, in bytes per second; 0 is no limit.
+	DownloadRateLimit int64
+	UploadRateLimit   int64
 }
 
 // SettingsPatch is a change of the settings: a nil field leaves the setting
 // as it is.
 type SettingsPatch struct {
 	MaxActiveDownloads *int
+	DownloadRateLimit  *int64
+	UploadRateLimit    *int64
 }
 
 // SettingError is an invalid value of a setting. It matches
@@ -75,9 +85,32 @@ func parseMaxActiveDownloads(value string) (int, error) {
 	return n, checkMaxActiveDownloads(n)
 }
 
-// validate returns a *SettingError for the first invalid setting.
+// checkRateLimit returns a *SettingError for field if n is negative.
+func checkRateLimit(field string, n int64) error {
+	if n < 0 {
+		return &SettingError{Field: field, Err: fmt.Errorf("%d is negative; 0 is no limit", n)}
+	}
+	return nil
+}
+
+// parseRateLimit returns the parser of a saved rate limit of field.
+func parseRateLimit(field string) func(string) (int64, error) {
+	return func(value string) (int64, error) {
+		n, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("%q is not a whole number", value)
+		}
+		return n, checkRateLimit(field, n)
+	}
+}
+
+// validate returns the *SettingError of every invalid setting, joined.
 func (s Settings) validate() error {
-	return checkMaxActiveDownloads(s.MaxActiveDownloads)
+	return errors.Join(
+		checkMaxActiveDownloads(s.MaxActiveDownloads),
+		checkRateLimit(settingDownloadRateLimit, s.DownloadRateLimit),
+		checkRateLimit(settingUploadRateLimit, s.UploadRateLimit),
+	)
 }
 
 // apply returns the settings cur with p applied, and the values to save:
@@ -95,6 +128,23 @@ func (p SettingsPatch) apply(cur Settings) (Settings, map[string]string, error) 
 		next.MaxActiveDownloads = n
 		values[settingMaxActiveDownloads] = strconv.Itoa(n)
 	}
+	for _, f := range []struct {
+		key   string
+		value *int64
+		field *int64
+	}{
+		{settingDownloadRateLimit, p.DownloadRateLimit, &next.DownloadRateLimit},
+		{settingUploadRateLimit, p.UploadRateLimit, &next.UploadRateLimit},
+	} {
+		if f.value == nil {
+			continue
+		}
+		if err := checkRateLimit(f.key, *f.value); err != nil {
+			return Settings{}, nil, err
+		}
+		*f.field = *f.value
+		values[f.key] = strconv.FormatInt(*f.value, 10)
+	}
 	return next, values, nil
 }
 
@@ -104,6 +154,12 @@ func (p SettingsPatch) apply(cur Settings) (Settings, map[string]string, error) 
 func loadSettings(ctx context.Context, st store.Store, def Settings, logger *slog.Logger) (Settings, error) {
 	s := def
 	if err := loadSetting(ctx, st, settingMaxActiveDownloads, &s.MaxActiveDownloads, parseMaxActiveDownloads, logger); err != nil {
+		return Settings{}, err
+	}
+	if err := loadSetting(ctx, st, settingDownloadRateLimit, &s.DownloadRateLimit, parseRateLimit(settingDownloadRateLimit), logger); err != nil {
+		return Settings{}, err
+	}
+	if err := loadSetting(ctx, st, settingUploadRateLimit, &s.UploadRateLimit, parseRateLimit(settingUploadRateLimit), logger); err != nil {
 		return Settings{}, err
 	}
 	return s, nil
@@ -151,7 +207,10 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 //
 //   - raising MaxActiveDownloads starts queued torrents; lowering it stops
 //     no running download, the queue starts no new one until the active ones
-//     drop below the new limit.
+//     drop below the new limit;
+//   - the rate limits are set on the engine. If the engine fails, the new
+//     limits are still saved and reported: the failure is logged, and the
+//     poll loop tries again.
 func (s *Service) UpdateSettings(ctx context.Context, p SettingsPatch) (Settings, error) {
 	ctx, end, err := s.begin(ctx)
 	if err != nil {
@@ -180,4 +239,9 @@ func (s *Service) settingsChangedLocked(ctx context.Context, prev Settings) {
 		s.logger.Info("download limit changed", "max_active_downloads", n)
 		s.startQueuedLocked(ctx)
 	}
+	if s.settings.DownloadRateLimit != prev.DownloadRateLimit || s.settings.UploadRateLimit != prev.UploadRateLimit {
+		s.logger.Info("rate limits changed",
+			"download_rate_limit", s.settings.DownloadRateLimit, "upload_rate_limit", s.settings.UploadRateLimit)
+	}
+	s.applyRateLimitsLocked(ctx)
 }

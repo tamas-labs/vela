@@ -810,7 +810,7 @@ components:
     Settings:
       type: object
       description: The settings that can be changed at run time.
-      required: [maxActiveDownloads]
+      required: [maxActiveDownloads, downloadRateLimit, uploadRateLimit]
       properties:
         maxActiveDownloads:
           type: integer
@@ -821,8 +821,24 @@ components:
             Seeding torrents do not count. Raising it starts queued torrents
             at once; lowering it stops no running download, the queue starts
             no new one until fewer are downloading.
+        downloadRateLimit:
+          type: integer
+          format: int64
+          minimum: 0
+          description: |
+            The download rate of all torrents together, in bytes per second;
+            0 is no limit. A change applies to the running downloads too.
+        uploadRateLimit:
+          type: integer
+          format: int64
+          minimum: 0
+          description: |
+            The upload rate of all torrents together, in bytes per second; 0
+            is no limit. A change applies to the running uploads too.
       example:
         maxActiveDownloads: 3
+        downloadRateLimit: 0
+        uploadRateLimit: 524288
 
     SettingsPatch:
       type: object
@@ -835,8 +851,16 @@ components:
           type: integer
           minimum: 1
           maximum: 20
+        downloadRateLimit:
+          type: integer
+          format: int64
+          minimum: 0
+        uploadRateLimit:
+          type: integer
+          format: int64
+          minimum: 0
       example:
-        maxActiveDownloads: 5
+        downloadRateLimit: 1048576
 
     Health:
       type: object

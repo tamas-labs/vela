@@ -71,6 +71,12 @@ type Engine interface {
 	// for the network, and keeps nothing of the list after it returns.
 	Files(ctx context.Context, hash InfoHash) ([]File, error)
 
+	// SetRateLimits limits the download and upload rates of all the
+	// torrents together; see RateLimits. It can be called at any time, and
+	// takes effect at once, on the running transfers too. It returns
+	// ErrInvalidInput for a negative limit.
+	SetRateLimits(ctx context.Context, limits RateLimits) error
+
 	// Close stops the engine and releases its resources. After Close every
 	// other method returns ErrClosed.
 	Close() error
@@ -152,6 +158,24 @@ func (r AddRequest) Validate() error {
 		return fmt.Errorf("%w: SavePath is empty", ErrInvalidInput)
 	case !filepath.IsAbs(r.SavePath):
 		return fmt.Errorf("%w: SavePath %q is not absolute", ErrInvalidInput, r.SavePath)
+	}
+	return nil
+}
+
+// RateLimits are the rate limits of all the torrents together, in bytes per
+// second; 0 means no limit.
+type RateLimits struct {
+	Download int64
+	Upload   int64
+}
+
+// Validate returns an error matching ErrInvalidInput for a negative limit.
+func (l RateLimits) Validate() error {
+	switch {
+	case l.Download < 0:
+		return fmt.Errorf("%w: download rate limit %d is negative", ErrInvalidInput, l.Download)
+	case l.Upload < 0:
+		return fmt.Errorf("%w: upload rate limit %d is negative", ErrInvalidInput, l.Upload)
 	}
 	return nil
 }

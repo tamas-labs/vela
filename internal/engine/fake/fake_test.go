@@ -351,3 +351,21 @@ func TestGotMetadataCompleted(t *testing.T) {
 		})
 	}
 }
+
+func TestRateLimits(t *testing.T) {
+	e := fake.New()
+	t.Cleanup(func() { _ = e.Close() })
+	if got := e.RateLimits(); got != (engine.RateLimits{}) {
+		t.Errorf("RateLimits() of a new engine = %+v, want none", got)
+	}
+	want := engine.RateLimits{Download: 1000, Upload: 2000}
+	if err := e.SetRateLimits(t.Context(), want); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.SetRateLimits(t.Context(), engine.RateLimits{Download: -1}); err == nil {
+		t.Fatal("SetRateLimits(-1) error = nil")
+	}
+	if got := e.RateLimits(); got != want {
+		t.Errorf("RateLimits() = %+v, want %+v: a refused call changes nothing", got, want)
+	}
+}

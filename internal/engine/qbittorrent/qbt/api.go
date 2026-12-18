@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime/multipart"
 	"net/textproto"
 	"net/url"
@@ -104,6 +105,29 @@ func (c *Client) SetPreferences(ctx context.Context, prefs map[string]any) error
 		return fmt.Errorf("qbittorrent app/setPreferences: %w", err)
 	}
 	return c.post(ctx, request{method: "app/setPreferences", form: url.Values{"json": {string(data)}}})
+}
+
+// SetDownloadLimit sets the global download rate limit, in bytes per
+// second; 0 is no limit (transfer/setDownloadLimit).
+func (c *Client) SetDownloadLimit(ctx context.Context, limit int64) error {
+	return c.setLimit(ctx, "transfer/setDownloadLimit", limit)
+}
+
+// SetUploadLimit sets the global upload rate limit, in bytes per second; 0
+// is no limit (transfer/setUploadLimit).
+func (c *Client) SetUploadLimit(ctx context.Context, limit int64) error {
+	return c.setLimit(ctx, "transfer/setUploadLimit", limit)
+}
+
+// setLimit sends a rate limit. qBittorrent reads it as a 32-bit int, as
+// libtorrent keeps it: a larger one, a rate no network of the NAS reaches,
+// is sent as the largest it takes, so that it does not overflow.
+func (c *Client) setLimit(ctx context.Context, method string, limit int64) error {
+	if limit < 0 {
+		return fmt.Errorf("qbittorrent %s: limit %d is negative", method, limit)
+	}
+	limit = min(limit, math.MaxInt32)
+	return c.post(ctx, request{method: method, form: url.Values{"limit": {strconv.FormatInt(limit, 10)}}})
 }
 
 // AddOptions describes a torrent to add. Exactly one of Magnet and Torrent

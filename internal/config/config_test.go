@@ -44,6 +44,7 @@ ListenAddr: "127.0.0.1:9000"
 LogLevel: debug
 LogFormat: json
 MaxConnsPerTorrent: 40
+DownloadRateLimit: 2000
 `)
 	got, err := Load(path, env(map[string]string{
 		"VELA_LOG_LEVEL":             "warn",
@@ -53,6 +54,7 @@ MaxConnsPerTorrent: 40
 		"VELA_PEER_PORT":             "6881",
 		"VELA_MAX_CONNS_PER_TORRENT": "10",
 		"VELA_MAX_ACTIVE_DOWNLOADS":  "5",
+		"VELA_UPLOAD_RATE_LIMIT":     "1048576",
 		"VELA_DHT":                   "false",
 		"VELA_API_KEY":               "env-key-0123456789",
 	}))
@@ -68,10 +70,12 @@ MaxConnsPerTorrent: 40
 		LogLevel:    "warn",               // env over file
 		LogFormat:   "json",               // empty env leaves the file value
 
-		PeerPort:           6881,  // env over default
-		MaxConnsPerTorrent: 10,    // env over file
-		DHT:                false, // env over default
-		MaxActiveDownloads: 5,     // env over default
+		PeerPort:           6881,    // env over default
+		MaxConnsPerTorrent: 10,      // env over file
+		DHT:                false,   // env over default
+		MaxActiveDownloads: 5,       // env over default
+		DownloadRateLimit:  2000,    // file over default
+		UploadRateLimit:    1 << 20, // env over default
 	}
 	if got != want {
 		t.Errorf("Load() =\n %+v, want\n %+v", got, want)
@@ -174,6 +178,16 @@ func TestLoadInvalid(t *testing.T) {
 			wantErr: []string{"MaxActiveDownloads 21 is invalid, want 1-20"},
 		},
 		{
+			name:    "DownloadRateLimit negative",
+			file:    "DownloadRateLimit: -1\n",
+			wantErr: []string{"DownloadRateLimit -1 is invalid, want 0 (no limit) or more"},
+		},
+		{
+			name:    "UploadRateLimit negative",
+			env:     map[string]string{"VELA_UPLOAD_RATE_LIMIT": "-5"},
+			wantErr: []string{"UploadRateLimit -5 is invalid, want 0 (no limit) or more"},
+		},
+		{
 			name:    "APIKey too short",
 			env:     map[string]string{"VELA_API_KEY": "short-key"},
 			wantErr: []string{"APIKey is too short, want at least 16 characters"},
@@ -194,10 +208,12 @@ func TestLoadInvalid(t *testing.T) {
 				"VELA_PEER_PORT":             "http",
 				"VELA_MAX_CONNS_PER_TORRENT": "1.5",
 				"VELA_DHT":                   "on",
+				"VELA_DOWNLOAD_RATE_LIMIT":   "1MB",
 			},
 			wantErr: []string{
 				`VELA_PEER_PORT "http" is not an integer`,
 				`VELA_MAX_CONNS_PER_TORRENT "1.5" is not an integer`,
+				`VELA_DOWNLOAD_RATE_LIMIT "1MB" is not an integer`,
 				`VELA_DHT "on" is not a boolean`,
 			},
 		},
@@ -469,7 +485,7 @@ func TestEnvVarTypes(t *testing.T) {
 	for _, v := range envVars(&cfg) {
 		var val string
 		switch v.field.(type) {
-		case *int:
+		case *int, *int64:
 			val = "1"
 		case *bool:
 			val = "true"

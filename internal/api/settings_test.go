@@ -75,6 +75,26 @@ func TestUpdateSettings(t *testing.T) {
 	}
 }
 
+// TestUpdateRateLimits checks that the rate limits reach the engine at once.
+func TestUpdateRateLimits(t *testing.T) {
+	a := newTorrentAPI(t, 3)
+	var got gen.Settings
+	decode(t, a.patchSettings(`{"downloadRateLimit": 1048576, "uploadRateLimit": 524288}`), &got)
+	if want := (gen.Settings{MaxActiveDownloads: 3, DownloadRateLimit: 1 << 20, UploadRateLimit: 512 << 10}); got != want {
+		t.Errorf("PATCH /settings = %+v, want %+v", got, want)
+	}
+	if got, want := a.eng.RateLimits(), (engine.RateLimits{Download: 1 << 20, Upload: 512 << 10}); got != want {
+		t.Errorf("engine rate limits = %+v, want %+v", got, want)
+	}
+	decode(t, a.patchSettings(`{"downloadRateLimit": 0}`), &got)
+	if got, want := a.eng.RateLimits(), (engine.RateLimits{Upload: 512 << 10}); got != want {
+		t.Errorf("engine rate limits after lifting the download limit = %+v, want %+v", got, want)
+	}
+	if got := a.settings(); got.DownloadRateLimit != 0 || got.UploadRateLimit != 512<<10 {
+		t.Errorf("GET /settings = %+v, want no download limit and an upload limit of 512 KiB/s", got)
+	}
+}
+
 // TestUpdateSettingsInvalid checks the answer to an invalid body, and that it
 // changes nothing.
 func TestUpdateSettingsInvalid(t *testing.T) {
@@ -86,6 +106,9 @@ func TestUpdateSettingsInvalid(t *testing.T) {
 		{"null", `{"maxActiveDownloads": null}`, "invalid input: maxActiveDownloads: must not be null"},
 		{"string", `{"maxActiveDownloads": "5"}`, "invalid input: maxActiveDownloads: want an integer, got string"},
 		{"fraction", `{"maxActiveDownloads": 2.5}`, "invalid input: maxActiveDownloads: want an integer, got number 2.5"},
+		{"negative upload limit", `{"uploadRateLimit": -1}`, "uploadRateLimit: -1 is negative; 0 is no limit"},
+		{"negative download limit next to a valid field", `{"maxActiveDownloads": 5, "downloadRateLimit": -1}`, "downloadRateLimit: -1 is negative; 0 is no limit"},
+		{"rate limit as a string", `{"downloadRateLimit": "1M"}`, "invalid input: downloadRateLimit: want an integer, got string"},
 		{"unknown field", `{"maxActiveDownload": 5}`, "invalid input: maxActiveDownload: unknown field"},
 		{"unknown field next to a valid one", `{"maxActiveDownloads": 5, "x": 1}`, "invalid input: x: unknown field"},
 		{"null body", `null`, "invalid input: the body must be a JSON object"},
@@ -99,8 +122,11 @@ func TestUpdateSettingsInvalid(t *testing.T) {
 			if got := decodeError(t, rec).Message; got != tc.message {
 				t.Errorf("message = %q, want %q", got, tc.message)
 			}
-			if got := a.settings(); got.MaxActiveDownloads != 3 {
+			if got := a.settings(); got != (gen.Settings{MaxActiveDownloads: 3}) {
 				t.Errorf("settings after the 400 = %+v, want them unchanged", got)
+			}
+			if got := a.eng.RateLimits(); got != (engine.RateLimits{}) {
+				t.Errorf("engine rate limits after the 400 = %+v, want none", got)
 			}
 		})
 	}
@@ -160,13 +186,13 @@ func TestUpdateSettingsPersists(t *testing.T) {
 	}
 
 	h, stop := start()
-	call(h, http.MethodPatch, `{"maxActiveDownloads": 7}`)
+	call(h, http.MethodPatch, `{"maxActiveDownloads": 7, "uploadRateLimit": 1000}`)
 	stop()
 
 	h, stop = start()
 	defer stop()
-	if got := call(h, http.MethodGet, ""); got.MaxActiveDownloads != 7 {
-		t.Errorf("GET /settings after a restart = %+v, want maxActiveDownloads 7", got)
+	if got, want := call(h, http.MethodGet, ""), (gen.Settings{MaxActiveDownloads: 7, UploadRateLimit: 1000}); got != want {
+		t.Errorf("GET /settings after a restart = %+v, want %+v", got, want)
 	}
 }
 

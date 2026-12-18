@@ -45,6 +45,10 @@ type Config struct {
 	// MaxActiveDownloads is how many torrents download at once, 1 to 20;
 	// the rest wait in a queue. Seeding torrents do not count.
 	MaxActiveDownloads int `yaml:"MaxActiveDownloads"`
+	// DownloadRateLimit and UploadRateLimit limit the rates of all the
+	// torrents together, in bytes per second; 0 is no limit.
+	DownloadRateLimit int64 `yaml:"DownloadRateLimit"`
+	UploadRateLimit   int64 `yaml:"UploadRateLimit"`
 }
 
 // Defaults returns the configuration used when neither the file nor the
@@ -68,7 +72,7 @@ func Defaults() Config {
 type LookupEnvFunc func(key string) (string, bool)
 
 // envVar ties an environment variable to the field it overrides. field is a
-// *string, *int or *bool.
+// *string, *int, *int64 or *bool.
 type envVar struct {
 	name  string
 	field any
@@ -87,6 +91,8 @@ func envVars(c *Config) []envVar {
 		{"VELA_MAX_CONNS_PER_TORRENT", &c.MaxConnsPerTorrent},
 		{"VELA_DHT", &c.DHT},
 		{"VELA_MAX_ACTIVE_DOWNLOADS", &c.MaxActiveDownloads},
+		{"VELA_DOWNLOAD_RATE_LIMIT", &c.DownloadRateLimit},
+		{"VELA_UPLOAD_RATE_LIMIT", &c.UploadRateLimit},
 	}
 }
 
@@ -97,6 +103,12 @@ func (v envVar) set(val string) error {
 		*field = val
 	case *int:
 		n, err := strconv.Atoi(val)
+		if err != nil {
+			return fmt.Errorf("%s %q is not an integer", v.name, val)
+		}
+		*field = n
+	case *int64:
+		n, err := strconv.ParseInt(val, 10, 64)
 		if err != nil {
 			return fmt.Errorf("%s %q is not an integer", v.name, val)
 		}
@@ -197,6 +209,12 @@ func (c Config) Validate() error {
 	}
 	if c.MaxActiveDownloads < 1 || c.MaxActiveDownloads > 20 {
 		errs = append(errs, fmt.Errorf("MaxActiveDownloads %d is invalid, want 1-20", c.MaxActiveDownloads))
+	}
+	if c.DownloadRateLimit < 0 {
+		errs = append(errs, fmt.Errorf("DownloadRateLimit %d is invalid, want 0 (no limit) or more", c.DownloadRateLimit))
+	}
+	if c.UploadRateLimit < 0 {
+		errs = append(errs, fmt.Errorf("UploadRateLimit %d is invalid, want 0 (no limit) or more", c.UploadRateLimit))
 	}
 	return errors.Join(errs...)
 }
@@ -324,5 +342,7 @@ func (c Config) LogValue() slog.Value {
 		slog.Int("MaxConnsPerTorrent", c.MaxConnsPerTorrent),
 		slog.Bool("DHT", c.DHT),
 		slog.Int("MaxActiveDownloads", c.MaxActiveDownloads),
+		slog.Int64("DownloadRateLimit", c.DownloadRateLimit),
+		slog.Int64("UploadRateLimit", c.UploadRateLimit),
 	)
 }
