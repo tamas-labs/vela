@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"net"
 	"os"
 	"slices"
@@ -59,7 +60,16 @@ type Config struct {
 	// TimeZone is the zone of the clock of AltSpeed, a name of the IANA
 	// time zone database, e.g. Europe/Budapest.
 	TimeZone string `yaml:"TimeZone"`
+	// SeedRatioLimit pauses a seeding torrent once it has uploaded this
+	// many times its size; 0 is no limit, otherwise at least 0.1.
+	SeedRatioLimit float64 `yaml:"SeedRatioLimit"`
+	// SeedTimeLimitMinutes pauses a seeding torrent this many minutes after
+	// its download completed; 0 is no limit.
+	SeedTimeLimitMinutes int `yaml:"SeedTimeLimitMinutes"`
 }
+
+// MinSeedRatioLimit is the lowest SeedRatioLimit but 0.
+const MinSeedRatioLimit = 0.1
 
 // AltSpeed are the alternative rate limits: on the days Days, from From
 // up to To, they apply in place of the global ones. A section of Config: its
@@ -111,8 +121,8 @@ func Defaults() Config {
 type LookupEnvFunc func(key string) (string, bool)
 
 // envVar ties an environment variable to the field it overrides. field is a
-// *string, *int, *int64, *bool or *[]string; the last one is read as a list
-// separated by commas.
+// *string, *int, *int64, *float64, *bool or *[]string; the last one is read
+// as a list separated by commas.
 type envVar struct {
 	name  string
 	field any
@@ -140,6 +150,8 @@ func envVars(c *Config) []envVar {
 		{"VELA_ALT_SPEED_FROM", &c.AltSpeed.From},
 		{"VELA_ALT_SPEED_TO", &c.AltSpeed.To},
 		{"VELA_TIME_ZONE", &c.TimeZone},
+		{"VELA_SEED_RATIO_LIMIT", &c.SeedRatioLimit},
+		{"VELA_SEED_TIME_LIMIT_MINUTES", &c.SeedTimeLimitMinutes},
 	}
 }
 
@@ -160,6 +172,12 @@ func (v envVar) set(val string) error {
 			return fmt.Errorf("%s %q is not an integer", v.name, val)
 		}
 		*field = n
+	case *float64:
+		f, err := strconv.ParseFloat(val, 64)
+		if err != nil {
+			return fmt.Errorf("%s %q is not a number", v.name, val)
+		}
+		*field = f
 	case *bool:
 		b, err := strconv.ParseBool(val)
 		if err != nil {
@@ -274,6 +292,12 @@ func (c Config) Validate() error {
 		errs = append(errs, errors.New("TimeZone is empty, want a zone such as Europe/Budapest"))
 	} else if _, err := time.LoadLocation(c.TimeZone); err != nil {
 		errs = append(errs, fmt.Errorf("TimeZone %q is invalid, want a zone such as Europe/Budapest: %w", c.TimeZone, err))
+	}
+	if r := c.SeedRatioLimit; r != 0 && (!(r >= MinSeedRatioLimit) || math.IsInf(r, 1)) {
+		errs = append(errs, fmt.Errorf("SeedRatioLimit %v is invalid, want 0 (no limit) or at least %v", r, MinSeedRatioLimit))
+	}
+	if c.SeedTimeLimitMinutes < 0 {
+		errs = append(errs, fmt.Errorf("SeedTimeLimitMinutes %d is invalid, want 0 (no limit) or more", c.SeedTimeLimitMinutes))
 	}
 	return errors.Join(errs...)
 }
@@ -460,5 +484,7 @@ func (c Config) LogValue() slog.Value {
 			slog.String("To", c.AltSpeed.To),
 		),
 		slog.String("TimeZone", c.TimeZone),
+		slog.Float64("SeedRatioLimit", c.SeedRatioLimit),
+		slog.Int("SeedTimeLimitMinutes", c.SeedTimeLimitMinutes),
 	)
 }

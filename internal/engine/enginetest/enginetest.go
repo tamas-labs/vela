@@ -126,8 +126,8 @@ func testAddTorrent(t *testing.T, e engine.Engine) {
 	if st.Name != "file.bin" || st.Size != 100_000 {
 		t.Errorf("Name, Size = %q, %d; want %q, %d", st.Name, st.Size, "file.bin", 100_000)
 	}
-	if st.BytesCompleted != 0 || st.Progress != 0 {
-		t.Errorf("BytesCompleted, Progress = %d, %v; want zeros", st.BytesCompleted, st.Progress)
+	if st.BytesCompleted != 0 || st.Progress != 0 || st.BytesUploaded != 0 {
+		t.Errorf("BytesCompleted, Progress, BytesUploaded = %d, %v, %d; want zeros", st.BytesCompleted, st.Progress, st.BytesUploaded)
 	}
 }
 

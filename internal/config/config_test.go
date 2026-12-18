@@ -52,6 +52,7 @@ AltSpeed:
   DownloadRateLimit: 500
   Days: [sat, sun]
   From: "22:00"
+SeedTimeLimitMinutes: 1440
 `)
 	got, err := Load(path, env(map[string]string{
 		"VELA_LOG_LEVEL":                   "warn",
@@ -68,6 +69,7 @@ AltSpeed:
 		"VELA_ALT_SPEED_DAYS":              "fri, sat",
 		"VELA_ALT_SPEED_TO":                "06:00",
 		"VELA_TIME_ZONE":                   "UTC",
+		"VELA_SEED_RATIO_LIMIT":            "1.5",
 	}))
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
@@ -95,7 +97,9 @@ AltSpeed:
 			From:              "22:00",                // file over default
 			To:                "06:00",                // env over default
 		},
-		TimeZone: "UTC", // env over default
+		TimeZone:             "UTC", // env over default
+		SeedRatioLimit:       1.5,   // env over default
+		SeedTimeLimitMinutes: 1440,  // file over default
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Load() =\n %+v, want\n %+v", got, want)
@@ -244,6 +248,31 @@ func TestLoadInvalid(t *testing.T) {
 			wantErr: []string{"TimeZone is empty"},
 		},
 		{
+			name:    "SeedRatioLimit below the lowest",
+			file:    "SeedRatioLimit: 0.05\n",
+			wantErr: []string{"SeedRatioLimit 0.05 is invalid, want 0 (no limit) or at least 0.1"},
+		},
+		{
+			name:    "SeedRatioLimit negative in the env",
+			env:     map[string]string{"VELA_SEED_RATIO_LIMIT": "-1"},
+			wantErr: []string{"SeedRatioLimit -1 is invalid"},
+		},
+		{
+			name:    "SeedRatioLimit infinite",
+			file:    "SeedRatioLimit: .inf\n",
+			wantErr: []string{"SeedRatioLimit +Inf is invalid"},
+		},
+		{
+			name:    "SeedRatioLimit not a number",
+			env:     map[string]string{"VELA_SEED_RATIO_LIMIT": "NaN"},
+			wantErr: []string{"SeedRatioLimit NaN is invalid"},
+		},
+		{
+			name:    "SeedTimeLimitMinutes negative",
+			file:    "SeedTimeLimitMinutes: -1\n",
+			wantErr: []string{"SeedTimeLimitMinutes -1 is invalid, want 0 (no limit) or more"},
+		},
+		{
 			name:    "APIKey too short",
 			env:     map[string]string{"VELA_API_KEY": "short-key"},
 			wantErr: []string{"APIKey is too short, want at least 16 characters"},
@@ -265,12 +294,14 @@ func TestLoadInvalid(t *testing.T) {
 				"VELA_MAX_CONNS_PER_TORRENT": "1.5",
 				"VELA_DHT":                   "on",
 				"VELA_DOWNLOAD_RATE_LIMIT":   "1MB",
+				"VELA_SEED_RATIO_LIMIT":      "two",
 			},
 			wantErr: []string{
 				`VELA_PEER_PORT "http" is not an integer`,
 				`VELA_MAX_CONNS_PER_TORRENT "1.5" is not an integer`,
 				`VELA_DOWNLOAD_RATE_LIMIT "1MB" is not an integer`,
 				`VELA_DHT "on" is not a boolean`,
+				`VELA_SEED_RATIO_LIMIT "two" is not a number`,
 			},
 		},
 		{
@@ -580,7 +611,7 @@ func TestEnvVarTypes(t *testing.T) {
 	for _, v := range envVars(&cfg) {
 		var val string
 		switch v.field.(type) {
-		case *int, *int64:
+		case *int, *int64, *float64:
 			val = "1"
 		case *bool:
 			val = "true"

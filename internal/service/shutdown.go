@@ -46,8 +46,10 @@ const abortWait = 2 * time.Second
 // done; then it cancels their contexts and waits at most abortWait more for
 // them to return, which they do as soon as the engine or store call they are
 // in returns. If some still run after that, it logs a warning and returns
-// without them. Last it releases the download root. It closes neither the
-// engine nor the store. Calling Close again returns ErrShuttingDown.
+// without them. Once they have all returned, it counts and saves the
+// uploaded bytes one last time, within abortWait. Last it releases the
+// download root. It closes neither the engine nor the store. Calling Close
+// again returns ErrShuttingDown.
 func (s *Service) Close(ctx context.Context) error {
 	s.opsMu.Lock()
 	if s.closing {
@@ -65,17 +67,24 @@ func (s *Service) Close(ctx context.Context) error {
 	if running > 0 {
 		s.logger.Info("waiting for running operations", "count", running)
 	}
-	if !s.wait(ctx.Done()) {
+	returned := s.wait(ctx.Done())
+	if !returned {
 		s.logger.Warn("cancelling the operations still running", "count", s.unfinished(), "err", ctx.Err())
 		s.cancelAbort()
 		abortCtx, cancel := context.WithTimeout(context.Background(), abortWait)
 		defer cancel()
-		if !s.wait(abortCtx.Done()) {
+		if returned = s.wait(abortCtx.Done()); !returned {
 			s.logger.Warn("operations did not return after cancelling, closing without them",
 				"count", s.unfinished(), "waited", abortWait)
 		}
 	}
 	s.cancelAbort()
+	if returned {
+		// Nothing holds opMu any more. ctx may be done by now.
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), abortWait)
+		defer cancel()
+		s.saveLastUploads(saveCtx)
+	}
 	return s.closeRoot()
 }
 

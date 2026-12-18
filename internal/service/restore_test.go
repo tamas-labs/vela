@@ -28,6 +28,11 @@ type daemon struct {
 	db   *sqlite.DB
 	root string
 	svc  *service.Service
+	// opts are the options of each start, but the download root, the limit
+	// and the poll interval.
+	opts service.Options
+	// wrap, if set, wraps the engine of each start.
+	wrap func(*fake.Engine) engine.Engine
 }
 
 func newDaemon(t *testing.T) *daemon {
@@ -45,11 +50,13 @@ func (d *daemon) start(limit int) (*service.Service, *fake.Engine) {
 	d.stop()
 	eng := fake.New()
 	d.t.Cleanup(func() { _ = eng.Close() })
-	svc, err := service.New(d.t.Context(), eng, d.db, service.Options{
-		DownloadDir:        d.root,
-		MaxActiveDownloads: limit,
-		PollInterval:       pollInterval,
-	})
+	opts := d.opts
+	opts.DownloadDir, opts.MaxActiveDownloads, opts.PollInterval = d.root, limit, pollInterval
+	var e engine.Engine = eng
+	if d.wrap != nil {
+		e = d.wrap(eng)
+	}
+	svc, err := service.New(d.t.Context(), e, d.db, opts)
 	if err != nil {
 		d.t.Fatalf("New() error = %v", err)
 	}

@@ -190,7 +190,7 @@ func TestTorrents(t *testing.T) {
 			Hash: hashA().String(), InfohashV1: hashA().String(),
 			Name: "debian-13.2.0-arm64-netinst.iso", State: "stalledUP", SavePath: "/volume1/downloads/Linux",
 			Size: 734003200, TotalSize: 734003200, Completed: 734003200, Progress: 1,
-			UPSpeed: 16384, NumLeechs: 1, AddedOn: 1765900000, CompletionOn: 1765903600,
+			UPSpeed: 16384, Uploaded: 792723456, NumLeechs: 1, AddedOn: 1765900000, CompletionOn: 1765903600,
 			Tags: "vela", Tracker: "http://bttracker.debian.org:6969/announce", TrackersCount: 1,
 		},
 		{

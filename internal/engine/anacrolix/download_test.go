@@ -283,9 +283,10 @@ func TestDownload(t *testing.T) {
 				t.Errorf("MetaInfo() = %d bytes, %v; want a .torrent file of %s", len(mi), err, hash)
 			}
 
-			// The seeder reports its upload.
-			if st, err := seeder.Get(t.Context(), hash); err != nil || st.UploadRate <= 0 {
-				t.Errorf("seeder Get() = %+v, %v; want an upload rate above zero", st, err)
+			// The seeder reports its upload: its rate, and every byte of the
+			// torrent in its counter, which the subtests add up.
+			if st, err := seeder.Get(t.Context(), hash); err != nil || st.UploadRate <= 0 || st.BytesUploaded < size {
+				t.Errorf("seeder Get() = %+v, %v; want an upload rate above zero and at least %d bytes uploaded", st, err, size)
 			}
 
 			// The files are under the save path and nowhere else. Part files

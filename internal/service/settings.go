@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/tamas-labs/vela/internal/engine"
 	"github.com/tamas-labs/vela/internal/schedule"
@@ -18,6 +20,9 @@ const (
 	minActiveDownloads = 1
 	maxActiveDownloads = 20
 )
+
+// minSeedRatioLimit is the lowest SeedRatioLimit but 0, which is no limit.
+const minSeedRatioLimit = 0.1
 
 // The store's keys of the settings: the names of the fields of Settings,
 // which are those of the configuration too, those of AltSpeed after a dot.
@@ -32,6 +37,8 @@ const (
 	settingAltSpeedDays              = "AltSpeed.Days"
 	settingAltSpeedFrom              = "AltSpeed.From"
 	settingAltSpeedTo                = "AltSpeed.To"
+	settingSeedRatioLimit            = "SeedRatioLimit"
+	settingSeedTimeLimitMinutes      = "SeedTimeLimitMinutes"
 )
 
 // Settings are the settings that can be changed at run time. The
@@ -48,6 +55,12 @@ type Settings struct {
 	// AltSpeed are the rate limits by the time of day, in place of
 	// DownloadRateLimit and UploadRateLimit.
 	AltSpeed AltSpeed
+	// SeedRatioLimit pauses a seeding torrent once it has uploaded this
+	// many times its size; 0 is no limit, otherwise at least 0.1.
+	SeedRatioLimit float64
+	// SeedTimeLimitMinutes pauses a seeding torrent this many minutes after
+	// its download completed; 0 is no limit.
+	SeedTimeLimitMinutes int
 }
 
 // AltSpeed are the alternative rate limits: while they are enabled, on the
@@ -78,6 +91,9 @@ type SettingsPatch struct {
 	DownloadRateLimit  *int64
 	UploadRateLimit    *int64
 	AltSpeed           *AltSpeedPatch
+	// SeedRatioLimit and SeedTimeLimitMinutes change the seed limits.
+	SeedRatioLimit       *float64
+	SeedTimeLimitMinutes *int
 }
 
 // AltSpeedPatch is a change of the alternative rate limits: a nil field
@@ -181,6 +197,44 @@ func checkTimeOfDay(field string, t schedule.TimeOfDay) error {
 	return nil
 }
 
+// checkSeedRatioLimit returns a *SettingError if r is neither 0 nor a
+// number of at least minSeedRatioLimit.
+func checkSeedRatioLimit(r float64) error {
+	if r != 0 && (!(r >= minSeedRatioLimit) || math.IsInf(r, 1)) {
+		return &SettingError{
+			Field: settingSeedRatioLimit,
+			Err:   fmt.Errorf("%v is invalid, want 0 (no limit) or at least %v", r, minSeedRatioLimit),
+		}
+	}
+	return nil
+}
+
+// parseSeedRatioLimit reads a saved SeedRatioLimit.
+func parseSeedRatioLimit(value string) (float64, error) {
+	r, err := strconv.ParseFloat(value, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%q is not a number", value)
+	}
+	return r, checkSeedRatioLimit(r)
+}
+
+// checkSeedTimeLimit returns a *SettingError if n is negative.
+func checkSeedTimeLimit(n int) error {
+	if n < 0 {
+		return &SettingError{Field: settingSeedTimeLimitMinutes, Err: fmt.Errorf("%d is negative; 0 is no limit", n)}
+	}
+	return nil
+}
+
+// parseSeedTimeLimit reads a saved SeedTimeLimitMinutes.
+func parseSeedTimeLimit(value string) (int, error) {
+	n, err := strconv.Atoi(value)
+	if err != nil {
+		return 0, fmt.Errorf("%q is not a whole number", value)
+	}
+	return n, checkSeedTimeLimit(n)
+}
+
 // validate returns the *SettingError of every invalid setting, joined.
 func (s Settings) validate() error {
 	return errors.Join(
@@ -192,6 +246,8 @@ func (s Settings) validate() error {
 		checkDays(s.AltSpeed.Days),
 		checkTimeOfDay(settingAltSpeedFrom, s.AltSpeed.From),
 		checkTimeOfDay(settingAltSpeedTo, s.AltSpeed.To),
+		checkSeedRatioLimit(s.SeedRatioLimit),
+		checkSeedTimeLimit(s.SeedTimeLimitMinutes),
 	)
 }
 
@@ -242,6 +298,22 @@ func (p SettingsPatch) apply(cur Settings) (Settings, map[string]string, error) 
 		if err := p.AltSpeed.apply(&next.AltSpeed, values); err != nil {
 			return Settings{}, nil, err
 		}
+	}
+	if p.SeedRatioLimit != nil {
+		r := *p.SeedRatioLimit
+		if err := checkSeedRatioLimit(r); err != nil {
+			return Settings{}, nil, err
+		}
+		next.SeedRatioLimit = r
+		values[settingSeedRatioLimit] = strconv.FormatFloat(r, 'g', -1, 64)
+	}
+	if p.SeedTimeLimitMinutes != nil {
+		n := *p.SeedTimeLimitMinutes
+		if err := checkSeedTimeLimit(n); err != nil {
+			return Settings{}, nil, err
+		}
+		next.SeedTimeLimitMinutes = n
+		values[settingSeedTimeLimitMinutes] = strconv.Itoa(n)
 	}
 	return next, values, nil
 }
@@ -305,6 +377,8 @@ func loadSettings(ctx context.Context, st store.Store, def Settings, logger *slo
 		loadSetting(ctx, st, settingAltSpeedDays, &a.Days, parseDays, logger),
 		loadSetting(ctx, st, settingAltSpeedFrom, &a.From, schedule.ParseTimeOfDay, logger),
 		loadSetting(ctx, st, settingAltSpeedTo, &a.To, schedule.ParseTimeOfDay, logger),
+		loadSetting(ctx, st, settingSeedRatioLimit, &s.SeedRatioLimit, parseSeedRatioLimit, logger),
+		loadSetting(ctx, st, settingSeedTimeLimitMinutes, &s.SeedTimeLimitMinutes, parseSeedTimeLimit, logger),
 	); err != nil {
 		return Settings{}, err
 	}
@@ -357,7 +431,9 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 //   - the rate limits that apply now, the global or the alternative ones,
 //     are set on the engine. If the engine fails, the new limits are still
 //     saved and reported: the failure is logged, and the poll loop tries
-//     again.
+//     again;
+//   - lowered seed limits pause the seeding torrents that reached them at
+//     once; raised or turned off, they restart none that a limit paused.
 func (s *Service) UpdateSettings(ctx context.Context, p SettingsPatch) (Settings, error) {
 	ctx, end, err := s.begin(ctx)
 	if err != nil {
@@ -396,4 +472,9 @@ func (s *Service) settingsChangedLocked(ctx context.Context, prev Settings) {
 			"days", a.Days.String(), "from", a.From.String(), "to", a.To.String())
 	}
 	s.applyRateLimitsLocked(ctx)
+	if s.settings.SeedRatioLimit != prev.SeedRatioLimit || s.settings.SeedTimeLimitMinutes != prev.SeedTimeLimitMinutes {
+		s.logger.Info("seed limits changed",
+			"seed_ratio_limit", s.settings.SeedRatioLimit, "seed_time_limit_minutes", s.settings.SeedTimeLimitMinutes)
+		s.checkSeedLimitsLocked(ctx, time.Now())
+	}
 }

@@ -49,10 +49,12 @@ func (s *Service) Pause(ctx context.Context, hash engine.InfoHash) error {
 // Resume restarts a paused torrent, or a torrent stopped by an error. A
 // complete torrent goes back to seeding at once; one that still has data to
 // download is queued if MaxActiveDownloads torrents are already downloading.
-// The end of the pause is saved first; if the engine then fails, the saved
-// flag is put back. Resuming a running or queued torrent is not an error. It
-// returns an error matching engine.ErrNotFound for an unknown torrent, and
-// one matching ErrNotRestored for a torrent that could not be restored.
+// A torrent that a seed limit paused seeds without the seed limits from then
+// on, after a restart too. The end of the pause is saved first; if the
+// engine then fails, what was saved is put back. Resuming a running or
+// queued torrent is not an error. It returns an error matching
+// engine.ErrNotFound for an unknown torrent, and one matching
+// ErrNotRestored for a torrent that could not be restored.
 func (s *Service) Resume(ctx context.Context, hash engine.InfoHash) error {
 	ctx, end, err := s.begin(ctx)
 	if err != nil {
@@ -73,7 +75,8 @@ func (s *Service) Resume(ctx context.Context, hash engine.InfoHash) error {
 		return fmt.Errorf("resume torrent: %w", err)
 	}
 	wasPaused := ent.paused
-	if !wasPaused && st.State != engine.StateError {
+	seedLimited := ent.pauseReason == PauseSeedLimit
+	if !wasPaused && !seedLimited && st.State != engine.StateError {
 		return nil
 	}
 	if wasPaused {
@@ -81,12 +84,32 @@ func (s *Service) Resume(ctx context.Context, hash engine.InfoHash) error {
 			return err
 		}
 	}
-	// fail puts the saved flag back if it was changed above.
+	if seedLimited {
+		if err := s.savePauseReason(ctx, hash, "", true); err != nil {
+			if wasPaused {
+				return s.undoPaused(ctx, hash, true, err)
+			}
+			return err
+		}
+	}
+	// fail puts back what was saved above.
 	fail := func(err error) error {
+		if seedLimited {
+			if uerr := s.savePauseReason(context.WithoutCancel(ctx), hash, PauseSeedLimit, ent.seedExempt); uerr != nil {
+				err = errors.Join(err, fmt.Errorf("undo: %w", uerr))
+			}
+		}
 		if !wasPaused {
 			return err
 		}
 		return s.undoPaused(ctx, hash, true, err)
+	}
+	// resumed notes what was saved above.
+	resumed := func() {
+		ent.paused = false
+		if seedLimited {
+			ent.pauseReason, ent.seedExempt = "", true
+		}
 	}
 
 	if !complete(st) {
@@ -95,13 +118,13 @@ func (s *Service) Resume(ctx context.Context, hash engine.InfoHash) error {
 			return fail(err)
 		}
 		if active >= s.settings.MaxActiveDownloads {
-			if !wasPaused {
+			if !wasPaused && !seedLimited {
 				// Stopped by an error: hold it in the engine until its turn.
 				if err := s.eng.Pause(ctx, hash); err != nil {
 					return fail(fmt.Errorf("queue torrent: %w", err))
 				}
 			}
-			ent.paused = false
+			resumed()
 			s.queueLocked(hash, st.Name)
 			s.clearErrorLocked(ctx, hash, ent)
 			return nil
@@ -110,7 +133,10 @@ func (s *Service) Resume(ctx context.Context, hash engine.InfoHash) error {
 	if err := s.eng.Resume(ctx, hash); err != nil {
 		return fail(fmt.Errorf("resume torrent: %w", err))
 	}
-	ent.paused = false
+	resumed()
+	if seedLimited {
+		s.logger.Info("torrent resumed after a seed limit, it seeds without the seed limits", "hash", hash, "name", st.Name)
+	}
 	ent.downloading = !complete(st)
 	s.clearErrorLocked(ctx, hash, ent)
 	return nil
@@ -126,10 +152,10 @@ func (s *Service) Resume(ctx context.Context, hash engine.InfoHash) error {
 // files missing and stop the torrent again. If the engine then fails, both
 // are put back. The torrent gets a download slot through the queue: it waits
 // if MaxActiveDownloads torrents are already downloading. A torrent the user
-// paused stays paused, and a queued one stays queued; the check runs either
-// way. It returns an error matching engine.ErrNotFound for an unknown
-// torrent, and one matching ErrNotRestored for a torrent that could not be
-// restored.
+// or a seed limit paused stays paused, and a queued one stays queued; the
+// check runs either way. It returns an error matching engine.ErrNotFound
+// for an unknown torrent, and one matching ErrNotRestored for a torrent that
+// could not be restored.
 func (s *Service) Redownload(ctx context.Context, hash engine.InfoHash) error {
 	ctx, end, err := s.begin(ctx)
 	if err != nil {
@@ -156,7 +182,7 @@ func (s *Service) Redownload(ctx context.Context, hash engine.InfoHash) error {
 		return err
 	}
 
-	running := !ent.paused && !ent.queued
+	running := !ent.stopped() && !ent.queued
 	queue := false
 	if running {
 		active, err := s.activeLocked(ctx)
@@ -221,6 +247,15 @@ func (s *Service) clearErrorLocked(ctx context.Context, hash engine.InfoHash, en
 func (s *Service) savePaused(ctx context.Context, hash engine.InfoHash, paused bool) error {
 	if err := s.store.SetPaused(ctx, hash, paused); err != nil {
 		return fmt.Errorf("save the pause: %w", err)
+	}
+	return nil
+}
+
+// savePauseReason saves why the service paused the torrent, and whether the
+// seed limits skip it.
+func (s *Service) savePauseReason(ctx context.Context, hash engine.InfoHash, reason PauseReason, seedExempt bool) error {
+	if err := s.store.SetPauseReason(ctx, hash, string(reason), seedExempt); err != nil {
+		return fmt.Errorf("save the reason of the pause: %w", err)
 	}
 	return nil
 }
@@ -323,6 +358,7 @@ func (s *Service) removePendingLocked(hash engine.InfoHash, old *entry, st engin
 		queuePos:    old.queuePos,
 		paused:      old.paused,
 		completedAt: old.completedAt,
+		uploaded:    old.uploaded,
 		removing:    true,
 		broken: &engine.Status{
 			InfoHash: hash,
@@ -391,15 +427,15 @@ func (s *Service) dequeueLocked(hash engine.InfoHash) {
 }
 
 // activeLocked counts the torrents that take a download slot: running (not
-// queued, not paused by the user) and in StateMetadata or StateDownloading.
-// It asks the engine only about the torrents last seen downloading, as a
+// queued, not paused by the user or the service) and in StateMetadata or
+// StateDownloading. It asks the engine only about the torrents last seen downloading, as a
 // download ends on its own but starts only through the service; so the
 // seeding torrents cost nothing. One that starts downloading again on its
 // own, after its files were damaged, counts from the next poll on.
 func (s *Service) activeLocked(ctx context.Context) (int, error) {
 	n := 0
 	for hash, ent := range s.torrents {
-		if !ent.downloading || ent.queued || ent.paused {
+		if !ent.downloading || ent.queued || ent.stopped() {
 			continue
 		}
 		st, err := s.eng.Get(ctx, hash)
@@ -457,8 +493,10 @@ func (s *Service) startQueuedLocked(ctx context.Context) {
 
 // poll does what the engine does not announce: it saves the metadata of
 // magnet links, the completion of downloads and the errors that stop
-// torrents, and starts queued torrents when a download finishes or fails. It
-// also deletes the saved rows that Remove could not. It
+// torrents, counts the uploaded bytes, and starts queued torrents when a
+// download finishes or fails. It also deletes the saved rows that Remove
+// could not. Once every seedInterval it checks the seed limits and saves the
+// uploaded bytes. It
 // returns when Close is called, after the round it is in. Its calls run on
 // abort, so Close can cancel the round when it stops waiting. A round holds
 // opMu, and mu only while it starts queued torrents or changes what Get and
@@ -468,6 +506,8 @@ func (s *Service) poll(interval time.Duration) {
 	ctx := s.abort
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	seedTicker := time.NewTicker(seedInterval)
+	defer seedTicker.Stop()
 	for {
 		select {
 		case <-s.stop:
@@ -481,16 +521,24 @@ func (s *Service) poll(interval time.Duration) {
 			s.mu.Unlock()
 			s.finishRemovalsLocked(ctx)
 			s.opMu.Unlock()
+		case now := <-seedTicker.C:
+			s.opMu.Lock()
+			s.mu.Lock()
+			s.checkSeedLimitsLocked(ctx, now)
+			s.mu.Unlock()
+			s.saveUploadedLocked(ctx)
+			s.opMu.Unlock()
 		}
 	}
 }
 
-// watchLocked saves what changed in the running torrents: the metainfo once
-// the metadata is there, the completion time once, and a new error. Paused
-// and queued torrents do not change, so with only those it does nothing. A
-// failure is logged and tried again at the next poll. It runs without mu,
-// and takes it only to note the completion time, which Get and List read:
-// they do not wait for its store writes.
+// watchLocked counts the uploaded bytes and saves what changed in the
+// running torrents: the metainfo once the metadata is there, the completion
+// time once, and a new error. Paused and queued torrents do not change, so
+// with only those it does nothing. A failure is logged and tried again at
+// the next poll. It runs without mu, and takes it only to note the uploaded
+// bytes and the completion time, which Get and List read: they do not wait
+// for its store writes.
 func (s *Service) watchLocked(ctx context.Context) {
 	if !s.anyRunningLocked() {
 		return
@@ -500,6 +548,7 @@ func (s *Service) watchLocked(ctx context.Context) {
 		s.logger.Warn("watch torrents", "err", err)
 		return
 	}
+	s.countUploadsLocked(sts)
 	for _, st := range sts {
 		if ent, ok := s.torrents[st.InfoHash]; ok {
 			s.saveChangesLocked(ctx, ent, st)
@@ -511,7 +560,7 @@ func (s *Service) watchLocked(ctx context.Context) {
 // nor queued.
 func (s *Service) anyRunningLocked() bool {
 	for _, ent := range s.torrents {
-		if !ent.paused && !ent.queued && ent.broken == nil {
+		if !ent.stopped() && !ent.queued && ent.broken == nil {
 			return true
 		}
 	}

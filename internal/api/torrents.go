@@ -108,7 +108,12 @@ func torrentDTO(t service.Torrent) gen.Torrent {
 		Peers:         t.Peers,
 		QueuePosition: int(t.QueuePos),
 		Paused:        t.Paused,
+		UploadedBytes: t.UploadedBytes,
 		AddedAt:       t.AddedAt.UTC(),
+	}
+	if t.PauseReason != "" {
+		reason := gen.PauseReason(t.PauseReason)
+		dto.PauseReason = &reason
 	}
 	if !t.CompletedAt.IsZero() {
 		at := t.CompletedAt.UTC()

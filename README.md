@@ -116,6 +116,8 @@ Every field is optional. Order of precedence: built-in defaults < the YAML file 
 | `AltSpeed.From` | `VELA_ALT_SPEED_FROM` | `08:00` | time of day they apply from, `hh:mm` on a 24-hour clock |
 | `AltSpeed.To` | `VELA_ALT_SPEED_TO` | `23:00` | time of day they apply up to; a window past midnight (`From` after `To`) belongs to the day it starts on, `From` equal to `To` is the whole day |
 | `TimeZone` | `VELA_TIME_ZONE` | `Europe/Budapest` | time zone of the clock of `AltSpeed`; the binary carries the zone database, so it does not depend on the system's |
+| `SeedRatioLimit` | `VELA_SEED_RATIO_LIMIT` | `0` | pauses a seeding torrent once it has uploaded this many times its size, e.g. `2`; `0` is no limit, otherwise at least `0.1`; a torrent resumed by hand after a seed limit paused it seeds without a limit from then on; changed at run time like `DownloadRateLimit` |
+| `SeedTimeLimitMinutes` | `VELA_SEED_TIME_LIMIT_MINUTES` | `0` | pauses a seeding torrent this many minutes after its download completed, e.g. `10080` for a week; `0` is no limit; changed at run time like `DownloadRateLimit` |
 
 `DataDir` is created at startup if missing. `DownloadDir` must already exist: on the NAS it is a shared folder, and creating it would hide a missing or unmounted volume by filling the system disk. The daemon does not start unless both are writable. Every download is saved in a directory inside `DownloadDir`; paths leading outside it, through `..` or a symbolic link, are refused. The defaults are the NAS paths; on a development machine point them elsewhere, e.g. `mkdir -p /tmp/vela && VELA_DATA_DIR=./data VELA_DOWNLOAD_DIR=/tmp/vela ./vela`.
 
