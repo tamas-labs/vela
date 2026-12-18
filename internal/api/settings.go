@@ -1,0 +1,74 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/tamas-labs/vela/internal/api/gen"
+	"github.com/tamas-labs/vela/internal/engine"
+	"github.com/tamas-labs/vela/internal/service"
+)
+
+// Settings is what the settings endpoints need of the service.
+type Settings interface {
+	// Settings returns the current settings.
+	Settings(ctx context.Context) (service.Settings, error)
+	// UpdateSettings changes the settings the patch sets, all or nothing,
+	// and returns them all. An invalid value is a *service.SettingError.
+	UpdateSettings(ctx context.Context, p service.SettingsPatch) (service.Settings, error)
+}
+
+var _ Settings = (*service.Service)(nil)
+
+// GetSettings answers with the current settings.
+func (s *Server) GetSettings(ctx context.Context, _ gen.GetSettingsRequestObject) (gen.GetSettingsResponseObject, error) {
+	st, err := s.settings.Settings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return gen.GetSettings200JSONResponse(settingsDTO(st)), nil
+}
+
+// UpdateSettings changes the settings the body has and answers with all of
+// them. The body is decoded here, strictly: see decodeStrict.
+func (s *Server) UpdateSettings(ctx context.Context, req gen.UpdateSettingsRequestObject) (gen.UpdateSettingsResponseObject, error) {
+	if req.Body == nil {
+		return nil, fmt.Errorf("%w: no body", engine.ErrInvalidInput)
+	}
+	var patch gen.SettingsPatch
+	if err := decodeStrict(*req.Body, &patch); err != nil {
+		return nil, err
+	}
+	st, err := s.settings.UpdateSettings(ctx, service.SettingsPatch{
+		MaxActiveDownloads: patch.MaxActiveDownloads,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return gen.UpdateSettings200JSONResponse(settingsDTO(st)), nil
+}
+
+// settingsDTO returns the settings as the API reports them.
+func settingsDTO(st service.Settings) gen.Settings {
+	return gen.Settings{
+		MaxActiveDownloads: st.MaxActiveDownloads,
+	}
+}
+
+// settingName returns the API's name of a setting of the service: each
+// dotted part with its first letter in lower case, e.g. MaxActiveDownloads
+// is maxActiveDownloads, AltSpeed.From altSpeed.from.
+func settingName(field string) string {
+	parts := strings.Split(field, ".")
+	for i, p := range parts {
+		if p == "" {
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(p)
+		parts[i] = string(unicode.ToLower(r)) + p[size:]
+	}
+	return strings.Join(parts, ".")
+}

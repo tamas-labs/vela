@@ -6,7 +6,8 @@ info:
   description: |
     Vela is a torrent daemon for a Synology NAS. This API controls it from the
     local network or a VPN: adding, listing, pausing, resuming, removing and
-    re-downloading torrents, and choosing the folder they are saved in.
+    re-downloading torrents, choosing the folder they are saved in, and
+    changing the settings of the daemon at run time.
 
     Conventions:
 
@@ -37,6 +38,8 @@ tags:
     description: The torrents and their files.
   - name: folders
     description: The folders under the download root.
+  - name: settings
+    description: The settings that can be changed at run time.
 
 paths:
   /api/v1/health:
@@ -396,6 +399,74 @@ paths:
         "503":
           $ref: "#/components/responses/ShuttingDown"
 
+  /api/v1/settings:
+    get:
+      operationId: getSettings
+      summary: Get the settings
+      description: |
+        The settings that can be changed at run time. The configuration of
+        the daemon gives their defaults; a value changed through
+        `PATCH /api/v1/settings` is saved and holds after a restart.
+      tags: [settings]
+      responses:
+        "200":
+          description: The settings.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Settings"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/ShuttingDown"
+    patch:
+      operationId: updateSettings
+      summary: Change settings
+      description: |
+        Changes the settings that the body has and leaves the others as they
+        are. The change takes effect at once, without a restart, and is saved,
+        so it holds after a restart; a value sent is saved even if it equals
+        the current one.
+
+        The change is all or nothing: if a value is invalid, nothing is saved
+        and the answer is a 400 whose message starts with the name of the
+        field, e.g. `maxActiveDownloads: 25 is out of range 1-20`. An unknown
+        field, a `null` or a value of the wrong type is a 400 too. An empty
+        object changes nothing. The body may be at most 64 KiB.
+      tags: [settings]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              # The handler gets the body as it is sent and checks it itself:
+              # the generated binding would let unknown fields and nulls
+              # through.
+              allOf:
+                - $ref: "#/components/schemas/SettingsPatch"
+              x-go-type: json.RawMessage
+              x-go-type-import:
+                path: encoding/json
+      responses:
+        "200":
+          description: The settings after the change, all of them.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Settings"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "413":
+          $ref: "#/components/responses/RequestTooLarge"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/ShuttingDown"
+
 components:
   securitySchemes:
     apiKey:
@@ -735,6 +806,37 @@ components:
         totalBytes: 3998614552576
         version: v0.3.0
         uptimeSeconds: 86400
+
+    Settings:
+      type: object
+      description: The settings that can be changed at run time.
+      required: [maxActiveDownloads]
+      properties:
+        maxActiveDownloads:
+          type: integer
+          minimum: 1
+          maximum: 20
+          description: |
+            How many torrents download at once; the rest wait in the queue.
+            Seeding torrents do not count. Raising it starts queued torrents
+            at once; lowering it stops no running download, the queue starts
+            no new one until fewer are downloading.
+      example:
+        maxActiveDownloads: 3
+
+    SettingsPatch:
+      type: object
+      description: |
+        The settings to change, with the fields of `Settings`; a field left
+        out stays as it is. No field may be `null`.
+      additionalProperties: false
+      properties:
+        maxActiveDownloads:
+          type: integer
+          minimum: 1
+          maximum: 20
+      example:
+        maxActiveDownloads: 5
 
     Health:
       type: object

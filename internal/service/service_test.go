@@ -20,10 +20,11 @@ import (
 )
 
 // newService returns a service on the fake engine with a fresh download root
-// and room for 100 active downloads, so the queue stays out of the way.
+// and room for 20 active downloads, the most there may be, so the queue
+// stays out of the way.
 func newService(t *testing.T) (*service.Service, *fake.Engine, string) {
 	t.Helper()
-	return newServiceOpts(t, service.Options{MaxActiveDownloads: 100})
+	return newServiceOpts(t, service.Options{MaxActiveDownloads: 20})
 }
 
 // newServiceOpts is newService with the given options; DownloadDir is set to

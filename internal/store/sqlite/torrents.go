@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/tamas-labs/vela/internal/engine"
@@ -221,13 +223,43 @@ func (d *DB) GetSetting(ctx context.Context, key string) (string, error) {
 	return value, nil
 }
 
+// upsertSetting is the statement that sets one setting.
+const upsertSetting = `
+	INSERT INTO settings (key, value) VALUES (?, ?)
+	ON CONFLICT (key) DO UPDATE SET value = excluded.value`
+
 // SetSetting implements store.Store.
 func (d *DB) SetSetting(ctx context.Context, key, value string) error {
-	_, err := d.db.ExecContext(ctx, `
-		INSERT INTO settings (key, value) VALUES (?, ?)
-		ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, value)
-	if err != nil {
+	if _, err := d.db.ExecContext(ctx, upsertSetting, key, value); err != nil {
 		return fmt.Errorf("set setting %s: %w", key, err)
+	}
+	return nil
+}
+
+// SetSettings implements store.Store.
+func (d *DB) SetSettings(ctx context.Context, values map[string]string) (err error) {
+	if len(values) == 0 {
+		return nil
+	}
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("set settings: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			if rbErr := tx.Rollback(); rbErr != nil {
+				err = errors.Join(err, fmt.Errorf("roll back: %w", rbErr))
+			}
+		}
+	}()
+	// In the order of the keys, so the writes are the same every time.
+	for _, key := range slices.Sorted(maps.Keys(values)) {
+		if _, err := tx.ExecContext(ctx, upsertSetting, key, values[key]); err != nil {
+			return fmt.Errorf("set setting %s: %w", key, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("set settings: %w", err)
 	}
 	return nil
 }

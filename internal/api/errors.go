@@ -41,9 +41,13 @@ var internalError = apiError{http.StatusInternalServerError, gen.ErrorCodeIntern
 // an internal error.
 func classify(err error) apiError {
 	var tooLarge *http.MaxBytesError
+	var setting *service.SettingError
 	switch {
 	case errors.As(err, &tooLarge):
 		return apiError{http.StatusRequestEntityTooLarge, gen.ErrorCodeRequestTooLarge, err.Error()}
+	case errors.As(err, &setting):
+		// Named as the API names the field.
+		return apiError{http.StatusBadRequest, gen.ErrorCodeInvalidInput, settingName(setting.Field) + ": " + setting.Err.Error()}
 	case errors.Is(err, errNotImplemented):
 		return apiError{http.StatusNotImplemented, gen.ErrorCodeNotImplemented, "not implemented yet"}
 	case errors.Is(err, service.ErrInvalidPath):

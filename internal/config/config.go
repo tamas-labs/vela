@@ -42,8 +42,8 @@ type Config struct {
 	// DHT enables the distributed hash table for finding peers without a
 	// tracker.
 	DHT bool `yaml:"DHT"`
-	// MaxActiveDownloads is how many torrents download at once; the rest
-	// wait in a queue. Seeding torrents do not count.
+	// MaxActiveDownloads is how many torrents download at once, 1 to 20;
+	// the rest wait in a queue. Seeding torrents do not count.
 	MaxActiveDownloads int `yaml:"MaxActiveDownloads"`
 }
 
@@ -195,8 +195,8 @@ func (c Config) Validate() error {
 	if c.MaxConnsPerTorrent < 1 {
 		errs = append(errs, fmt.Errorf("MaxConnsPerTorrent %d is invalid, want at least 1", c.MaxConnsPerTorrent))
 	}
-	if c.MaxActiveDownloads < 1 {
-		errs = append(errs, fmt.Errorf("MaxActiveDownloads %d is invalid, want at least 1", c.MaxActiveDownloads))
+	if c.MaxActiveDownloads < 1 || c.MaxActiveDownloads > 20 {
+		errs = append(errs, fmt.Errorf("MaxActiveDownloads %d is invalid, want 1-20", c.MaxActiveDownloads))
 	}
 	return errors.Join(errs...)
 }

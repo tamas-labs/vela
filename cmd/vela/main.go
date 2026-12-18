@@ -157,6 +157,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 		APIKey:       apiKey,
 		Torrents:     svc,
 		DownloadRoot: svc,
+		Settings:     svc,
 		Started:      started,
 		Logger:       apiLogger,
 	}).HTTPServer(cfg.ListenAddr)

@@ -76,6 +76,13 @@ func (f failingStore) SetSetting(ctx context.Context, key, value string) error {
 	return f.Store.SetSetting(ctx, key, value)
 }
 
+func (f failingStore) SetSettings(ctx context.Context, values map[string]string) error {
+	if f.fails("SetSettings") {
+		return errInjected
+	}
+	return f.Store.SetSettings(ctx, values)
+}
+
 // failingEngine is the fake engine with failing Pause, Resume, Verify and
 // Remove, when set. With failRemove, Remove fails and keeps the torrent; with
 // failRemoveAfter, it takes the torrent out and then fails, as the real
@@ -463,9 +470,7 @@ func TestResumeClearsError(t *testing.T) {
 func TestMaxActiveDownloadsSaved(t *testing.T) {
 	db := newStore(t)
 	svc, _ := newServiceWith(t, fake.New(), db, service.Options{MaxActiveDownloads: 1})
-	if err := svc.SetMaxActiveDownloads(t.Context(), 2); err != nil {
-		t.Fatal(err)
-	}
+	setLimit(t, svc, 2)
 	if got, err := db.GetSetting(t.Context(), "MaxActiveDownloads"); err != nil || got != "2" {
 		t.Fatalf("saved setting = %q, %v; want 2", got, err)
 	}
@@ -478,7 +483,7 @@ func TestMaxActiveDownloadsSaved(t *testing.T) {
 }
 
 func TestInvalidSavedLimitIgnored(t *testing.T) {
-	for _, value := range []string{"abc", "0", "-3"} {
+	for _, value := range []string{"abc", "0", "-3", "21"} {
 		t.Run(value, func(t *testing.T) {
 			db := newStore(t)
 			if err := db.SetSetting(t.Context(), "MaxActiveDownloads", value); err != nil {
@@ -491,12 +496,16 @@ func TestInvalidSavedLimitIgnored(t *testing.T) {
 	}
 }
 
-func TestSetMaxActiveDownloadsStoreFailure(t *testing.T) {
-	svc, _ := newServiceWith(t, fake.New(), failingStore{Store: newStore(t), fail: "SetSetting"},
+func TestUpdateSettingsStoreFailure(t *testing.T) {
+	svc, _ := newServiceWith(t, fake.New(), failingStore{Store: newStore(t), fail: "SetSettings"},
 		service.Options{MaxActiveDownloads: 1, PollInterval: noPoll})
 	a, b := add(t, svc, "a"), add(t, svc, "b")
-	if err := svc.SetMaxActiveDownloads(t.Context(), 2); !errors.Is(err, errInjected) {
-		t.Fatalf("SetMaxActiveDownloads() error = %v, want the store's error", err)
+	n := 2
+	if _, err := svc.UpdateSettings(t.Context(), service.SettingsPatch{MaxActiveDownloads: &n}); !errors.Is(err, errInjected) {
+		t.Fatalf("UpdateSettings() error = %v, want the store's error", err)
+	}
+	if got, err := svc.Settings(t.Context()); err != nil || got.MaxActiveDownloads != 1 {
+		t.Errorf("Settings() after the failure = %+v, %v; want MaxActiveDownloads 1", got, err)
 	}
 	// The limit is unchanged: b still waits.
 	wantStates(t, svc, map[engine.InfoHash]engine.State{a: engine.StateMetadata, b: engine.StateQueued})
