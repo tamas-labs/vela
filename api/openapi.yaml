@@ -574,7 +574,7 @@ components:
         - `queued`: waiting for a free download slot
         - `downloading`: data is missing and being downloaded
         - `seeding`: every piece is complete; the torrent only uploads
-        - `paused`: paused by the user
+        - `paused`: paused by the user or by a seed limit, see `pauseReason`
         - `error`: stopped because of an error, see `error`
       enum: [metadata, queued, downloading, seeding, paused, error]
       example: downloading
@@ -595,6 +595,8 @@ components:
         - peers
         - queuePosition
         - paused
+        - pauseReason
+        - uploadedBytes
         - addedAt
         - completedAt
         - error
@@ -648,6 +650,18 @@ components:
         paused:
           type: boolean
           description: Whether the user paused the torrent. Can be true in the `error` state too.
+        pauseReason:
+          anyOf:
+            - $ref: "#/components/schemas/PauseReason"
+            - type: "null"
+          description: Why the torrent is in the `paused` state; null in the other states.
+        uploadedBytes:
+          type: integer
+          format: int64
+          minimum: 0
+          description: |
+            How much of the torrent was uploaded, over every run of the
+            daemon; uploadedBytes / sizeBytes is its ratio.
         addedAt:
           type: string
           format: date-time
@@ -672,9 +686,23 @@ components:
         peers: 23
         queuePosition: 1
         paused: false
+        pauseReason: null
+        uploadedBytes: 104857600
         addedAt: "2026-12-14T07:30:00Z"
         completedAt: null
         error: null
+
+    PauseReason:
+      type: string
+      description: |
+        Why a torrent is paused:
+
+        - `user`: the user paused it; this overrides the others
+        - `seedLimit`: it reached a seed limit (`seedRatioLimit` or
+          `seedTimeLimitMinutes` of the settings). Resuming it by hand lets
+          it seed without the seed limits from then on.
+      enum: [user, seedLimit]
+      x-enum-varnames: [PauseReasonUser, PauseReasonSeedLimit]
 
     TorrentFile:
       type: object
@@ -818,7 +846,7 @@ components:
     Settings:
       type: object
       description: The settings that can be changed at run time.
-      required: [maxActiveDownloads, downloadRateLimit, uploadRateLimit, altSpeed]
+      required: [maxActiveDownloads, downloadRateLimit, uploadRateLimit, altSpeed, seedRatioLimit, seedTimeLimitMinutes]
       properties:
         maxActiveDownloads:
           type: integer
@@ -845,6 +873,24 @@ components:
             is no limit. A change applies to the running uploads too.
         altSpeed:
           $ref: "#/components/schemas/AltSpeed"
+        seedRatioLimit:
+          type: number
+          format: double
+          minimum: 0
+          description: |
+            A seeding torrent is paused once it has uploaded this many times
+            its size (`uploadedBytes` / `sizeBytes`); 0 is no limit, otherwise
+            at least 0.1. A torrent resumed by hand after a seed limit paused
+            it seeds without the seed limits from then on. The daemon checks
+            the limits once a minute; a lowered limit pauses at once, a raised
+            one restarts no torrent.
+        seedTimeLimitMinutes:
+          type: integer
+          minimum: 0
+          description: |
+            A seeding torrent is paused this many minutes after its download
+            completed (`completedAt`); 0 is no limit. It applies as
+            `seedRatioLimit` does.
       example:
         maxActiveDownloads: 3
         downloadRateLimit: 0
@@ -856,6 +902,8 @@ components:
           days: [mon, tue, wed, thu, fri]
           from: "08:00"
           to: "23:00"
+        seedRatioLimit: 2
+        seedTimeLimitMinutes: 0
 
     AltSpeed:
       type: object
@@ -958,6 +1006,13 @@ components:
           minimum: 0
         altSpeed:
           $ref: "#/components/schemas/AltSpeedPatch"
+        seedRatioLimit:
+          type: number
+          format: double
+          minimum: 0
+        seedTimeLimitMinutes:
+          type: integer
+          minimum: 0
       example:
         downloadRateLimit: 1048576
         altSpeed:

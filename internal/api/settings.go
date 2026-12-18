@@ -46,10 +46,12 @@ func (s *Server) UpdateSettings(ctx context.Context, req gen.UpdateSettingsReque
 		return nil, err
 	}
 	st, err := s.settings.UpdateSettings(ctx, service.SettingsPatch{
-		MaxActiveDownloads: patch.MaxActiveDownloads,
-		DownloadRateLimit:  patch.DownloadRateLimit,
-		UploadRateLimit:    patch.UploadRateLimit,
-		AltSpeed:           altSpeedPatch(patch.AltSpeed),
+		MaxActiveDownloads:   patch.MaxActiveDownloads,
+		DownloadRateLimit:    patch.DownloadRateLimit,
+		UploadRateLimit:      patch.UploadRateLimit,
+		AltSpeed:             altSpeedPatch(patch.AltSpeed),
+		SeedRatioLimit:       patch.SeedRatioLimit,
+		SeedTimeLimitMinutes: patch.SeedTimeLimitMinutes,
 	})
 	if err != nil {
 		return nil, err
@@ -101,6 +103,8 @@ func settingsDTO(st service.Settings) gen.Settings {
 			From:              a.From.String(),
 			To:                a.To.String(),
 		},
+		SeedRatioLimit:       st.SeedRatioLimit,
+		SeedTimeLimitMinutes: st.SeedTimeLimitMinutes,
 	}
 }
 

@@ -214,6 +214,11 @@ type Status struct {
 	DownloadRate int64
 	// UploadRate is the upload speed in bytes per second.
 	UploadRate int64
+	// BytesUploaded is the number of bytes of the torrent's data the engine
+	// has uploaded. While the engine runs it only grows; whether it starts
+	// from zero after the engine restarts depends on the engine, so the
+	// service counts what it grows by.
+	BytesUploaded int64
 	// Peers is the number of connected peers.
 	Peers int
 	// SavePath is the absolute directory the files are saved under.

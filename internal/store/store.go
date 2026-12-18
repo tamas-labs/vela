@@ -62,6 +62,14 @@ type Torrent struct {
 	// DeleteFiles is set with Removing when the torrent's files are deleted
 	// too.
 	DeleteFiles bool
+	// UploadedBytes is how much of the torrent was uploaded, over every run
+	// of the daemon, as last saved by SetUploaded.
+	UploadedBytes int64
+	// PauseReason is why the service paused the torrent on its own, e.g.
+	// a seed limit; empty if it did not. The pause of the user is Paused.
+	PauseReason string
+	// SeedLimitExempt is set when the seed limits skip the torrent.
+	SeedLimitExempt bool
 }
 
 // Store keeps the daemon's own state: the torrents and the settings.
@@ -71,7 +79,8 @@ type Store interface {
 	// CreateTorrent stores a new torrent at the end of the order: its
 	// QueuePos is one more than the largest so far. Of t it takes InfoHash,
 	// Name, Magnet, MetaInfo, SavePath, Paused, AddedAt and LastError, and
-	// it returns the stored torrent. A new torrent is never Removing.
+	// it returns the stored torrent. A new torrent is never Removing, has
+	// uploaded nothing, has no PauseReason and is not SeedLimitExempt.
 	//
 	// It returns ErrInvalid if t has no info hash, no AddedAt, or neither a
 	// magnet link nor metainfo, and ErrAlreadyExists if a torrent with the
@@ -104,6 +113,15 @@ type Store interface {
 	// files are deleted too, before the torrent leaves the engine; removing
 	// false clears both.
 	SetRemoving(ctx context.Context, hash engine.InfoHash, removing, deleteFiles bool) error
+
+	// SetUploaded records how much of each torrent of uploaded was
+	// uploaded, in one transaction: either all of them are saved or none
+	// is. A torrent not stored is skipped, not an error.
+	SetUploaded(ctx context.Context, uploaded map[engine.InfoHash]int64) error
+
+	// SetPauseReason records why the service paused the torrent on its own
+	// ("" clears it), and whether the seed limits skip it.
+	SetPauseReason(ctx context.Context, hash engine.InfoHash, reason string, seedLimitExempt bool) error
 
 	// DeleteTorrent removes the torrent from the store.
 	DeleteTorrent(ctx context.Context, hash engine.InfoHash) error

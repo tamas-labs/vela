@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/tamas-labs/vela/internal/engine"
@@ -121,6 +122,11 @@ func TestCreateTorrent(t *testing.T) {
 			tr.Removing, tr.DeleteFiles = true, true
 			return tr
 		}()},
+		{"seed limit fields ignored", func() store.Torrent {
+			tr := magnetTorrent(5)
+			tr.UploadedBytes, tr.PauseReason, tr.SeedLimitExempt = 100, "seedLimit", true
+			return tr
+		}()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := newDB(t)
@@ -129,6 +135,7 @@ func TestCreateTorrent(t *testing.T) {
 			want.HasMetaInfo = want.MetaInfo != nil
 			want.QueuePos = 1
 			want.Removing, want.DeleteFiles = false, false
+			want.UploadedBytes, want.PauseReason, want.SeedLimitExempt = 0, "", false
 
 			got := create(t, db, tc.in)
 			wantTorrent(t, got, want)
@@ -326,6 +333,9 @@ func updates() []update {
 		}},
 		{"SetError", func(ctx context.Context, db *DB, h engine.InfoHash) error { return db.SetError(ctx, h, "boom") }},
 		{"SetRemoving", func(ctx context.Context, db *DB, h engine.InfoHash) error { return db.SetRemoving(ctx, h, true, true) }},
+		{"SetPauseReason", func(ctx context.Context, db *DB, h engine.InfoHash) error {
+			return db.SetPauseReason(ctx, h, "seedLimit", true)
+		}},
 		{"DeleteTorrent", func(ctx context.Context, db *DB, h engine.InfoHash) error { return db.DeleteTorrent(ctx, h) }},
 	}
 }
@@ -470,6 +480,132 @@ func TestSetRemoving(t *testing.T) {
 	list, err := db.ListTorrents(ctx)
 	if err != nil || len(list) != 1 || !list[0].Removing || !list[0].DeleteFiles {
 		t.Errorf("ListTorrents() = %+v, %v; want the torrent with Removing and DeleteFiles", list, err)
+	}
+}
+
+func TestSetUploaded(t *testing.T) {
+	db := newDB(t)
+	ctx := t.Context()
+	a := create(t, db, magnetTorrent(1)).InfoHash
+	b := create(t, db, fileTorrent(2)).InfoHash
+	c := create(t, db, magnetTorrent(3)).InfoHash
+	if err := db.SetUploaded(ctx, nil); err != nil {
+		t.Fatalf("SetUploaded(nil) error = %v", err)
+	}
+	// An unknown torrent is skipped; c is left alone.
+	if err := db.SetUploaded(ctx, map[engine.InfoHash]int64{a: 1 << 40, b: 7, hash(9): 5}); err != nil {
+		t.Fatalf("SetUploaded() error = %v", err)
+	}
+	if err := db.SetUploaded(ctx, map[engine.InfoHash]int64{b: 8}); err != nil {
+		t.Fatalf("SetUploaded() error = %v", err)
+	}
+	list, err := db.ListTorrents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[engine.InfoHash]int64{}
+	for _, tr := range list {
+		got[tr.InfoHash] = tr.UploadedBytes
+	}
+	if want := map[engine.InfoHash]int64{a: 1 << 40, b: 8, c: 0}; !reflect.DeepEqual(got, want) {
+		t.Errorf("UploadedBytes = %v, want %v", got, want)
+	}
+	if got := get(t, db, a).UploadedBytes; got != 1<<40 {
+		t.Errorf("GetTorrent() UploadedBytes = %d, want %d", got, int64(1<<40))
+	}
+}
+
+func TestSetUploadedAllOrNothing(t *testing.T) {
+	db := newDB(t)
+	ctx := t.Context()
+	a := create(t, db, magnetTorrent(1)).InfoHash
+	b := create(t, db, magnetTorrent(2)).InfoHash
+	// The hashes are written in order: a, then b, which the trigger refuses.
+	if _, err := db.db.ExecContext(ctx, `
+		CREATE TRIGGER refuse_b BEFORE UPDATE OF uploaded_bytes ON torrents WHEN NEW.info_hash = '`+b.String()+`'
+		BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetUploaded(ctx, map[engine.InfoHash]int64{a: 10, b: 20}); err == nil {
+		t.Fatal("SetUploaded() error = nil, want the trigger's error")
+	}
+	if got := get(t, db, a).UploadedBytes; got != 0 {
+		t.Errorf("UploadedBytes of a after the failed SetUploaded = %d, want 0", got)
+	}
+}
+
+func TestSetPauseReason(t *testing.T) {
+	db := newDB(t)
+	ctx := t.Context()
+	h := create(t, db, magnetTorrent(1)).InfoHash
+	for _, tc := range []struct {
+		reason string
+		exempt bool
+	}{
+		{"seedLimit", false},
+		{"", true},
+		{"lowDiskSpace", true},
+		{"", false},
+	} {
+		if err := db.SetPauseReason(ctx, h, tc.reason, tc.exempt); err != nil {
+			t.Fatalf("SetPauseReason(%q, %v) error = %v", tc.reason, tc.exempt, err)
+		}
+		got := get(t, db, h)
+		if got.PauseReason != tc.reason || got.SeedLimitExempt != tc.exempt {
+			t.Errorf("after SetPauseReason(%q, %v): PauseReason = %q, SeedLimitExempt = %v",
+				tc.reason, tc.exempt, got.PauseReason, got.SeedLimitExempt)
+		}
+		if got.Paused {
+			t.Error("SetPauseReason() set Paused, the pause of the user")
+		}
+	}
+	// ListTorrents reads the columns too.
+	if err := db.SetPauseReason(ctx, h, "seedLimit", true); err != nil {
+		t.Fatal(err)
+	}
+	list, err := db.ListTorrents(ctx)
+	if err != nil || len(list) != 1 || list[0].PauseReason != "seedLimit" || !list[0].SeedLimitExempt {
+		t.Errorf("ListTorrents() = %+v, %v; want the torrent with PauseReason seedLimit, SeedLimitExempt", list, err)
+	}
+}
+
+// TestMigrateSeedLimits opens a database of schema version 3, before the
+// seed limits, with a torrent in it: the migration keeps the torrent, which
+// has uploaded nothing, has no pause reason and is not exempt.
+func TestMigrateSeedLimits(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	old := fstest.MapFS{}
+	for _, name := range []string{"0001_init.sql", "0002_torrents_settings.sql", "0003_removing.sql"} {
+		data, err := embedded.ReadFile("migrations/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old[name] = &fstest.MapFile{Data: data}
+	}
+	ctx := t.Context()
+	first, err := open(ctx, path, old, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := create(t, first, fileTorrent(1))
+	if err := first.SetCompleted(ctx, want.InfoHash, added()); err != nil {
+		t.Fatal(err)
+	}
+	want.CompletedAt = added().UTC()
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db := openPath(t, path)
+	if got := userVersion(t, db); got != 4 {
+		t.Errorf("schema version = %d, want 4", got)
+	}
+	wantTorrent(t, get(t, db, want.InfoHash), want)
+	if err := db.SetPauseReason(ctx, want.InfoHash, "seedLimit", false); err != nil {
+		t.Errorf("SetPauseReason() on the migrated torrent error = %v", err)
+	}
+	if err := db.SetUploaded(ctx, map[engine.InfoHash]int64{want.InfoHash: 42}); err != nil {
+		t.Errorf("SetUploaded() on the migrated torrent error = %v", err)
 	}
 }
 

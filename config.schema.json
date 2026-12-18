@@ -128,6 +128,20 @@
       "minLength": 1,
       "default": "Europe/Budapest",
       "examples": ["Europe/Budapest", "UTC"]
+    },
+    "SeedRatioLimit": {
+      "description": "Pauses a seeding torrent once it has uploaded this many times its size; 0 is no limit, otherwise at least 0.1. A torrent resumed by hand after a seed limit paused it seeds without a limit from then on. A limit changed at run time through the API (PATCH /api/v1/settings) is saved in the database and overrides this one. Env: VELA_SEED_RATIO_LIMIT.",
+      "type": "number",
+      "anyOf": [{ "const": 0 }, { "minimum": 0.1 }],
+      "default": 0,
+      "examples": [0, 1, 2.5]
+    },
+    "SeedTimeLimitMinutes": {
+      "description": "Pauses a seeding torrent this many minutes after its download completed; 0 is no limit. Changed at run time like SeedRatioLimit. Env: VELA_SEED_TIME_LIMIT_MINUTES.",
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "examples": [0, 1440, 10080]
     }
   }
 }

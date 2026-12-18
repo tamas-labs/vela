@@ -141,8 +141,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 			From:              window.From,
 			To:                window.To,
 		},
-		Location: loc,
-		Logger:   logger.With("component", "service"),
+		Location:             loc,
+		SeedRatioLimit:       cfg.SeedRatioLimit,
+		SeedTimeLimitMinutes: cfg.SeedTimeLimitMinutes,
+		Logger:               logger.With("component", "service"),
 	})
 	if err != nil {
 		return fmt.Errorf("service: %w", err)

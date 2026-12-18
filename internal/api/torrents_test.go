@@ -341,6 +341,27 @@ func TestTorrentDTO(t *testing.T) {
 		}
 	})
 
+	t.Run("pause reason and uploaded bytes", func(t *testing.T) {
+		tr := base
+		tr.State, tr.PauseReason, tr.UploadedBytes = engine.StatePaused, service.PauseSeedLimit, 5<<30
+		dto := torrentDTO(tr)
+		if dto.PauseReason == nil || *dto.PauseReason != gen.PauseReasonSeedLimit || dto.UploadedBytes != 5<<30 {
+			t.Errorf("torrent paused by a seed limit = %+v, want pauseReason seedLimit, %d bytes uploaded", dto, int64(5<<30))
+		}
+		tr.State, tr.PauseReason = engine.StateSeeding, ""
+		if dto := torrentDTO(tr); dto.PauseReason != nil {
+			t.Errorf("seeding torrent: pauseReason = %q, want null", *dto.PauseReason)
+		}
+	})
+
+	t.Run("every pause reason is in the spec", func(t *testing.T) {
+		for _, reason := range []service.PauseReason{service.PauseUser, service.PauseSeedLimit} {
+			if !gen.PauseReason(reason).Valid() {
+				t.Errorf("pause reason %q is not a PauseReason of the spec", reason)
+			}
+		}
+	})
+
 	t.Run("every state is in the spec", func(t *testing.T) {
 		for _, state := range []engine.State{
 			engine.StateMetadata, engine.StateQueued, engine.StateDownloading,
