@@ -143,6 +143,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 	svc, err := service.New(startCtx, eng, db, service.Options{
 		DownloadDir:        cfg.DownloadDir,
 		MaxActiveDownloads: cfg.MaxActiveDownloads,
+		DownloadRateLimit:  cfg.DownloadRateLimit,
+		UploadRateLimit:    cfg.UploadRateLimit,
 		Logger:             logger.With("component", "service"),
 	})
 	if err != nil {

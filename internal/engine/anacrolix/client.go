@@ -11,6 +11,7 @@ import (
 
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/storage"
+	"golang.org/x/time/rate"
 
 	"github.com/tamas-labs/vela/internal/engine"
 )
@@ -71,6 +72,9 @@ type Engine struct {
 	logger     *slog.Logger
 	// maxConns is the connection limit a resumed torrent gets back.
 	maxConns int
+	// down and up are the client's rate limiters; SetRateLimits changes
+	// their limits, never their bursts (see clientConfig).
+	down, up *rate.Limiter
 
 	mu       sync.Mutex
 	torrents map[engine.InfoHash]*entry
@@ -129,7 +133,8 @@ func New(ctx context.Context, opts Options) (*Engine, error) {
 		return nil, errors.Join(err, closeStorage(store))
 	}
 
-	client, err := torrent.NewClient(clientConfig(opts, store, logger))
+	cfg := clientConfig(opts, store, logger)
+	client, err := torrent.NewClient(cfg)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("start torrent client: %w", err), closeStorage(store))
 	}
@@ -141,6 +146,8 @@ func New(ctx context.Context, opts Options) (*Engine, error) {
 		dirs:       dirs,
 		logger:     logger,
 		maxConns:   opts.MaxConnsPerTorrent,
+		down:       cfg.DownloadRateLimiter,
+		up:         cfg.UploadRateLimiter,
 		torrents:   make(map[engine.InfoHash]*entry),
 
 		stopSampler: make(chan struct{}),
@@ -181,6 +188,11 @@ func clientConfig(opts Options, store storage.ClientImpl, logger *slog.Logger) *
 	cfg.HalfOpenConnsPerTorrent = min(cfg.HalfOpenConnsPerTorrent, opts.MaxConnsPerTorrent)
 
 	cfg.NoDHT = !opts.DHT
+
+	// The rate limiters exist from the start, without a limit: anacrolix
+	// takes no download limiter later. See downloadBurst and SetRateLimits.
+	cfg.DownloadRateLimiter = rate.NewLimiter(rate.Inf, downloadBurst)
+	cfg.UploadRateLimiter = rate.NewLimiter(rate.Inf, cfg.MaxAllocPeerRequestDataPerConn)
 	if opts.configure != nil {
 		opts.configure(cfg)
 	}

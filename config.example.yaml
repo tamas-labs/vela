@@ -44,3 +44,10 @@ DHT: true
 # (PATCH /api/v1/settings) is saved in the database and overrides this one.
 # Env: VELA_MAX_ACTIVE_DOWNLOADS
 MaxActiveDownloads: 3
+
+# The download and upload rates of all torrents together, in bytes per
+# second, e.g. 1048576 for 1 MiB/s; 0 is no limit. Limits changed at run
+# time through the API (PATCH /api/v1/settings) are saved in the database
+# and override these. Env: VELA_DOWNLOAD_RATE_LIMIT, VELA_UPLOAD_RATE_LIMIT
+DownloadRateLimit: 0
+UploadRateLimit: 0

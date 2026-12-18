@@ -18,6 +18,7 @@ type Engine struct {
 	torrents map[engine.InfoHash]*torrent
 	order    []engine.InfoHash // in the order added
 	closed   bool
+	limits   engine.RateLimits // set by SetRateLimits
 }
 
 type torrent struct {
@@ -349,4 +350,29 @@ func (e *Engine) Update(hash engine.InfoHash, fn func(*engine.Status)) error {
 	}
 	t.status = st
 	return nil
+}
+
+// SetRateLimits notes the limits, for RateLimits; the fake engine moves no
+// data, so they limit nothing.
+func (e *Engine) SetRateLimits(ctx context.Context, limits engine.RateLimits) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := limits.Validate(); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return engine.ErrClosed
+	}
+	e.limits = limits
+	return nil
+}
+
+// RateLimits returns the limits last set by SetRateLimits.
+func (e *Engine) RateLimits() engine.RateLimits {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.limits
 }

@@ -111,6 +111,15 @@ func TestFormCalls(t *testing.T) {
 			_, err := c.Trackers(ctx, hashA())
 			return err
 		}, url.Values{"hash": {hashA().String()}}},
+		{"SetDownloadLimit", "transfer/setDownloadLimit", ok, func(ctx context.Context, c *Client) error {
+			return c.SetDownloadLimit(ctx, 1<<20)
+		}, url.Values{"limit": {"1048576"}}},
+		{"SetUploadLimit", "transfer/setUploadLimit", ok, func(ctx context.Context, c *Client) error {
+			return c.SetUploadLimit(ctx, 0)
+		}, url.Values{"limit": {"0"}}},
+		{"SetDownloadLimit over 32 bits", "transfer/setDownloadLimit", ok, func(ctx context.Context, c *Client) error {
+			return c.SetDownloadLimit(ctx, 1<<40)
+		}, url.Values{"limit": {"2147483647"}}},
 		{"SetPreferences", "app/setPreferences", ok, func(ctx context.Context, c *Client) error {
 			return c.SetPreferences(ctx, map[string]any{"queueing_enabled": false, "listen_port": 51413, "save_path": "/volume1/downloads"})
 		}, url.Values{"json": {`{"listen_port":51413,"queueing_enabled":false,"save_path":"/volume1/downloads"}`}}},
@@ -128,6 +137,22 @@ func TestFormCalls(t *testing.T) {
 				t.Errorf("form = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestNegativeLimit(t *testing.T) {
+	f := newFake(t)
+	c := newClient(t, f)
+	if err := c.SetDownloadLimit(t.Context(), -1); err == nil {
+		t.Error("SetDownloadLimit(-1) error = nil, want an error")
+	}
+	if err := c.SetUploadLimit(t.Context(), -1); err == nil {
+		t.Error("SetUploadLimit(-1) error = nil, want an error")
+	}
+	for _, method := range []string{"transfer/setDownloadLimit", "transfer/setUploadLimit"} {
+		if n := f.callCount(method); n != 0 {
+			t.Errorf("%s called %d times, want none", method, n)
+		}
 	}
 }
 

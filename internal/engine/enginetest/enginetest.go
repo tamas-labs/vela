@@ -41,6 +41,7 @@ func Run(t *testing.T, newEngine NewEngine) {
 		{"ErrorState", testErrorState},
 		{"Verify", testVerify},
 		{"Files", testFiles},
+		{"RateLimits", testRateLimits},
 		{"Closed", testClosed},
 	}
 	for _, tt := range tests {
@@ -303,6 +304,34 @@ func testClosed(t *testing.T, e engine.Engine) {
 	}
 	if _, err := e.Files(ctx, hash); !errors.Is(err, engine.ErrClosed) {
 		t.Errorf("Files error = %v, want ErrClosed", err)
+	}
+	if err := e.SetRateLimits(ctx, engine.RateLimits{Download: 1 << 20}); !errors.Is(err, engine.ErrClosed) {
+		t.Errorf("SetRateLimits error = %v, want ErrClosed", err)
+	}
+}
+
+// testRateLimits checks that SetRateLimits takes no limit (0) and positive
+// limits, also with torrents running, and refuses negative ones. That the
+// limits slow the transfers down is for the integration tests of each
+// engine: the contract test moves no data.
+func testRateLimits(t *testing.T, e engine.Engine) {
+	ctx := t.Context()
+	data, _ := Torrent("limited.bin", 1000)
+	mustAdd(t, e, engine.AddRequest{Torrent: data, SavePath: t.TempDir()})
+	for _, l := range []engine.RateLimits{
+		{Download: 1 << 20, Upload: 512 << 10},
+		{Download: 1},
+		{Upload: 1},
+		{},
+	} {
+		if err := e.SetRateLimits(ctx, l); err != nil {
+			t.Errorf("SetRateLimits(%+v) error = %v", l, err)
+		}
+	}
+	for _, l := range []engine.RateLimits{{Download: -1}, {Upload: -1}} {
+		if err := e.SetRateLimits(ctx, l); !errors.Is(err, engine.ErrInvalidInput) {
+			t.Errorf("SetRateLimits(%+v) error = %v, want ErrInvalidInput", l, err)
+		}
 	}
 }
 

@@ -44,6 +44,8 @@ func (s *Server) UpdateSettings(ctx context.Context, req gen.UpdateSettingsReque
 	}
 	st, err := s.settings.UpdateSettings(ctx, service.SettingsPatch{
 		MaxActiveDownloads: patch.MaxActiveDownloads,
+		DownloadRateLimit:  patch.DownloadRateLimit,
+		UploadRateLimit:    patch.UploadRateLimit,
 	})
 	if err != nil {
 		return nil, err
@@ -55,6 +57,8 @@ func (s *Server) UpdateSettings(ctx context.Context, req gen.UpdateSettingsReque
 func settingsDTO(st service.Settings) gen.Settings {
 	return gen.Settings{
 		MaxActiveDownloads: st.MaxActiveDownloads,
+		DownloadRateLimit:  st.DownloadRateLimit,
+		UploadRateLimit:    st.UploadRateLimit,
 	}
 }
 

@@ -35,6 +35,11 @@ type Options struct {
 	// to 20. Seeding torrents do not count. A limit saved in the store by
 	// UpdateSettings overrides it.
 	MaxActiveDownloads int
+	// DownloadRateLimit and UploadRateLimit limit the rates of all the
+	// torrents together, in bytes per second; 0 is no limit. Limits saved in
+	// the store by UpdateSettings override them.
+	DownloadRateLimit int64
+	UploadRateLimit   int64
 	// PollInterval is how often the service looks for what the engine does
 	// not announce: downloads that finished or failed, to start the next one,
 	// and the metadata of magnet links, to save it. Zero means one second.
@@ -97,6 +102,12 @@ type Service struct {
 	settings Settings
 	torrents map[engine.InfoHash]*entry
 	queue    []engine.InfoHash // the queued torrents, the next to start first
+
+	// The rate limits the engine has, once set, and the last failure to
+	// set them; under opMu. See applyRateLimitsLocked.
+	limits    engine.RateLimits
+	limitsSet bool
+	limitsErr string
 }
 
 // lock takes opMu and mu, for an operation that changes torrents; unlock
@@ -175,7 +186,11 @@ type Torrent struct {
 // ErrNotRestored) and the others still start. The caller keeps ownership of
 // eng and st: Close closes neither, and the caller closes them after Close.
 func New(ctx context.Context, eng engine.Engine, st store.Store, opts Options) (*Service, error) {
-	def := Settings{MaxActiveDownloads: opts.MaxActiveDownloads}
+	def := Settings{
+		MaxActiveDownloads: opts.MaxActiveDownloads,
+		DownloadRateLimit:  opts.DownloadRateLimit,
+		UploadRateLimit:    opts.UploadRateLimit,
+	}
 	if err := def.validate(); err != nil {
 		return nil, fmt.Errorf("options: %w", err)
 	}
@@ -211,6 +226,8 @@ func New(ctx context.Context, eng engine.Engine, st store.Store, opts Options) (
 	}
 	// Close cancels abort; ctx only bounds New.
 	s.abort, s.cancelAbort = context.WithCancel(context.Background())
+	// Before the torrents start: they transfer within the limits at once.
+	s.applyRateLimitsLocked(ctx)
 	if err := s.restore(ctx); err != nil {
 		s.cancelAbort()
 		return nil, errors.Join(err, s.closeRoot())
