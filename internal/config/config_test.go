@@ -166,7 +166,12 @@ func TestLoadInvalid(t *testing.T) {
 		{
 			name:    "MaxActiveDownloads below 1",
 			file:    "MaxActiveDownloads: 0\n",
-			wantErr: []string{"MaxActiveDownloads 0 is invalid, want at least 1"},
+			wantErr: []string{"MaxActiveDownloads 0 is invalid, want 1-20"},
+		},
+		{
+			name:    "MaxActiveDownloads above 20",
+			env:     map[string]string{"VELA_MAX_ACTIVE_DOWNLOADS": "21"},
+			wantErr: []string{"MaxActiveDownloads 21 is invalid, want 1-20"},
 		},
 		{
 			name:    "APIKey too short",

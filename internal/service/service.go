@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"sync"
 	"time"
 
@@ -27,18 +26,14 @@ var ErrInvalidPath = errors.New("invalid path")
 // the engine does not announce.
 const defaultPollInterval = time.Second
 
-// settingMaxActiveDownloads is the store's key of the download limit set at
-// run time.
-const settingMaxActiveDownloads = "MaxActiveDownloads"
-
 // Options configures a Service.
 type Options struct {
 	// DownloadDir is the download root that every torrent is saved under. It
 	// must exist; the service never creates it.
 	DownloadDir string
-	// MaxActiveDownloads is how many torrents may download at once (at least
-	// 1). Seeding torrents do not count. A limit saved in the store by
-	// SetMaxActiveDownloads overrides it.
+	// MaxActiveDownloads is how many torrents may download at once, from 1
+	// to 20. Seeding torrents do not count. A limit saved in the store by
+	// UpdateSettings overrides it.
 	MaxActiveDownloads int
 	// PollInterval is how often the service looks for what the engine does
 	// not announce: downloads that finished or failed, to start the next one,
@@ -89,19 +84,19 @@ type Service struct {
 	// engine, the store and the entries in agreement, and two calls cannot
 	// both take the last free slot.
 	opMu sync.Mutex
-	// mu guards what Get, List and Files read: the torrents map, and the
-	// dir, queuePos, queued, paused, completedAt and broken fields of an
-	// entry. Those change only under opMu and mu both, the other fields
+	// mu guards what Get, List, Files and Settings read: the settings, the
+	// torrents map, and the dir, queuePos, queued, paused, completedAt and
+	// broken fields of an entry. Those change only under opMu and mu both, the other fields
 	// below and of an entry under opMu alone.
 	// An operation that changes torrents holds both for its whole run; the
 	// poll loop takes mu only while it starts queued torrents or changes
 	// what mu guards, so Get and List, which read-lock it, do not wait for
 	// the poll's store writes. A function named ...Locked runs with opMu
 	// held, and with mu too if it changes what mu guards.
-	mu        sync.RWMutex
-	torrents  map[engine.InfoHash]*entry
-	queue     []engine.InfoHash // the queued torrents, the next to start first
-	maxActive int
+	mu       sync.RWMutex
+	settings Settings
+	torrents map[engine.InfoHash]*entry
+	queue    []engine.InfoHash // the queued torrents, the next to start first
 }
 
 // lock takes opMu and mu, for an operation that changes torrents; unlock
@@ -180,8 +175,9 @@ type Torrent struct {
 // ErrNotRestored) and the others still start. The caller keeps ownership of
 // eng and st: Close closes neither, and the caller closes them after Close.
 func New(ctx context.Context, eng engine.Engine, st store.Store, opts Options) (*Service, error) {
-	if opts.MaxActiveDownloads < 1 {
-		return nil, fmt.Errorf("MaxActiveDownloads %d is invalid, want at least 1", opts.MaxActiveDownloads)
+	def := Settings{MaxActiveDownloads: opts.MaxActiveDownloads}
+	if err := def.validate(); err != nil {
+		return nil, fmt.Errorf("options: %w", err)
 	}
 	if opts.PollInterval <= 0 {
 		opts.PollInterval = defaultPollInterval
@@ -189,7 +185,7 @@ func New(ctx context.Context, eng engine.Engine, st store.Store, opts Options) (
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
 	}
-	maxActive, err := savedMaxActive(ctx, st, opts.MaxActiveDownloads, opts.Logger)
+	settings, err := loadSettings(ctx, st, def, opts.Logger)
 	if err != nil {
 		return nil, err
 	}
@@ -202,16 +198,16 @@ func New(ctx context.Context, eng engine.Engine, st store.Store, opts Options) (
 		return nil, fmt.Errorf("open download root: %w", err)
 	}
 	s := &Service{
-		eng:       eng,
-		store:     st,
-		dir:       dir,
-		root:      root,
-		logger:    opts.Logger,
-		stop:      make(chan struct{}),
-		done:      make(chan struct{}),
-		drained:   make(chan struct{}),
-		torrents:  make(map[engine.InfoHash]*entry),
-		maxActive: maxActive,
+		eng:      eng,
+		store:    st,
+		dir:      dir,
+		root:     root,
+		logger:   opts.Logger,
+		stop:     make(chan struct{}),
+		done:     make(chan struct{}),
+		drained:  make(chan struct{}),
+		torrents: make(map[engine.InfoHash]*entry),
+		settings: settings,
 	}
 	// Close cancels abort; ctx only bounds New.
 	s.abort, s.cancelAbort = context.WithCancel(context.Background())
@@ -221,28 +217,6 @@ func New(ctx context.Context, eng engine.Engine, st store.Store, opts Options) (
 	}
 	go s.poll(opts.PollInterval)
 	return s, nil
-}
-
-// savedMaxActive returns the download limit saved in the store, or def if
-// none is. An invalid saved value is logged and ignored.
-func savedMaxActive(ctx context.Context, st store.Store, def int, logger *slog.Logger) (int, error) {
-	value, err := st.GetSetting(ctx, settingMaxActiveDownloads)
-	if errors.Is(err, store.ErrNotFound) {
-		return def, nil
-	}
-	if err != nil {
-		return 0, fmt.Errorf("read the saved download limit: %w", err)
-	}
-	n, err := strconv.Atoi(value)
-	if err != nil || n < 1 {
-		logger.Warn("saved download limit is invalid, using the configured one",
-			"saved", value, "max_active_downloads", def)
-		return def, nil
-	}
-	if n != def {
-		logger.Info("using the saved download limit", "max_active_downloads", n, "configured", def)
-	}
-	return n, nil
 }
 
 // closeRoot releases the download root.
@@ -281,7 +255,7 @@ func (s *Service) Add(ctx context.Context, src Source, dir string) (Torrent, err
 	if err != nil {
 		return Torrent{}, err
 	}
-	queue := active >= s.maxActive
+	queue := active >= s.settings.MaxActiveDownloads
 	st, err := s.eng.Add(ctx, engine.AddRequest{
 		Magnet:   src.Magnet,
 		Torrent:  src.Torrent,

@@ -39,6 +39,9 @@ type Options struct {
 	// DownloadRoot serves /folders and the space of /stats. Every server but
 	// one in a test of other endpoints needs it.
 	DownloadRoot DownloadRoot
+	// Settings serves /settings. Every server but one in a test of other
+	// endpoints needs it.
+	Settings Settings
 	// Started is when the daemon started, for the uptime. Zero means when
 	// NewServer is called.
 	Started time.Time
@@ -54,6 +57,7 @@ type Server struct {
 	apiKey   string
 	torrents Torrents
 	root     DownloadRoot
+	settings Settings
 	started  time.Time
 	logger   *slog.Logger
 }
@@ -69,6 +73,7 @@ func NewServer(opts Options) *Server {
 		apiKey:   opts.APIKey,
 		torrents: opts.Torrents,
 		root:     opts.DownloadRoot,
+		settings: opts.Settings,
 		started:  opts.Started,
 		logger:   opts.Logger,
 	}

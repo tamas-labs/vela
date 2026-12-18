@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"time"
 
 	"github.com/tamas-labs/vela/internal/engine"
@@ -95,7 +94,7 @@ func (s *Service) Resume(ctx context.Context, hash engine.InfoHash) error {
 		if err != nil {
 			return fail(err)
 		}
-		if active >= s.maxActive {
+		if active >= s.settings.MaxActiveDownloads {
 			if !wasPaused {
 				// Stopped by an error: hold it in the engine until its turn.
 				if err := s.eng.Pause(ctx, hash); err != nil {
@@ -168,7 +167,7 @@ func (s *Service) Redownload(ctx context.Context, hash engine.InfoHash) error {
 			// It holds its slot already.
 			active--
 		}
-		queue = active >= s.maxActive
+		queue = active >= s.settings.MaxActiveDownloads
 	}
 	if err := s.eng.Verify(ctx, hash); err != nil {
 		return fail(fmt.Errorf("check torrent: %w", err))
@@ -360,30 +359,6 @@ func (s *Service) finishRemovalsLocked(ctx context.Context) {
 	}
 }
 
-// SetMaxActiveDownloads changes the limit at run time and saves it, so it
-// overrides the configured limit after a restart. Raising it starts queued
-// torrents at once. Lowering it stops no running download: the queue starts
-// no new one until the active ones drop below the new limit.
-func (s *Service) SetMaxActiveDownloads(ctx context.Context, n int) error {
-	ctx, end, err := s.begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer end()
-	if n < 1 {
-		return fmt.Errorf("%w: MaxActiveDownloads %d, want at least 1", engine.ErrInvalidInput, n)
-	}
-	s.lock()
-	defer s.unlock()
-	if err := s.store.SetSetting(ctx, settingMaxActiveDownloads, strconv.Itoa(n)); err != nil {
-		return fmt.Errorf("save the download limit: %w", err)
-	}
-	s.maxActive = n
-	s.logger.Info("download limit changed", "max_active_downloads", n)
-	s.startQueuedLocked(ctx)
-	return nil
-}
-
 // lookupLocked returns the entry of a torrent the service added.
 func (s *Service) lookupLocked(hash engine.InfoHash) (*entry, error) {
 	ent, ok := s.torrents[hash]
@@ -461,7 +436,7 @@ func (s *Service) startQueuedLocked(ctx context.Context) {
 		s.logger.Warn("download queue", "err", err)
 		return
 	}
-	for active < s.maxActive && len(s.queue) > 0 {
+	for active < s.settings.MaxActiveDownloads && len(s.queue) > 0 {
 		hash := s.queue[0]
 		if err := s.eng.Resume(ctx, hash); err != nil {
 			if !errors.Is(err, engine.ErrNotFound) {

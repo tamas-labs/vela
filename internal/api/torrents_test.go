@@ -67,7 +67,7 @@ func newTorrentAPI(t *testing.T, limit int, rows ...store.Torrent) *torrentAPI {
 		_ = eng.Close()
 		_ = db.Close()
 	})
-	h := NewServer(Options{APIKey: testAPIKey, Torrents: svc, DownloadRoot: svc}).Handler()
+	h := NewServer(Options{APIKey: testAPIKey, Torrents: svc, DownloadRoot: svc, Settings: svc}).Handler()
 	return &torrentAPI{t: t, c: newContract(t), h: h, svc: svc, eng: eng, root: root}
 }
 

@@ -29,7 +29,7 @@ func benchTorrents(b *testing.B, svc *service.Service, eng *fake.Engine) []engin
 // BenchmarkList lists 100 torrents, 95 seeding and 5 downloading, as the
 // API will about once a second for each client.
 func BenchmarkList(b *testing.B) {
-	svc, eng, _ := newServiceOpts(b, service.Options{MaxActiveDownloads: 100, PollInterval: noPoll})
+	svc, eng, _ := newServiceOpts(b, service.Options{MaxActiveDownloads: 20, PollInterval: noPoll})
 	benchTorrents(b, svc, eng)
 	b.ReportAllocs()
 	for b.Loop() {
@@ -58,7 +58,7 @@ func BenchmarkListWhilePolling(b *testing.B) {
 	eng := fake.New()
 	b.Cleanup(func() { _ = eng.Close() })
 	st := slowStore{Store: newStore(b), delay: time.Millisecond}
-	svc, _ := newServiceWith(b, eng, st, service.Options{MaxActiveDownloads: 100, PollInterval: time.Millisecond})
+	svc, _ := newServiceWith(b, eng, st, service.Options{MaxActiveDownloads: 20, PollInterval: time.Millisecond})
 	failing := benchTorrents(b, svc, eng)
 
 	stop := make(chan struct{})

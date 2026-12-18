@@ -114,4 +114,8 @@ type Store interface {
 
 	// SetSetting sets the value of a setting, replacing the earlier one.
 	SetSetting(ctx context.Context, key, value string) error
+
+	// SetSettings sets the values of several settings, replacing the earlier
+	// ones, in one transaction: either all of them are saved or none is.
+	SetSettings(ctx context.Context, values map[string]string) error
 }

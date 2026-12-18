@@ -1,0 +1,184 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tamas-labs/vela/internal/api/gen"
+	"github.com/tamas-labs/vela/internal/engine"
+	"github.com/tamas-labs/vela/internal/engine/fake"
+	"github.com/tamas-labs/vela/internal/service"
+	"github.com/tamas-labs/vela/internal/store/sqlite"
+)
+
+// patchSettings sends PATCH /api/v1/settings with body.
+func (a *torrentAPI) patchSettings(body string) *httptest.ResponseRecorder {
+	a.t.Helper()
+	return a.send(http.MethodPatch, "/api/v1/settings", "application/json", []byte(body))
+}
+
+// settings returns the settings through GET /api/v1/settings.
+func (a *torrentAPI) settings() gen.Settings {
+	a.t.Helper()
+	var got gen.Settings
+	decode(a.t, a.get("/api/v1/settings"), &got)
+	return got
+}
+
+func TestGetSettings(t *testing.T) {
+	a := newTorrentAPI(t, 4)
+	if got := a.settings(); got != (gen.Settings{MaxActiveDownloads: 4}) {
+		t.Errorf("GET /settings = %+v, want maxActiveDownloads 4", got)
+	}
+}
+
+// TestUpdateSettings checks that a raised limit starts a queued torrent at
+// once, and that the answer and GET report it.
+func TestUpdateSettings(t *testing.T) {
+	a := newTorrentAPI(t, 1)
+	first, second := a.add("first", ""), a.add("second", "")
+	state := func(hash engine.InfoHash) gen.TorrentState {
+		t.Helper()
+		var got gen.Torrent
+		decode(t, a.get("/api/v1/torrents/"+hash.String()), &got)
+		return got.State
+	}
+	if got := state(second); got != gen.TorrentStateQueued {
+		t.Fatalf("second torrent with a limit of 1 is %s, want queued", got)
+	}
+
+	var got gen.Settings
+	decode(t, a.patchSettings(`{"maxActiveDownloads": 2}`), &got)
+	if got != (gen.Settings{MaxActiveDownloads: 2}) {
+		t.Errorf("PATCH /settings = %+v, want maxActiveDownloads 2", got)
+	}
+	if got := state(second); got != gen.TorrentStateMetadata {
+		t.Errorf("second torrent after raising the limit is %s, want metadata", got)
+	}
+	if got := state(first); got != gen.TorrentStateMetadata {
+		t.Errorf("first torrent after raising the limit is %s, want metadata", got)
+	}
+	if got := a.settings(); got.MaxActiveDownloads != 2 {
+		t.Errorf("GET /settings after PATCH = %+v, want maxActiveDownloads 2", got)
+	}
+
+	// An empty object changes nothing.
+	decode(t, a.patchSettings(`{}`), &got)
+	if got.MaxActiveDownloads != 2 {
+		t.Errorf("PATCH /settings with {} = %+v, want maxActiveDownloads 2", got)
+	}
+}
+
+// TestUpdateSettingsInvalid checks the answer to an invalid body, and that it
+// changes nothing.
+func TestUpdateSettingsInvalid(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, message string
+	}{
+		{"above the range", `{"maxActiveDownloads": 25}`, "maxActiveDownloads: 25 is out of range 1-20"},
+		{"below the range", `{"maxActiveDownloads": 0}`, "maxActiveDownloads: 0 is out of range 1-20"},
+		{"null", `{"maxActiveDownloads": null}`, "invalid input: maxActiveDownloads: must not be null"},
+		{"string", `{"maxActiveDownloads": "5"}`, "invalid input: maxActiveDownloads: want an integer, got string"},
+		{"fraction", `{"maxActiveDownloads": 2.5}`, "invalid input: maxActiveDownloads: want an integer, got number 2.5"},
+		{"unknown field", `{"maxActiveDownload": 5}`, "invalid input: maxActiveDownload: unknown field"},
+		{"unknown field next to a valid one", `{"maxActiveDownloads": 5, "x": 1}`, "invalid input: x: unknown field"},
+		{"null body", `null`, "invalid input: the body must be a JSON object"},
+		{"array", `[]`, "invalid input: the body must be a JSON object"},
+		{"number", `5`, "invalid input: the body must be a JSON object"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTorrentAPI(t, 3)
+			rec := a.patchSettings(tc.body)
+			wantError(t, rec, http.StatusBadRequest, gen.ErrorCodeInvalidInput)
+			if got := decodeError(t, rec).Message; got != tc.message {
+				t.Errorf("message = %q, want %q", got, tc.message)
+			}
+			if got := a.settings(); got.MaxActiveDownloads != 3 {
+				t.Errorf("settings after the 400 = %+v, want them unchanged", got)
+			}
+		})
+	}
+	t.Run("broken JSON", func(t *testing.T) {
+		a := newTorrentAPI(t, 3)
+		wantError(t, a.patchSettings(`{"maxActiveDownloads": `), http.StatusBadRequest, gen.ErrorCodeInvalidInput)
+	})
+	t.Run("no body", func(t *testing.T) {
+		a := newTorrentAPI(t, 3)
+		wantError(t, a.patchSettings(``), http.StatusBadRequest, gen.ErrorCodeInvalidInput)
+	})
+	t.Run("too large", func(t *testing.T) {
+		a := newTorrentAPI(t, 3)
+		body := `{"maxActiveDownloads": 5` + strings.Repeat(" ", maxJSONBody) + `}`
+		wantError(t, a.patchSettings(body), http.StatusRequestEntityTooLarge, gen.ErrorCodeRequestTooLarge)
+	})
+}
+
+// TestUpdateSettingsPersists checks that a change holds after a restart: a
+// new service on the same database reports it, not the configured value.
+func TestUpdateSettingsPersists(t *testing.T) {
+	path := filepath.Join(t.TempDir(), sqlite.FileName)
+	root := t.TempDir()
+	start := func() (http.Handler, func()) {
+		t.Helper()
+		db, err := sqlite.Open(t.Context(), path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		eng := fake.New()
+		svc, err := service.New(t.Context(), eng, db, service.Options{
+			DownloadDir:        root,
+			MaxActiveDownloads: 3,
+			PollInterval:       time.Hour,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stop := func() {
+			if err := svc.Close(context.Background()); err != nil {
+				t.Errorf("close the service: %v", err)
+			}
+			_ = eng.Close()
+			_ = db.Close()
+		}
+		return NewServer(Options{APIKey: testAPIKey, Settings: svc}).Handler(), stop
+	}
+	c := newContract(t)
+	call := func(h http.Handler, method, body string) gen.Settings {
+		t.Helper()
+		req := httptest.NewRequest(method, "/api/v1/settings", strings.NewReader(body))
+		req.Header.Set("X-API-Key", testAPIKey)
+		req.Header.Set("Content-Type", "application/json")
+		var got gen.Settings
+		decode(t, c.serve(t, h, req), &got)
+		return got
+	}
+
+	h, stop := start()
+	call(h, http.MethodPatch, `{"maxActiveDownloads": 7}`)
+	stop()
+
+	h, stop = start()
+	defer stop()
+	if got := call(h, http.MethodGet, ""); got.MaxActiveDownloads != 7 {
+		t.Errorf("GET /settings after a restart = %+v, want maxActiveDownloads 7", got)
+	}
+}
+
+// TestSettingErrorNamesTheAPIField checks that a SettingError of the service
+// is answered with the field in the API's name.
+func TestSettingErrorNamesTheAPIField(t *testing.T) {
+	err := &service.SettingError{Field: "AltSpeed.From", Err: os.ErrInvalid}
+	got := classify(err)
+	if got.status != http.StatusBadRequest || got.code != gen.ErrorCodeInvalidInput {
+		t.Errorf("classify() = %d %s, want 400 invalid_input", got.status, got.code)
+	}
+	if want := "altSpeed.from: invalid argument"; got.message != want {
+		t.Errorf("message = %q, want %q", got.message, want)
+	}
+}

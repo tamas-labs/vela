@@ -513,6 +513,47 @@ func TestSettings(t *testing.T) {
 	}
 }
 
+func TestSetSettings(t *testing.T) {
+	db := newDB(t)
+	ctx := t.Context()
+	if err := db.SetSetting(ctx, "a", "old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSettings(ctx, nil); err != nil {
+		t.Fatalf("SetSettings(nil) error = %v", err)
+	}
+	if err := db.SetSettings(ctx, map[string]string{"a": "1", "b": "2"}); err != nil {
+		t.Fatalf("SetSettings() error = %v", err)
+	}
+	for key, want := range map[string]string{"a": "1", "b": "2"} {
+		if got, err := db.GetSetting(ctx, key); err != nil || got != want {
+			t.Errorf("GetSetting(%q) = %q, %v; want %q", key, got, err, want)
+		}
+	}
+}
+
+// TestSetSettingsAllOrNothing checks that a write that fails takes back the
+// writes before it.
+func TestSetSettingsAllOrNothing(t *testing.T) {
+	db := newDB(t)
+	ctx := t.Context()
+	if err := db.SetSetting(ctx, "a", "old"); err != nil {
+		t.Fatal(err)
+	}
+	// The keys are written in order: a, then z, which the trigger refuses.
+	if _, err := db.db.ExecContext(ctx, `
+		CREATE TRIGGER refuse_z BEFORE INSERT ON settings WHEN NEW.key = 'z'
+		BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSettings(ctx, map[string]string{"a": "new", "z": "1"}); err == nil {
+		t.Fatal("SetSettings() error = nil, want the trigger's error")
+	}
+	if got, err := db.GetSetting(ctx, "a"); err != nil || got != "old" {
+		t.Errorf("GetSetting(a) after the failed SetSettings = %q, %v; want old", got, err)
+	}
+}
+
 func TestPersistsAcrossReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), FileName)
 	ctx := t.Context()

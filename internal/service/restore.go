@@ -168,7 +168,7 @@ func (s *Service) restoreLocked(ctx context.Context, row store.Torrent, active *
 	// The engine may have every piece although the completion was not saved
 	// yet: such a torrent seeds and takes no slot either.
 	takesSlot := !complete(st)
-	if takesSlot && *active >= s.maxActive {
+	if takesSlot && *active >= s.settings.MaxActiveDownloads {
 		s.queueLocked(row.InfoHash, st.Name)
 		return nil
 	}

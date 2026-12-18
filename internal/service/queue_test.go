@@ -128,14 +128,10 @@ func TestRaiseLimitStartsAtOnce(t *testing.T) {
 	a, b, c := add(t, svc, "a"), add(t, svc, "b"), add(t, svc, "c")
 	wantStates(t, svc, map[engine.InfoHash]engine.State{a: engine.StateMetadata, b: engine.StateQueued, c: engine.StateQueued})
 
-	if err := svc.SetMaxActiveDownloads(t.Context(), 2); err != nil {
-		t.Fatalf("SetMaxActiveDownloads(2) error = %v", err)
-	}
+	setLimit(t, svc, 2)
 	wantStates(t, svc, map[engine.InfoHash]engine.State{b: engine.StateMetadata, c: engine.StateQueued})
 
-	if err := svc.SetMaxActiveDownloads(t.Context(), 3); err != nil {
-		t.Fatalf("SetMaxActiveDownloads(3) error = %v", err)
-	}
+	setLimit(t, svc, 3)
 	wantStates(t, svc, map[engine.InfoHash]engine.State{c: engine.StateMetadata})
 }
 
@@ -144,9 +140,7 @@ func TestLowerLimitKeepsRunning(t *testing.T) {
 		svc, eng := queueService(t, 3, pollInterval)
 		a, b, c := add(t, svc, "a"), add(t, svc, "b"), add(t, svc, "c")
 
-		if err := svc.SetMaxActiveDownloads(t.Context(), 1); err != nil {
-			t.Fatalf("SetMaxActiveDownloads(1) error = %v", err)
-		}
+		setLimit(t, svc, 1)
 		wantStates(t, svc, map[engine.InfoHash]engine.State{a: engine.StateMetadata, b: engine.StateMetadata, c: engine.StateMetadata})
 		d := add(t, svc, "d")
 		wantStates(t, svc, map[engine.InfoHash]engine.State{d: engine.StateQueued})
@@ -364,13 +358,13 @@ func TestUnknownTorrent(t *testing.T) {
 
 func TestInvalidLimit(t *testing.T) {
 	svc, _ := queueService(t, 1, noPoll)
-	for _, n := range []int{0, -1} {
-		if err := svc.SetMaxActiveDownloads(t.Context(), n); !errors.Is(err, engine.ErrInvalidInput) {
-			t.Errorf("SetMaxActiveDownloads(%d) error = %v, want ErrInvalidInput", n, err)
+	for _, n := range []int{0, -1, 21} {
+		if _, err := svc.UpdateSettings(t.Context(), service.SettingsPatch{MaxActiveDownloads: &n}); !errors.Is(err, engine.ErrInvalidInput) {
+			t.Errorf("UpdateSettings(MaxActiveDownloads %d) error = %v, want ErrInvalidInput", n, err)
 		}
-	}
-	if _, err := service.New(t.Context(), fake.New(), newStore(t), service.Options{DownloadDir: t.TempDir()}); err == nil {
-		t.Error("New() with MaxActiveDownloads 0 error = nil, want an error")
+		if _, err := service.New(t.Context(), fake.New(), newStore(t), service.Options{DownloadDir: t.TempDir(), MaxActiveDownloads: n}); err == nil {
+			t.Errorf("New() with MaxActiveDownloads %d error = nil, want an error", n)
+		}
 	}
 }
 

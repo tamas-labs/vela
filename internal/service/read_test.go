@@ -29,7 +29,7 @@ func get(t *testing.T, svc *service.Service, hash engine.InfoHash) service.Torre
 func TestReportedFields(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d := newDaemon(t)
-		svc, eng := d.start(100)
+		svc, eng := d.start(20)
 		a := add(t, svc, "a")
 		b := add(t, svc, "b")
 		data, c := enginetest.Torrent("c.bin", 1000)
@@ -69,7 +69,7 @@ func TestReportedFields(t *testing.T) {
 			t.Errorf("CompletedAt = %v, saved %v; want the same", completed, at)
 		}
 
-		svc, _ = d.start(100)
+		svc, _ = d.start(20)
 		if tr := get(t, svc, c); !tr.CompletedAt.Equal(completed) || tr.QueuePos != 3 {
 			t.Errorf("after a restart: CompletedAt, QueuePos = %v, %d; want %v, 3", tr.CompletedAt, tr.QueuePos, completed)
 		}
@@ -133,7 +133,7 @@ func TestFiles(t *testing.T) {
 	if _, err := d.db.CreateTorrent(t.Context(), store.Torrent{InfoHash: broken, Magnet: "magnet:?xt=urn:btih:xyz", AddedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	svc, eng := d.start(100)
+	svc, eng := d.start(20)
 	files := func(t *testing.T, hash engine.InfoHash) []engine.File {
 		t.Helper()
 		list, err := svc.Files(t.Context(), hash)

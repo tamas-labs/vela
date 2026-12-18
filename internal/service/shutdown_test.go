@@ -51,7 +51,7 @@ func startService(t *testing.T, eng engine.Engine, st store.Store) (*service.Ser
 	var log syncBuffer
 	svc, err := service.New(t.Context(), eng, st, service.Options{
 		DownloadDir:        root,
-		MaxActiveDownloads: 100,
+		MaxActiveDownloads: 20,
 		Logger:             slog.New(slog.NewTextHandler(&log, nil)),
 	})
 	if err != nil {
@@ -118,17 +118,21 @@ func TestCloseRefusesNewOperations(t *testing.T) {
 	_, listErr := svc.List(ctx)
 	_, foldersErr := svc.ListFolders(ctx, "")
 	_, spaceErr := svc.Space(ctx)
+	_, settingsErr := svc.Settings(ctx)
+	limit := 3
+	_, updateErr := svc.UpdateSettings(ctx, service.SettingsPatch{MaxActiveDownloads: &limit})
 	for name, err := range map[string]error{
-		"Add":                   addErr,
-		"Get":                   getErr,
-		"List":                  listErr,
-		"ListFolders":           foldersErr,
-		"Space":                 spaceErr,
-		"Pause":                 svc.Pause(ctx, hash),
-		"Resume":                svc.Resume(ctx, hash),
-		"Remove":                svc.Remove(ctx, hash, false),
-		"SetMaxActiveDownloads": svc.SetMaxActiveDownloads(ctx, 3),
-		"second Close":          svc.Close(ctx),
+		"Add":            addErr,
+		"Get":            getErr,
+		"List":           listErr,
+		"ListFolders":    foldersErr,
+		"Space":          spaceErr,
+		"Pause":          svc.Pause(ctx, hash),
+		"Resume":         svc.Resume(ctx, hash),
+		"Remove":         svc.Remove(ctx, hash, false),
+		"Settings":       settingsErr,
+		"UpdateSettings": updateErr,
+		"second Close":   svc.Close(ctx),
 	} {
 		if !errors.Is(err, service.ErrShuttingDown) {
 			t.Errorf("%s after Close: error = %v, want ErrShuttingDown", name, err)

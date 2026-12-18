@@ -27,8 +27,8 @@ func TestSpecValid(t *testing.T) {
 	if !doc.IsOpenAPI31OrLater() {
 		t.Errorf("openapi = %q, want 3.1", doc.OpenAPI)
 	}
-	if n := len(operations(t)); n != 12 {
-		t.Errorf("the spec has %d operations, want the 12 of phase 3", n)
+	if n := len(operations(t)); n != 14 {
+		t.Errorf("the spec has %d operations, want the 12 of phase 3 and the 2 of the settings", n)
 	}
 	// Only /health is open without the API key.
 	for path, item := range doc.Paths.Map() {
@@ -82,6 +82,8 @@ func TestStubNotImplemented(t *testing.T) {
 		"POST /api/v1/torrents/" + testHash + "/redownload",
 		"GET /api/v1/folders",
 		"GET /api/v1/stats",
+		"GET /api/v1/settings",
+		"PATCH /api/v1/settings",
 	}
 	h := NewServer(Options{APIKey: testAPIKey}).Handler()
 	for _, op := range operations(t) {
