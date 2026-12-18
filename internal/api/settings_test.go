@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -31,11 +32,23 @@ func (a *torrentAPI) settings() gen.Settings {
 	return got
 }
 
+// altOff is the altSpeed of a service with the zero options: off, on every
+// day, the whole day.
+func altOff() gen.AltSpeed {
+	return gen.AltSpeed{Days: []gen.Weekday{gen.Mon, gen.Tue, gen.Wed, gen.Thu, gen.Fri, gen.Sat, gen.Sun}, From: "00:00", To: "00:00"}
+}
+
+// wantSettingsDTO checks settings the API answered with.
+func wantSettingsDTO(t *testing.T, what string, got, want gen.Settings) {
+	t.Helper()
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("%s = %+v, want %+v", what, got, want)
+	}
+}
+
 func TestGetSettings(t *testing.T) {
 	a := newTorrentAPI(t, 4)
-	if got := a.settings(); got != (gen.Settings{MaxActiveDownloads: 4}) {
-		t.Errorf("GET /settings = %+v, want maxActiveDownloads 4", got)
-	}
+	wantSettingsDTO(t, "GET /settings", a.settings(), gen.Settings{MaxActiveDownloads: 4, AltSpeed: altOff()})
 }
 
 // TestUpdateSettings checks that a raised limit starts a queued torrent at
@@ -55,9 +68,7 @@ func TestUpdateSettings(t *testing.T) {
 
 	var got gen.Settings
 	decode(t, a.patchSettings(`{"maxActiveDownloads": 2}`), &got)
-	if got != (gen.Settings{MaxActiveDownloads: 2}) {
-		t.Errorf("PATCH /settings = %+v, want maxActiveDownloads 2", got)
-	}
+	wantSettingsDTO(t, "PATCH /settings", got, gen.Settings{MaxActiveDownloads: 2, AltSpeed: altOff()})
 	if got := state(second); got != gen.TorrentStateMetadata {
 		t.Errorf("second torrent after raising the limit is %s, want metadata", got)
 	}
@@ -80,9 +91,7 @@ func TestUpdateRateLimits(t *testing.T) {
 	a := newTorrentAPI(t, 3)
 	var got gen.Settings
 	decode(t, a.patchSettings(`{"downloadRateLimit": 1048576, "uploadRateLimit": 524288}`), &got)
-	if want := (gen.Settings{MaxActiveDownloads: 3, DownloadRateLimit: 1 << 20, UploadRateLimit: 512 << 10}); got != want {
-		t.Errorf("PATCH /settings = %+v, want %+v", got, want)
-	}
+	wantSettingsDTO(t, "PATCH /settings", got, gen.Settings{MaxActiveDownloads: 3, DownloadRateLimit: 1 << 20, UploadRateLimit: 512 << 10, AltSpeed: altOff()})
 	if got, want := a.eng.RateLimits(), (engine.RateLimits{Download: 1 << 20, Upload: 512 << 10}); got != want {
 		t.Errorf("engine rate limits = %+v, want %+v", got, want)
 	}
@@ -111,6 +120,17 @@ func TestUpdateSettingsInvalid(t *testing.T) {
 		{"rate limit as a string", `{"downloadRateLimit": "1M"}`, "invalid input: downloadRateLimit: want an integer, got string"},
 		{"unknown field", `{"maxActiveDownload": 5}`, "invalid input: maxActiveDownload: unknown field"},
 		{"unknown field next to a valid one", `{"maxActiveDownloads": 5, "x": 1}`, "invalid input: x: unknown field"},
+		{"altSpeed without days", `{"altSpeed": {"days": []}}`, "altSpeed.days: no day given, want at least one"},
+		{"altSpeed with an unknown day", `{"altSpeed": {"enabled": true, "days": ["mon", "holiday"]}}`, `altSpeed.days: "holiday" is not a day, want one of mon, tue, wed, thu, fri, sat, sun`},
+		{"altSpeed with a day twice", `{"altSpeed": {"days": ["sat", "sat"]}}`, `altSpeed.days: "sat" is given twice`},
+		{"altSpeed with a bad time", `{"altSpeed": {"from": "8:00"}}`, `altSpeed.from: "8:00" is not a time of day, want hh:mm, e.g. 08:00`},
+		{"altSpeed with a time past the day", `{"altSpeed": {"to": "24:00"}}`, `altSpeed.to: "24:00" is not a time of day, want hh:mm from 00:00 to 23:59`},
+		{"altSpeed negative limit", `{"altSpeed": {"uploadRateLimit": -1}}`, "altSpeed.uploadRateLimit: -1 is negative; 0 is no limit"},
+		{"altSpeed null field", `{"altSpeed": {"from": null}}`, "invalid input: altSpeed.from: must not be null"},
+		{"altSpeed null", `{"altSpeed": null}`, "invalid input: altSpeed: must not be null"},
+		{"altSpeed unknown field", `{"altSpeed": {"start": "08:00"}}`, "invalid input: altSpeed.start: unknown field"},
+		{"altSpeed days as a string", `{"altSpeed": {"days": "mon"}}`, "invalid input: altSpeed.days: want an array, got string"},
+		{"altSpeed as a number", `{"altSpeed": 1}`, "invalid input: altSpeed: want an object, got number"},
 		{"null body", `null`, "invalid input: the body must be a JSON object"},
 		{"array", `[]`, "invalid input: the body must be a JSON object"},
 		{"number", `5`, "invalid input: the body must be a JSON object"},
@@ -122,9 +142,7 @@ func TestUpdateSettingsInvalid(t *testing.T) {
 			if got := decodeError(t, rec).Message; got != tc.message {
 				t.Errorf("message = %q, want %q", got, tc.message)
 			}
-			if got := a.settings(); got != (gen.Settings{MaxActiveDownloads: 3}) {
-				t.Errorf("settings after the 400 = %+v, want them unchanged", got)
-			}
+			wantSettingsDTO(t, "settings after the 400", a.settings(), gen.Settings{MaxActiveDownloads: 3, AltSpeed: altOff()})
 			if got := a.eng.RateLimits(); got != (engine.RateLimits{}) {
 				t.Errorf("engine rate limits after the 400 = %+v, want none", got)
 			}
@@ -186,13 +204,44 @@ func TestUpdateSettingsPersists(t *testing.T) {
 	}
 
 	h, stop := start()
-	call(h, http.MethodPatch, `{"maxActiveDownloads": 7, "uploadRateLimit": 1000}`)
+	call(h, http.MethodPatch, `{"maxActiveDownloads": 7, "uploadRateLimit": 1000, "altSpeed": {"days": ["sun", "sat"], "to": "06:30"}}`)
 	stop()
 
 	h, stop = start()
 	defer stop()
-	if got, want := call(h, http.MethodGet, ""), (gen.Settings{MaxActiveDownloads: 7, UploadRateLimit: 1000}); got != want {
-		t.Errorf("GET /settings after a restart = %+v, want %+v", got, want)
+	alt := altOff()
+	alt.Days, alt.To = []gen.Weekday{gen.Sat, gen.Sun}, "06:30"
+	wantSettingsDTO(t, "GET /settings after a restart", call(h, http.MethodGet, ""), gen.Settings{MaxActiveDownloads: 7, UploadRateLimit: 1000, AltSpeed: alt})
+}
+
+// TestUpdateAltSpeed checks a change of the alternative rate limits: the
+// fields sent change, the others stay, and the limits reach the engine at
+// once while they apply.
+func TestUpdateAltSpeed(t *testing.T) {
+	a := newTorrentAPI(t, 3)
+	var got gen.Settings
+	decode(t, a.patchSettings(`{"downloadRateLimit": 5000, "altSpeed": {"enabled": true, "downloadRateLimit": 1000, "uploadRateLimit": 200, "days": ["fri", "mon"], "from": "22:00", "to": "06:00"}}`), &got)
+	want := gen.Settings{MaxActiveDownloads: 3, DownloadRateLimit: 5000, AltSpeed: gen.AltSpeed{
+		Enabled: true, DownloadRateLimit: 1000, UploadRateLimit: 200, Days: []gen.Weekday{gen.Mon, gen.Fri}, From: "22:00", To: "06:00",
+	}}
+	wantSettingsDTO(t, "PATCH /settings", got, want)
+
+	// Every day, the whole day: the alternative limits apply now.
+	decode(t, a.patchSettings(`{"altSpeed": {"days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], "from": "12:00", "to": "12:00"}}`), &got)
+	want.AltSpeed.Days, want.AltSpeed.From, want.AltSpeed.To = altOff().Days, "12:00", "12:00"
+	wantSettingsDTO(t, "PATCH /settings", got, want)
+	if got, want := a.eng.RateLimits(), (engine.RateLimits{Download: 1000, Upload: 200}); got != want {
+		t.Errorf("engine rate limits = %+v, want the alternative %+v", got, want)
+	}
+	wantSettingsDTO(t, "GET /settings", a.settings(), want)
+
+	// An empty altSpeed changes nothing.
+	decode(t, a.patchSettings(`{"altSpeed": {}}`), &got)
+	wantSettingsDTO(t, "PATCH /settings with an empty altSpeed", got, want)
+
+	decode(t, a.patchSettings(`{"altSpeed": {"enabled": false}}`), &got)
+	if got, want := a.eng.RateLimits(), (engine.RateLimits{Download: 5000}); got != want {
+		t.Errorf("engine rate limits after turning them off = %+v, want the global %+v", got, want)
 	}
 }
 

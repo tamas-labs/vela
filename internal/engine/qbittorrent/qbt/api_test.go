@@ -120,6 +120,9 @@ func TestFormCalls(t *testing.T) {
 		{"SetDownloadLimit over 32 bits", "transfer/setDownloadLimit", ok, func(ctx context.Context, c *Client) error {
 			return c.SetDownloadLimit(ctx, 1<<40)
 		}, url.Values{"limit": {"2147483647"}}},
+		{"ToggleAltSpeedMode", "transfer/toggleSpeedLimitsMode", ok, func(ctx context.Context, c *Client) error {
+			return c.ToggleAltSpeedMode(ctx)
+		}, url.Values{}},
 		{"SetPreferences", "app/setPreferences", ok, func(ctx context.Context, c *Client) error {
 			return c.SetPreferences(ctx, map[string]any{"queueing_enabled": false, "listen_port": 51413, "save_path": "/volume1/downloads"})
 		}, url.Values{"json": {`{"listen_port":51413,"queueing_enabled":false,"save_path":"/volume1/downloads"}`}}},
@@ -332,6 +335,32 @@ func TestPreferences(t *testing.T) {
 		if got := string(prefs[key]); got != want {
 			t.Errorf("preference %s = %s, want %s", key, got, want)
 		}
+	}
+}
+
+func TestAltSpeedMode(t *testing.T) {
+	for _, tt := range []struct {
+		reply   string
+		want    bool
+		wantErr bool
+	}{
+		{"1", true, false},
+		{"0", false, false},
+		{"0\n", false, false},
+		{"2", false, true},
+		{"", false, true},
+	} {
+		t.Run(tt.reply, func(t *testing.T) {
+			f := newFake(t)
+			f.handle("transfer/speedLimitsMode", textHandler(tt.reply))
+			got, err := newClient(t, f).AltSpeedMode(t.Context())
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("AltSpeedMode() error = %v, want error: %v", err, tt.wantErr)
+			}
+			if got != tt.want {
+				t.Errorf("AltSpeedMode() = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 

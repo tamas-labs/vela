@@ -71,6 +71,7 @@ func preferences(s PreferenceSettings) []preference {
 		{key: "anonymous_mode", value: false, why: "the tracker must see which client it is"},
 		{key: "web_ui_address", value: "127.0.0.1", why: "only vela on this machine reaches the WebUI"},
 		{key: "scan_dirs", value: map[string]any{}, why: "the watched folder is vela's (5.6)"},
+		{key: "scheduler_enabled", value: false, why: "the limits by the time of day are vela's (5.3)"},
 
 		// Beyond the plan, for the current code.
 		{key: "torrent_content_layout", value: "Original", why: "engine.File.Path and Remove follow the Original layout"},

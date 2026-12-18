@@ -77,6 +77,57 @@
       "type": "integer",
       "minimum": 0,
       "default": 0
+    },
+    "AltSpeed": {
+      "description": "Alternative rate limits: on the days Days, from From up to To, they apply in place of DownloadRateLimit and UploadRateLimit. A window past midnight (From after To) belongs to the day it starts on: fri 22:00-06:00 lasts from Friday 22:00 to Saturday 06:00. From equal to To is the whole day. The clock is that of TimeZone. Values changed at run time through the API (PATCH /api/v1/settings) are saved in the database and override these.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "Enabled": {
+          "description": "Turns the alternative rate limits on. Env: VELA_ALT_SPEED_ENABLED.",
+          "type": "boolean",
+          "default": false
+        },
+        "DownloadRateLimit": {
+          "description": "The download rate of all torrents together while the alternative limits apply, in bytes per second; 0 is no limit. Env: VELA_ALT_SPEED_DOWNLOAD_RATE_LIMIT.",
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "UploadRateLimit": {
+          "description": "The upload rate of all torrents together while the alternative limits apply, in bytes per second; 0 is no limit. Env: VELA_ALT_SPEED_UPLOAD_RATE_LIMIT.",
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "Days": {
+          "description": "The days of the week the alternative limits apply on, at least one. Env: VELA_ALT_SPEED_DAYS, separated by commas, e.g. mon,tue,wed.",
+          "type": "array",
+          "items": {"enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]},
+          "minItems": 1,
+          "uniqueItems": true,
+          "default": ["mon", "tue", "wed", "thu", "fri"]
+        },
+        "From": {
+          "description": "The time of day the alternative limits apply from, hh:mm on a 24-hour clock. Env: VELA_ALT_SPEED_FROM.",
+          "type": "string",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "default": "08:00"
+        },
+        "To": {
+          "description": "The time of day the alternative limits apply up to, hh:mm on a 24-hour clock; the minute itself is no longer in. Env: VELA_ALT_SPEED_TO.",
+          "type": "string",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "default": "23:00"
+        }
+      }
+    },
+    "TimeZone": {
+      "description": "The time zone of the clock of AltSpeed, a name of the IANA time zone database. The daemon carries the database, so it does not depend on the system's. Env: VELA_TIME_ZONE.",
+      "type": "string",
+      "minLength": 1,
+      "default": "Europe/Budapest",
+      "examples": ["Europe/Budapest", "UTC"]
     }
   }
 }

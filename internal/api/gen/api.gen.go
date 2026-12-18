@@ -113,6 +113,39 @@ func (e TorrentState) Valid() bool {
 	}
 }
 
+// Defines values for Weekday.
+const (
+	Fri Weekday = "fri"
+	Mon Weekday = "mon"
+	Sat Weekday = "sat"
+	Sun Weekday = "sun"
+	Thu Weekday = "thu"
+	Tue Weekday = "tue"
+	Wed Weekday = "wed"
+)
+
+// Valid indicates whether the value is a known member of the Weekday enum.
+func (e Weekday) Valid() bool {
+	switch e {
+	case Fri:
+		return true
+	case Mon:
+		return true
+	case Sat:
+		return true
+	case Sun:
+		return true
+	case Thu:
+		return true
+	case Tue:
+		return true
+	case Wed:
+		return true
+	default:
+		return false
+	}
+}
+
 // AddTorrentForm A torrent to add from a .torrent file.
 type AddTorrentForm struct {
 	// File The .torrent file, at most 10 MiB with the rest of the form.
@@ -131,6 +164,50 @@ type AddTorrentRequest struct {
 
 	// Path The save path, relative to the download root. Empty or missing is the root.
 	Path *string `json:"path,omitempty"`
+}
+
+// AltSpeed The alternative rate limits: while they are enabled, on the days
+// `days` from `from` up to `to`, they apply in place of
+// `downloadRateLimit` and `uploadRateLimit`. The clock is that of the
+// time zone of the daemon's configuration. A window past midnight
+// (`from` after `to`) belongs to the day it starts on: `fri`
+// 22:00-06:00 lasts from Friday 22:00 to Saturday 06:00. `from` equal
+// to `to` is the whole day. A change applies at once; otherwise the
+// daemon checks every second whether they apply.
+type AltSpeed struct {
+	// Days The days of the week they apply on, at least one, from Monday.
+	Days []Weekday `json:"days"`
+
+	// DownloadRateLimit The download rate of all torrents together while they apply, in
+	// bytes per second; 0 is no limit.
+	DownloadRateLimit int64 `json:"downloadRateLimit"`
+
+	// Enabled Turns the alternative rate limits on.
+	Enabled bool `json:"enabled"`
+
+	// From A time of day on the wall clock, hh:mm on a 24-hour clock.
+	From TimeOfDay `json:"from"`
+
+	// To A time of day on the wall clock, hh:mm on a 24-hour clock.
+	To TimeOfDay `json:"to"`
+
+	// UploadRateLimit The upload rate of all torrents together while they apply, in
+	// bytes per second; 0 is no limit.
+	UploadRateLimit int64 `json:"uploadRateLimit"`
+}
+
+// AltSpeedPatch The fields of `AltSpeed` to change; a field left out stays as it is.
+type AltSpeedPatch struct {
+	Days              *[]Weekday `json:"days,omitempty"`
+	DownloadRateLimit *int64     `json:"downloadRateLimit,omitempty"`
+	Enabled           *bool      `json:"enabled,omitempty"`
+
+	// From A time of day on the wall clock, hh:mm on a 24-hour clock.
+	From *TimeOfDay `json:"from,omitempty"`
+
+	// To A time of day on the wall clock, hh:mm on a 24-hour clock.
+	To              *TimeOfDay `json:"to,omitempty"`
+	UploadRateLimit *int64     `json:"uploadRateLimit,omitempty"`
 }
 
 // Error An error.
@@ -210,8 +287,18 @@ type HealthStatus string
 
 // Settings The settings that can be changed at run time.
 //
-// Example: {"downloadRateLimit":0,"maxActiveDownloads":3,"uploadRateLimit":524288}
+// Example: {"altSpeed":{"days":["mon","tue","wed","thu","fri"],"downloadRateLimit":1048576,"enabled":true,"from":"08:00","to":"23:00","uploadRateLimit":131072},"downloadRateLimit":0,"maxActiveDownloads":3,"uploadRateLimit":524288}
 type Settings struct {
+	// AltSpeed The alternative rate limits: while they are enabled, on the days
+	// `days` from `from` up to `to`, they apply in place of
+	// `downloadRateLimit` and `uploadRateLimit`. The clock is that of the
+	// time zone of the daemon's configuration. A window past midnight
+	// (`from` after `to`) belongs to the day it starts on: `fri`
+	// 22:00-06:00 lasts from Friday 22:00 to Saturday 06:00. `from` equal
+	// to `to` is the whole day. A change applies at once; otherwise the
+	// daemon checks every second whether they apply.
+	AltSpeed AltSpeed `json:"altSpeed"`
+
 	// DownloadRateLimit The download rate of all torrents together, in bytes per second;
 	// 0 is no limit. A change applies to the running downloads too.
 	DownloadRateLimit int64 `json:"downloadRateLimit"`
@@ -230,11 +317,13 @@ type Settings struct {
 // SettingsPatch The settings to change, with the fields of `Settings`; a field left
 // out stays as it is. No field may be `null`.
 //
-// Example: {"downloadRateLimit":1048576}
+// Example: {"altSpeed":{"enabled":true,"from":"22:00"},"downloadRateLimit":1048576}
 type SettingsPatch struct {
-	DownloadRateLimit  *int64 `json:"downloadRateLimit,omitempty"`
-	MaxActiveDownloads *int   `json:"maxActiveDownloads,omitempty"`
-	UploadRateLimit    *int64 `json:"uploadRateLimit,omitempty"`
+	// AltSpeed The fields of `AltSpeed` to change; a field left out stays as it is.
+	AltSpeed           *AltSpeedPatch `json:"altSpeed,omitempty"`
+	DownloadRateLimit  *int64         `json:"downloadRateLimit,omitempty"`
+	MaxActiveDownloads *int           `json:"maxActiveDownloads,omitempty"`
+	UploadRateLimit    *int64         `json:"uploadRateLimit,omitempty"`
 }
 
 // StateCounts The number of torrents in each state.
@@ -251,8 +340,12 @@ type StateCounts struct {
 
 // Stats The totals of the daemon.
 //
-// Example: {"downRate":5242880,"freeBytes":1099511627776,"torrents":{"downloading":3,"error":0,"metadata":0,"paused":1,"queued":2,"seeding":10},"totalBytes":3998614552576,"upRate":131072,"uptimeSeconds":86400,"version":"v0.3.0"}
+// Example: {"altSpeedActive":false,"downRate":5242880,"freeBytes":1099511627776,"torrents":{"downloading":3,"error":0,"metadata":0,"paused":1,"queued":2,"seeding":10},"totalBytes":3998614552576,"upRate":131072,"uptimeSeconds":86400,"version":"v0.3.0"}
 type Stats struct {
+	// AltSpeedActive Whether the alternative rate limits (`altSpeed` of the settings)
+	// apply now, in place of the global ones.
+	AltSpeedActive bool `json:"altSpeedActive"`
+
 	// DownRate The download rate of all torrents, in bytes per second.
 	DownRate int64 `json:"downRate"`
 
@@ -276,6 +369,9 @@ type Stats struct {
 	// Version The version of the daemon.
 	Version string `json:"version"`
 }
+
+// TimeOfDay A time of day on the wall clock, hh:mm on a 24-hour clock.
+type TimeOfDay = string
 
 // Torrent A torrent with its progress.
 //
@@ -377,6 +473,9 @@ type Version struct {
 	// Version The version of the daemon, from its build.
 	Version string `json:"version"`
 }
+
+// Weekday A day of the week.
+type Weekday string
 
 // TorrentId defines model for TorrentId.
 type TorrentId = string

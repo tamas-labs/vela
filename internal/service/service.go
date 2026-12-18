@@ -11,9 +11,11 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tamas-labs/vela/internal/engine"
+	"github.com/tamas-labs/vela/internal/schedule"
 	"github.com/tamas-labs/vela/internal/store"
 )
 
@@ -40,9 +42,16 @@ type Options struct {
 	// the store by UpdateSettings override them.
 	DownloadRateLimit int64
 	UploadRateLimit   int64
+	// AltSpeed are the alternative rate limits, by the time of day. Their
+	// fields saved in the store by UpdateSettings override these. The zero
+	// value is off, on every day, the whole day.
+	AltSpeed AltSpeed
+	// Location is the zone of the clock of AltSpeed. Nil means UTC.
+	Location *time.Location
 	// PollInterval is how often the service looks for what the engine does
 	// not announce: downloads that finished or failed, to start the next one,
-	// and the metadata of magnet links, to save it. Zero means one second.
+	// and the metadata of magnet links, to save it. Each round also checks
+	// whether the alternative rate limits apply. Zero means one second.
 	PollInterval time.Duration
 	// Logger receives the service's events. Nil discards them.
 	Logger *slog.Logger
@@ -66,8 +75,9 @@ type Options struct {
 type Service struct {
 	eng    engine.Engine
 	store  store.Store
-	dir    string   // absolute path of the download root
-	root   *os.Root // the download root; every file system access goes through it
+	dir    string         // absolute path of the download root
+	root   *os.Root       // the download root; every file system access goes through it
+	loc    *time.Location // the zone of the clock of AltSpeed
 	logger *slog.Logger
 
 	stop chan struct{} // closed by Close to stop the poll loop
@@ -108,6 +118,9 @@ type Service struct {
 	limits    engine.RateLimits
 	limitsSet bool
 	limitsErr string
+	// altActive is whether the alternative rate limits apply, as last
+	// decided under opMu; AltSpeedActive reads it without a lock.
+	altActive atomic.Bool
 }
 
 // lock takes opMu and mu, for an operation that changes torrents; unlock
@@ -186,10 +199,14 @@ type Torrent struct {
 // ErrNotRestored) and the others still start. The caller keeps ownership of
 // eng and st: Close closes neither, and the caller closes them after Close.
 func New(ctx context.Context, eng engine.Engine, st store.Store, opts Options) (*Service, error) {
+	if opts.AltSpeed == (AltSpeed{}) {
+		opts.AltSpeed.Days = schedule.AllDays
+	}
 	def := Settings{
 		MaxActiveDownloads: opts.MaxActiveDownloads,
 		DownloadRateLimit:  opts.DownloadRateLimit,
 		UploadRateLimit:    opts.UploadRateLimit,
+		AltSpeed:           opts.AltSpeed,
 	}
 	if err := def.validate(); err != nil {
 		return nil, fmt.Errorf("options: %w", err)
@@ -199,6 +216,9 @@ func New(ctx context.Context, eng engine.Engine, st store.Store, opts Options) (
 	}
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
+	}
+	if opts.Location == nil {
+		opts.Location = time.UTC
 	}
 	settings, err := loadSettings(ctx, st, def, opts.Logger)
 	if err != nil {
@@ -217,6 +237,7 @@ func New(ctx context.Context, eng engine.Engine, st store.Store, opts Options) (
 		store:    st,
 		dir:      dir,
 		root:     root,
+		loc:      opts.Location,
 		logger:   opts.Logger,
 		stop:     make(chan struct{}),
 		done:     make(chan struct{}),

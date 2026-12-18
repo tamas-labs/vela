@@ -90,7 +90,7 @@ func TestRateLimitsAtStart(t *testing.T) {
 		MaxActiveDownloads: 1, DownloadRateLimit: 1000, UploadRateLimit: 5000, PollInterval: noPoll,
 	})
 	wantLimits(t, eng, engine.RateLimits{Download: 1000, Upload: 2000})
-	wantSettings(t, svc, service.Settings{MaxActiveDownloads: 1, DownloadRateLimit: 1000, UploadRateLimit: 2000})
+	wantSettings(t, svc, service.Settings{MaxActiveDownloads: 1, DownloadRateLimit: 1000, UploadRateLimit: 2000, AltSpeed: altOff()})
 	eng.mu.Lock()
 	defer eng.mu.Unlock()
 	if want := []string{"SetRateLimits", "Add"}; !slices.Equal(eng.calls, want) {
@@ -112,7 +112,7 @@ func TestUpdateRateLimits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpdateSettings() error = %v", err)
 	}
-	if want := (service.Settings{MaxActiveDownloads: 1, DownloadRateLimit: down, UploadRateLimit: up}); got != want {
+	if want := (service.Settings{MaxActiveDownloads: 1, DownloadRateLimit: down, UploadRateLimit: up, AltSpeed: altOff()}); got != want {
 		t.Errorf("UpdateSettings() = %+v, want %+v", got, want)
 	}
 	wantLimits(t, eng, engine.RateLimits{Download: down, Upload: up})
@@ -164,7 +164,7 @@ func TestUpdateRateLimitsInvalid(t *testing.T) {
 			if want := tc.field + ": -1 is negative; 0 is no limit"; err.Error() != want {
 				t.Errorf("error = %q, want %q", err, want)
 			}
-			wantSettings(t, svc, service.Settings{MaxActiveDownloads: 1})
+			wantSettings(t, svc, service.Settings{MaxActiveDownloads: 1, AltSpeed: altOff()})
 			wantLimits(t, eng, engine.RateLimits{})
 			for _, key := range []string{"DownloadRateLimit", "UploadRateLimit"} {
 				if _, err := db.GetSetting(t.Context(), key); !errors.Is(err, store.ErrNotFound) {

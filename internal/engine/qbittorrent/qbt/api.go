@@ -119,6 +119,30 @@ func (c *Client) SetUploadLimit(ctx context.Context, limit int64) error {
 	return c.setLimit(ctx, "transfer/setUploadLimit", limit)
 }
 
+// AltSpeedMode reports whether qBittorrent's alternative speed limits are
+// on (transfer/speedLimitsMode).
+func (c *Client) AltSpeedMode(ctx context.Context) (bool, error) {
+	const method = "transfer/speedLimitsMode"
+	text, err := c.getText(ctx, request{method: method})
+	if err != nil {
+		return false, err
+	}
+	switch text {
+	case "1":
+		return true, nil
+	case "0":
+		return false, nil
+	default:
+		return false, fmt.Errorf("qbittorrent %s: unexpected reply %q, want 0 or 1", method, sanitize(text))
+	}
+}
+
+// ToggleAltSpeedMode turns qBittorrent's alternative speed limits on if
+// they are off, and off if they are on (transfer/toggleSpeedLimitsMode).
+func (c *Client) ToggleAltSpeedMode(ctx context.Context) error {
+	return c.post(ctx, request{method: "transfer/toggleSpeedLimitsMode"})
+}
+
 // setLimit sends a rate limit. qBittorrent reads it as a 32-bit int, as
 // libtorrent keeps it: a larger one, a rate no network of the NAS reaches,
 // is sent as the largest it takes, so that it does not overflow.
