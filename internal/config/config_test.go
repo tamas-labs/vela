@@ -3,9 +3,11 @@ package config
 import (
 	"errors"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -33,7 +35,7 @@ func TestLoadDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
-	if want := Defaults(); got != want {
+	if want := Defaults(); !reflect.DeepEqual(got, want) {
 		t.Errorf("Load() = %+v, want the defaults %+v", got, want)
 	}
 }
@@ -45,18 +47,27 @@ LogLevel: debug
 LogFormat: json
 MaxConnsPerTorrent: 40
 DownloadRateLimit: 2000
+AltSpeed:
+  Enabled: true
+  DownloadRateLimit: 500
+  Days: [sat, sun]
+  From: "22:00"
 `)
 	got, err := Load(path, env(map[string]string{
-		"VELA_LOG_LEVEL":             "warn",
-		"VELA_DOWNLOAD_DIR":          "/srv/downloads",
-		"VELA_LOG_FORMAT":            "", // set but empty: ignored
-		"VELA_UNKNOWN":               "x",
-		"VELA_PEER_PORT":             "6881",
-		"VELA_MAX_CONNS_PER_TORRENT": "10",
-		"VELA_MAX_ACTIVE_DOWNLOADS":  "5",
-		"VELA_UPLOAD_RATE_LIMIT":     "1048576",
-		"VELA_DHT":                   "false",
-		"VELA_API_KEY":               "env-key-0123456789",
+		"VELA_LOG_LEVEL":                   "warn",
+		"VELA_DOWNLOAD_DIR":                "/srv/downloads",
+		"VELA_LOG_FORMAT":                  "", // set but empty: ignored
+		"VELA_UNKNOWN":                     "x",
+		"VELA_PEER_PORT":                   "6881",
+		"VELA_MAX_CONNS_PER_TORRENT":       "10",
+		"VELA_MAX_ACTIVE_DOWNLOADS":        "5",
+		"VELA_UPLOAD_RATE_LIMIT":           "1048576",
+		"VELA_DHT":                         "false",
+		"VELA_API_KEY":                     "env-key-0123456789",
+		"VELA_ALT_SPEED_UPLOAD_RATE_LIMIT": "300",
+		"VELA_ALT_SPEED_DAYS":              "fri, sat",
+		"VELA_ALT_SPEED_TO":                "06:00",
+		"VELA_TIME_ZONE":                   "UTC",
 	}))
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
@@ -76,8 +87,17 @@ DownloadRateLimit: 2000
 		MaxActiveDownloads: 5,       // env over default
 		DownloadRateLimit:  2000,    // file over default
 		UploadRateLimit:    1 << 20, // env over default
+		AltSpeed: AltSpeed{
+			Enabled:           true,                   // file over default
+			DownloadRateLimit: 500,                    // file over default
+			UploadRateLimit:   300,                    // env over default
+			Days:              []string{"fri", "sat"}, // env over file, trimmed
+			From:              "22:00",                // file over default
+			To:                "06:00",                // env over default
+		},
+		TimeZone: "UTC", // env over default
 	}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Load() =\n %+v, want\n %+v", got, want)
 	}
 }
@@ -92,7 +112,7 @@ func TestLoadEmptyFile(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Load() error = %v", err)
 			}
-			if want := Defaults(); got != want {
+			if want := Defaults(); !reflect.DeepEqual(got, want) {
 				t.Errorf("Load() = %+v, want the defaults %+v", got, want)
 			}
 		})
@@ -186,6 +206,42 @@ func TestLoadInvalid(t *testing.T) {
 			name:    "UploadRateLimit negative",
 			env:     map[string]string{"VELA_UPLOAD_RATE_LIMIT": "-5"},
 			wantErr: []string{"UploadRateLimit -5 is invalid, want 0 (no limit) or more"},
+		},
+		{
+			name:    "AltSpeed limits negative",
+			file:    "AltSpeed:\n  DownloadRateLimit: -1\n",
+			env:     map[string]string{"VELA_ALT_SPEED_UPLOAD_RATE_LIMIT": "-2"},
+			wantErr: []string{"AltSpeed.DownloadRateLimit -1 is invalid", "AltSpeed.UploadRateLimit -2 is invalid"},
+		},
+		{
+			name:    "AltSpeed without days",
+			file:    "AltSpeed:\n  Days: []\n",
+			wantErr: []string{"AltSpeed.Days is invalid: no day given"},
+		},
+		{
+			name:    "AltSpeed with an unknown day in the env",
+			env:     map[string]string{"VELA_ALT_SPEED_DAYS": "mon,funday"},
+			wantErr: []string{`AltSpeed.Days is invalid: "funday" is not a day`},
+		},
+		{
+			name:    "AltSpeed times invalid",
+			file:    "AltSpeed:\n  From: \"8:00\"\n  To: \"24:00\"\n",
+			wantErr: []string{`AltSpeed.From is invalid: "8:00"`, `AltSpeed.To is invalid: "24:00"`},
+		},
+		{
+			name:    "AltSpeed unknown key",
+			file:    "AltSpeed:\n  Enable: true\n",
+			wantErr: []string{"parse config file", "Enable"},
+		},
+		{
+			name:    "TimeZone unknown",
+			env:     map[string]string{"VELA_TIME_ZONE": "Europe/Atlantis"},
+			wantErr: []string{`TimeZone "Europe/Atlantis" is invalid`},
+		},
+		{
+			name:    "TimeZone empty",
+			file:    "TimeZone: \"\"\n",
+			wantErr: []string{"TimeZone is empty"},
 		},
 		{
 			name:    "APIKey too short",
@@ -409,14 +465,51 @@ func TestNewLogger(t *testing.T) {
 	}
 }
 
-// configFields returns the fields of Config in declaration order.
-func configFields() []reflect.StructField {
-	typ := reflect.TypeFor[Config]()
-	fields := make([]reflect.StructField, typ.NumField())
-	for i := range fields {
-		fields[i] = typ.Field(i)
+// configField is a field of Config with a value of its own: a field of
+// Config itself, or one of a section of it (a struct field, e.g. AltSpeed).
+type configField struct {
+	// path are the names of the fields from Config, e.g. [AltSpeed From].
+	path []string
+	// keys are their YAML keys.
+	keys []string
+	// index finds the field with reflect.Value.FieldByIndex.
+	index []int
+}
+
+// name is the field as the error messages and the log line name it, e.g.
+// AltSpeed.From.
+func (f configField) name() string { return strings.Join(f.path, ".") }
+
+// configFields returns the fields of Config in declaration order, those of a
+// section in its place.
+func configFields() []configField {
+	return structFields(reflect.TypeFor[Config](), nil, nil, nil)
+}
+
+func structFields(typ reflect.Type, path, keys []string, index []int) []configField {
+	var fields []configField
+	for i := range typ.NumField() {
+		f := typ.Field(i)
+		p := append(slices.Clone(path), f.Name)
+		k := append(slices.Clone(keys), f.Tag.Get("yaml"))
+		idx := append(slices.Clone(index), i)
+		if f.Type.Kind() == reflect.Struct {
+			fields = append(fields, structFields(f.Type, p, k, idx)...)
+			continue
+		}
+		fields = append(fields, configField{path: p, keys: k, index: idx})
 	}
 	return fields
+}
+
+// envName is the VELA_ variable of a field: VELA_ and the names on its path
+// in upper snake case, e.g. VELA_ALT_SPEED_FROM.
+func envName(path []string) string {
+	parts := make([]string, len(path))
+	for i, p := range path {
+		parts[i] = upperSnake(p)
+	}
+	return "VELA_" + strings.Join(parts, "_")
 }
 
 // TestEveryFieldHasEnvVar keeps envVars in step with Config: every field has
@@ -434,14 +527,14 @@ func TestEveryFieldHasEnvVar(t *testing.T) {
 		t.Errorf("envVars has %d entries, Config has %d fields", len(vars), len(fields))
 	}
 	val := reflect.ValueOf(&cfg).Elem()
-	for i, f := range fields {
-		name, ok := byField[val.Field(i).Addr().Interface()]
+	for _, f := range fields {
+		name, ok := byField[val.FieldByIndex(f.index).Addr().Interface()]
 		if !ok {
-			t.Errorf("field %s has no environment variable", f.Name)
+			t.Errorf("field %s has no environment variable", f.name())
 			continue
 		}
-		if want := "VELA_" + upperSnake(f.Name); name != want {
-			t.Errorf("field %s: environment variable %s, want %s", f.Name, name, want)
+		if want := envName(f.path); name != want {
+			t.Errorf("field %s: environment variable %s, want %s", f.name(), name, want)
 		}
 	}
 }
@@ -472,6 +565,8 @@ func TestUpperSnake(t *testing.T) {
 		"DHT":                "DHT",
 		"APIKey":             "API_KEY",
 		"PeerPort":           "PEER_PORT",
+		"AltSpeed":           "ALT_SPEED",
+		"TimeZone":           "TIME_ZONE",
 	} {
 		if got := upperSnake(in); got != want {
 			t.Errorf("upperSnake(%q) = %q, want %q", in, got, want)
@@ -489,6 +584,8 @@ func TestEnvVarTypes(t *testing.T) {
 			val = "1"
 		case *bool:
 			val = "true"
+		case *[]string:
+			val = "a,b"
 		default:
 			val = "x"
 		}
@@ -498,17 +595,74 @@ func TestEnvVarTypes(t *testing.T) {
 	}
 }
 
-// TestLogValueHasEveryField makes sure a new field shows up in the startup log line.
+// TestLogValueHasEveryField makes sure a new field shows up in the startup
+// log line, a field of a section in a group of its name.
 func TestLogValueHasEveryField(t *testing.T) {
-	attrs := Defaults().LogValue().Group()
+	var keys []string
+	var walk func(prefix string, attrs []slog.Attr)
+	walk = func(prefix string, attrs []slog.Attr) {
+		for _, a := range attrs {
+			if a.Value.Kind() == slog.KindGroup {
+				walk(prefix+a.Key+".", a.Value.Group())
+				continue
+			}
+			keys = append(keys, prefix+a.Key)
+		}
+	}
+	walk("", Defaults().LogValue().Group())
 	fields := configFields()
-	if len(attrs) != len(fields) {
-		t.Fatalf("LogValue has %d attributes, Config has %d fields", len(attrs), len(fields))
+	if len(keys) != len(fields) {
+		t.Fatalf("LogValue has %d attributes, Config has %d fields", len(keys), len(fields))
 	}
 	for i, f := range fields {
-		if attrs[i].Key != f.Name {
-			t.Errorf("attribute %d is %s, want %s", i, attrs[i].Key, f.Name)
+		if keys[i] != f.name() {
+			t.Errorf("attribute %d is %s, want %s", i, keys[i], f.name())
 		}
+	}
+}
+
+// TestLogValueSection checks how the line shows the fields of a section.
+func TestLogValueSection(t *testing.T) {
+	var buf strings.Builder
+	cfg := Defaults()
+	cfg.NewLogger(&buf).Info("starting", "config", cfg)
+	for _, want := range []string{"config.AltSpeed.Enabled=false", "config.AltSpeed.Days=mon,tue,wed,thu,fri", "config.AltSpeed.From=08:00", "config.TimeZone=Europe/Budapest"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("log line %q, want %s", buf.String(), want)
+		}
+	}
+}
+
+func TestAltSpeedWindow(t *testing.T) {
+	w, err := Defaults().AltSpeed.Window()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := w.Days.String(); got != "mon,tue,wed,thu,fri" || w.From.String() != "08:00" || w.To.String() != "23:00" {
+		t.Errorf("Window() = %s %s-%s, want the defaults", got, w.From, w.To)
+	}
+	for _, change := range []func(*AltSpeed){
+		func(a *AltSpeed) { a.Days = nil },
+		func(a *AltSpeed) { a.From = "8" },
+		func(a *AltSpeed) { a.To = "" },
+	} {
+		a := Defaults().AltSpeed
+		change(&a)
+		if _, err := a.Window(); err == nil {
+			t.Errorf("Window() of %+v: error = nil, want an error", a)
+		}
+	}
+}
+
+func TestLocation(t *testing.T) {
+	loc, err := Defaults().Location()
+	if err != nil || loc.String() != "Europe/Budapest" {
+		t.Errorf("Location() = %v, %v, want Europe/Budapest", loc, err)
+	}
+	cfg := Defaults()
+	cfg.TimeZone = "Nowhere/Nothing"
+	if _, err := cfg.Location(); err == nil {
+		t.Error("Location() of an unknown zone: error = nil, want an error")
 	}
 }
 

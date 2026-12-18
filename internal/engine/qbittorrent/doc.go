@@ -7,5 +7,7 @@
 // transfers. Its own queue is off; vela queues the downloads.
 //
 // At startup the engine enforces the qBittorrent preferences vela needs (see
-// preferences.go), so a value changed by hand in the WebUI does not stay.
+// preferences.go), so a value changed by hand in the WebUI does not stay,
+// and turns off qBittorrent's alternative speed limits (see altspeed.go):
+// the limits by the time of day are vela's.
 package qbittorrent

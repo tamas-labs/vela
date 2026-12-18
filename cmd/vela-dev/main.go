@@ -68,6 +68,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 	if err := cfg.EnsureDirs(); err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
+	window, err := cfg.AltSpeed.Window()
+	if err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	loc, err := cfg.Location()
+	if err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
 	logger := cfg.NewLogger(stderr)
 	logger.Info("starting", "version", version, "config", cfg)
 
@@ -125,7 +133,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 		MaxActiveDownloads: cfg.MaxActiveDownloads,
 		DownloadRateLimit:  cfg.DownloadRateLimit,
 		UploadRateLimit:    cfg.UploadRateLimit,
-		Logger:             logger.With("component", "service"),
+		AltSpeed: service.AltSpeed{
+			Enabled:           cfg.AltSpeed.Enabled,
+			DownloadRateLimit: cfg.AltSpeed.DownloadRateLimit,
+			UploadRateLimit:   cfg.AltSpeed.UploadRateLimit,
+			Days:              window.Days,
+			From:              window.From,
+			To:                window.To,
+		},
+		Location: loc,
+		Logger:   logger.With("component", "service"),
 	})
 	if err != nil {
 		return fmt.Errorf("service: %w", err)

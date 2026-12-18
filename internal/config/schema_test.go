@@ -2,10 +2,11 @@ package config
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -37,9 +38,16 @@ func yamlValue(t *testing.T, content string) any {
 	return v
 }
 
+// schemaNode is a schema in config.schema.json, as far as the tests read it.
+type schemaNode struct {
+	AdditionalProperties *bool                  `json:"additionalProperties"`
+	Properties           map[string]*schemaNode `json:"properties"`
+	Default              json.RawMessage        `json:"default"`
+}
+
 // TestSchemaMatchesConfig enforces that a config field is added together with
 // its schema: the schema has exactly the fields of Config, with the defaults
-// of Defaults.
+// of Defaults. A section is an object of its own, as strict as the top.
 func TestSchemaMatchesConfig(t *testing.T) {
 	compileSchema(t) // the schema itself is valid JSON Schema
 
@@ -47,43 +55,56 @@ func TestSchemaMatchesConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var schema struct {
-		AdditionalProperties *bool `json:"additionalProperties"`
-		Properties           map[string]struct {
-			Default json.RawMessage `json:"default"`
-		} `json:"properties"`
-	}
+	var schema schemaNode
 	if err := json.Unmarshal(raw, &schema); err != nil {
 		t.Fatal(err)
 	}
 
-	if schema.AdditionalProperties == nil || *schema.AdditionalProperties {
-		t.Error("schema: additionalProperties should be false, like the strict YAML loader")
-	}
-
 	defaults := reflect.ValueOf(Defaults())
-	var keys []string
-	for i, f := range configFields() {
-		key := f.Tag.Get("yaml")
-		keys = append(keys, key)
-		prop, ok := schema.Properties[key]
-		if !ok {
-			t.Errorf("field %s (key %q) is missing from %s", f.Name, key, schemaPath)
+	keys := map[string]bool{}
+	for _, f := range configFields() {
+		node := &schema
+		for i, key := range f.keys {
+			keys[strings.Join(f.keys[:i+1], ".")] = true
+			if node.Properties[key] == nil {
+				node = nil
+				break
+			}
+			node = node.Properties[key]
+		}
+		if node == nil {
+			t.Errorf("field %s (key %q) is missing from %s", f.name(), strings.Join(f.keys, "."), schemaPath)
 			continue
 		}
-		want, err := json.Marshal(defaults.Field(i).Interface())
+		want, err := json.Marshal(defaults.FieldByIndex(f.index).Interface())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if string(prop.Default) != string(want) {
-			t.Errorf("schema default of %s = %s, want %s as in Defaults()", key, prop.Default, want)
+		var got bytes.Buffer
+		if err := json.Compact(&got, node.Default); err != nil || got.String() != string(want) {
+			t.Errorf("schema default of %s = %s, want %s as in Defaults()", strings.Join(f.keys, "."), node.Default, want)
 		}
 	}
-	for key := range schema.Properties {
-		if !slices.Contains(keys, key) {
-			t.Errorf("schema property %q is not a field of Config", key)
+
+	var walk func(prefix string, n *schemaNode)
+	walk = func(prefix string, n *schemaNode) {
+		if n.AdditionalProperties == nil || *n.AdditionalProperties {
+			t.Errorf("schema %q: additionalProperties should be false, like the strict YAML loader", prefix)
+		}
+		for key, prop := range n.Properties {
+			path := key
+			if prefix != "" {
+				path = prefix + "." + key
+			}
+			if !keys[path] {
+				t.Errorf("schema property %q is not a field of Config", path)
+			}
+			if prop.Properties != nil {
+				walk(path, prop)
+			}
 		}
 	}
+	walk("", &schema)
 }
 
 func TestExampleConfig(t *testing.T) {
@@ -107,24 +128,37 @@ func TestExampleConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load(%s) error = %v", examplePath, err)
 	}
-	if want := Defaults(); cfg != want {
+	if want := Defaults(); !reflect.DeepEqual(cfg, want) {
 		t.Errorf("Load(%s) = %+v, want the defaults %+v", examplePath, cfg, want)
 	}
 	for _, f := range configFields() {
-		if !hasKey(t, content, f.Tag.Get("yaml")) {
-			t.Errorf("%s does not set %s", examplePath, f.Name)
+		if !hasKey(t, content, f.keys) {
+			t.Errorf("%s does not set %s", examplePath, f.name())
 		}
 	}
 }
 
-// hasKey reports whether a top-level YAML line sets key.
-func hasKey(t *testing.T, content, key string) bool {
+// hasKey reports whether a YAML line sets the key at the end of keys, in
+// the section of the keys before it: a top-level line for a field of
+// Config, a line indented by two spaces after the section's line for a field
+// of a section.
+func hasKey(t *testing.T, content string, keys []string) bool {
 	t.Helper()
 	sc := bufio.NewScanner(strings.NewReader(content))
+	depth := 0
 	for sc.Scan() {
-		if strings.HasPrefix(sc.Text(), key+":") {
+		line := sc.Text()
+		indent := strings.Repeat("  ", depth)
+		if depth > 0 && line != "" && !strings.HasPrefix(line, "#") && !strings.HasPrefix(line, " ") {
+			return false // the section ended
+		}
+		if !strings.HasPrefix(line, indent+keys[depth]+":") {
+			continue
+		}
+		if depth == len(keys)-1 {
 			return true
 		}
+		depth++
 	}
 	return false
 }
@@ -133,19 +167,28 @@ func hasKey(t *testing.T, content, key string) bool {
 func TestSchemaRejectsInvalid(t *testing.T) {
 	sch := compileSchema(t)
 	for name, content := range map[string]string{
-		"unknown key":   "LogLevl: debug\n",
-		"bad LogLevel":  "LogLevel: verbose\n",
-		"bad LogFormat": "LogFormat: xml\n",
-		"no port":       "ListenAddr: localhost\n",
-		"empty DataDir": "DataDir: \"\"\n",
-		"wrong type":    "ListenAddr: 8090\n",
-		"port too big":  "ListenAddr: \":99999\"\n",
-		"PeerPort 0":    "PeerPort: 0\n",
-		"PeerPort big":  "PeerPort: 65536\n",
-		"PeerPort text": "PeerPort: \"51413\"\n",
-		"no conns":      "MaxConnsPerTorrent: 0\n",
-		"DHT string":    "DHT: \"yes\"\n",
-		"short APIKey":  "APIKey: short\n",
+		"unknown key":            "LogLevl: debug\n",
+		"bad LogLevel":           "LogLevel: verbose\n",
+		"bad LogFormat":          "LogFormat: xml\n",
+		"no port":                "ListenAddr: localhost\n",
+		"empty DataDir":          "DataDir: \"\"\n",
+		"wrong type":             "ListenAddr: 8090\n",
+		"port too big":           "ListenAddr: \":99999\"\n",
+		"PeerPort 0":             "PeerPort: 0\n",
+		"PeerPort big":           "PeerPort: 65536\n",
+		"PeerPort text":          "PeerPort: \"51413\"\n",
+		"no conns":               "MaxConnsPerTorrent: 0\n",
+		"DHT string":             "DHT: \"yes\"\n",
+		"short APIKey":           "APIKey: short\n",
+		"AltSpeed unknown key":   "AltSpeed:\n  Enable: true\n",
+		"AltSpeed no days":       "AltSpeed:\n  Days: []\n",
+		"AltSpeed bad day":       "AltSpeed:\n  Days: [Mon]\n",
+		"AltSpeed day twice":     "AltSpeed:\n  Days: [mon, mon]\n",
+		"AltSpeed negative":      "AltSpeed:\n  UploadRateLimit: -1\n",
+		"AltSpeed short From":    "AltSpeed:\n  From: \"8:00\"\n",
+		"AltSpeed To 24:00":      "AltSpeed:\n  To: \"24:00\"\n",
+		"AltSpeed not a section": "AltSpeed: true\n",
+		"empty TimeZone":         "TimeZone: \"\"\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := sch.Validate(yamlValue(t, content)); err == nil {
@@ -171,6 +214,61 @@ func TestSchemaListenAddrMatchesCode(t *testing.T) {
 			schemaOK := sch.Validate(map[string]any{"ListenAddr": addr}) == nil
 			if codeOK != schemaOK {
 				t.Errorf("Validate accepts %q: %v, the schema: %v", addr, codeOK, schemaOK)
+			}
+		})
+	}
+}
+
+// TestSchemaAltSpeedMatchesCode checks that the schema accepts exactly the
+// days and the times of day that Validate accepts.
+func TestSchemaAltSpeedMatchesCode(t *testing.T) {
+	sch := compileSchema(t)
+	for _, tt := range []struct {
+		key   string
+		value any
+	}{
+		{"From", "00:00"},
+		{"From", "08:00"},
+		{"From", "19:59"},
+		{"From", "20:00"},
+		{"From", "23:59"},
+		{"From", "24:00"},
+		{"From", "8:00"},
+		{"From", "08:60"},
+		{"From", "08:00:00"},
+		{"From", ""},
+		{"To", "29:00"},
+		{"To", "-1:00"},
+		{"To", "08:0"},
+		{"To", "0800"},
+		{"To", " 08:00"},
+		{"Days", []any{"mon"}},
+		{"Days", []any{"sun", "sat"}},
+		{"Days", []any{"mon", "tue", "wed", "thu", "fri", "sat", "sun"}},
+		{"Days", []any{}},
+		{"Days", []any{"Mon"}},
+		{"Days", []any{"mon", "mon"}},
+		{"Days", []any{"holiday"}},
+	} {
+		t.Run(fmt.Sprintf("%s %v", tt.key, tt.value), func(t *testing.T) {
+			cfg := Defaults()
+			switch v := tt.value.(type) {
+			case string:
+				if tt.key == "From" {
+					cfg.AltSpeed.From = v
+				} else {
+					cfg.AltSpeed.To = v
+				}
+			case []any:
+				cfg.AltSpeed.Days = make([]string, len(v))
+				for i, d := range v {
+					cfg.AltSpeed.Days[i] = d.(string)
+				}
+			}
+			codeOK := cfg.AltSpeed.validate() == nil
+			schemaOK := sch.Validate(map[string]any{"AltSpeed": map[string]any{tt.key: tt.value}}) == nil
+			if codeOK != schemaOK {
+				t.Errorf("Validate accepts %v: %v, the schema: %v", tt.value, codeOK, schemaOK)
 			}
 		})
 	}

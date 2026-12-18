@@ -39,8 +39,8 @@ type Options struct {
 	// DownloadRoot serves /folders and the space of /stats. Every server but
 	// one in a test of other endpoints needs it.
 	DownloadRoot DownloadRoot
-	// Settings serves /settings. Every server but one in a test of other
-	// endpoints needs it.
+	// Settings serves /settings and altSpeedActive of /stats. Every server
+	// but one in a test of other endpoints needs it.
 	Settings Settings
 	// Started is when the daemon started, for the uptime. Zero means when
 	// NewServer is called.

@@ -168,6 +168,61 @@ func TestStatsEmpty(t *testing.T) {
 	if got["downRate"] != 0.0 || got["upRate"] != 0.0 {
 		t.Errorf("rates = %v down, %v up; want 0", got["downRate"], got["upRate"])
 	}
+	if got["altSpeedActive"] != false {
+		t.Errorf("altSpeedActive = %v, want false", got["altSpeedActive"])
+	}
+}
+
+// TestStatsAltSpeedActive checks that /stats reports the alternative rate
+// limits while they apply.
+func TestStatsAltSpeedActive(t *testing.T) {
+	a := newTorrentAPI(t, 1)
+	stats := func() bool {
+		t.Helper()
+		var got gen.Stats
+		decode(t, a.get("/api/v1/stats"), &got)
+		return got.AltSpeedActive
+	}
+	if stats() {
+		t.Error("altSpeedActive = true before the alternative limits are on")
+	}
+	// Every day, the whole day: they apply whenever the test runs.
+	decode(t, a.patchSettings(`{"altSpeed": {"enabled": true, "from": "00:00", "to": "00:00"}}`), &gen.Settings{})
+	if !stats() {
+		t.Error("altSpeedActive = false while the alternative limits apply")
+	}
+	decode(t, a.patchSettings(`{"altSpeed": {"enabled": false}}`), &gen.Settings{})
+	if stats() {
+		t.Error("altSpeedActive = true after the alternative limits are off")
+	}
+}
+
+// stubSettings are the settings of svc, but AltSpeedActive fails with err.
+type stubSettings struct {
+	svc Settings
+	err error
+}
+
+func (s stubSettings) Settings(ctx context.Context) (service.Settings, error) {
+	return s.svc.Settings(ctx)
+}
+
+func (s stubSettings) UpdateSettings(ctx context.Context, p service.SettingsPatch) (service.Settings, error) {
+	return s.svc.UpdateSettings(ctx, p)
+}
+
+func (s stubSettings) AltSpeedActive(context.Context) (bool, error) {
+	return false, s.err
+}
+
+func TestStatsAltSpeedError(t *testing.T) {
+	a := newTorrentAPI(t, 1)
+	h := NewServer(Options{APIKey: testAPIKey, Torrents: a.svc, DownloadRoot: a.svc, Settings: stubSettings{a.svc, service.ErrShuttingDown}}).Handler()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/stats", nil)
+	req.Header.Set("X-API-Key", testAPIKey)
+	if rec := a.c.serve(t, h, req); rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("GET /stats = %d, want 503; body: %s", rec.Code, rec.Body)
+	}
 }
 
 // stubRoot is a download root whose calls fail with err.
@@ -196,7 +251,7 @@ func TestDownloadRootErrors(t *testing.T) {
 		{errors.New("statfs /volume1/downloads: input/output error"), http.StatusInternalServerError, http.StatusInternalServerError},
 	} {
 		t.Run(tc.err.Error(), func(t *testing.T) {
-			h := NewServer(Options{APIKey: testAPIKey, Torrents: a.svc, DownloadRoot: stubRoot{tc.err}}).Handler()
+			h := NewServer(Options{APIKey: testAPIKey, Torrents: a.svc, DownloadRoot: stubRoot{tc.err}, Settings: a.svc}).Handler()
 			for target, want := range map[string]int{"/api/v1/folders": tc.folders, "/api/v1/stats": tc.stats} {
 				req := httptest.NewRequest(http.MethodGet, target, nil)
 				req.Header.Set("X-API-Key", testAPIKey)
@@ -209,7 +264,7 @@ func TestDownloadRootErrors(t *testing.T) {
 	}
 
 	// Unsupported: the space is null.
-	h := NewServer(Options{APIKey: testAPIKey, Torrents: a.svc, DownloadRoot: stubRoot{errors.ErrUnsupported}}).Handler()
+	h := NewServer(Options{APIKey: testAPIKey, Torrents: a.svc, DownloadRoot: stubRoot{errors.ErrUnsupported}, Settings: a.svc}).Handler()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/stats", nil)
 	req.Header.Set("X-API-Key", testAPIKey)
 	var got map[string]any

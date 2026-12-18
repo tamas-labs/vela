@@ -6,6 +6,7 @@ import (
 
 	"github.com/tamas-labs/vela/internal/engine"
 	"github.com/tamas-labs/vela/internal/engine/fake"
+	"github.com/tamas-labs/vela/internal/schedule"
 	"github.com/tamas-labs/vela/internal/service"
 	"github.com/tamas-labs/vela/internal/store"
 )
@@ -22,6 +23,12 @@ func setLimit(t *testing.T, svc *service.Service, n int) {
 	}
 }
 
+// altOff is the AltSpeed of the zero Options: off, on every day, the whole
+// day.
+func altOff() service.AltSpeed {
+	return service.AltSpeed{Days: schedule.AllDays}
+}
+
 // wantSettings checks the settings the service reports.
 func wantSettings(t *testing.T, svc *service.Service, want service.Settings) {
 	t.Helper()
@@ -33,14 +40,14 @@ func wantSettings(t *testing.T, svc *service.Service, want service.Settings) {
 
 func TestSettingsDefaults(t *testing.T) {
 	svc, _ := queueService(t, 4, noPoll)
-	wantSettings(t, svc, service.Settings{MaxActiveDownloads: 4})
+	wantSettings(t, svc, service.Settings{MaxActiveDownloads: 4, AltSpeed: altOff()})
 }
 
 func TestUpdateSettingsEmptyPatch(t *testing.T) {
 	db := newStore(t)
 	svc, _ := newServiceWith(t, fake.New(), db, service.Options{MaxActiveDownloads: 2, PollInterval: noPoll})
 	got, err := svc.UpdateSettings(t.Context(), service.SettingsPatch{})
-	if err != nil || got != (service.Settings{MaxActiveDownloads: 2}) {
+	if err != nil || got != (service.Settings{MaxActiveDownloads: 2, AltSpeed: altOff()}) {
 		t.Fatalf("UpdateSettings({}) = %+v, %v; want the current settings", got, err)
 	}
 	if _, err := db.GetSetting(t.Context(), "MaxActiveDownloads"); !errors.Is(err, store.ErrNotFound) {
@@ -62,7 +69,7 @@ func TestUpdateSettingsInvalid(t *testing.T) {
 		if want := "MaxActiveDownloads: " + serr.Err.Error(); err.Error() != want {
 			t.Errorf("error message = %q, want %q", err, want)
 		}
-		wantSettings(t, svc, service.Settings{MaxActiveDownloads: 2})
+		wantSettings(t, svc, service.Settings{MaxActiveDownloads: 2, AltSpeed: altOff()})
 		if _, err := db.GetSetting(t.Context(), "MaxActiveDownloads"); !errors.Is(err, store.ErrNotFound) {
 			t.Errorf("saved setting after an invalid patch: error = %v, want ErrNotFound", err)
 		}
@@ -86,5 +93,5 @@ func TestUpdateSettingsPersists(t *testing.T) {
 	svc, _ := newServiceWith(t, fake.New(), db, service.Options{MaxActiveDownloads: 3, PollInterval: noPoll})
 	setLimit(t, svc, 3)
 	again, _ := newServiceWith(t, fake.New(), db, service.Options{MaxActiveDownloads: 5, PollInterval: noPoll})
-	wantSettings(t, again, service.Settings{MaxActiveDownloads: 3})
+	wantSettings(t, again, service.Settings{MaxActiveDownloads: 3, AltSpeed: altOff()})
 }

@@ -51,3 +51,23 @@ MaxActiveDownloads: 3
 # and override these. Env: VELA_DOWNLOAD_RATE_LIMIT, VELA_UPLOAD_RATE_LIMIT
 DownloadRateLimit: 0
 UploadRateLimit: 0
+
+# Alternative rate limits, e.g. lower ones in the evening: on the days Days,
+# from From up to To (hh:mm, 24-hour clock), DownloadRateLimit and
+# UploadRateLimit below apply in place of the ones above. A window past
+# midnight (From after To) belongs to the day it starts on; From equal to To
+# is the whole day. Values changed at run time through the API (PATCH
+# /api/v1/settings) are saved in the database and override these.
+# Env: VELA_ALT_SPEED_ENABLED, VELA_ALT_SPEED_DOWNLOAD_RATE_LIMIT,
+# VELA_ALT_SPEED_UPLOAD_RATE_LIMIT, VELA_ALT_SPEED_DAYS (separated by commas,
+# e.g. mon,tue,wed), VELA_ALT_SPEED_FROM, VELA_ALT_SPEED_TO
+AltSpeed:
+  Enabled: false
+  DownloadRateLimit: 0
+  UploadRateLimit: 0
+  Days: [mon, tue, wed, thu, fri]
+  From: "08:00"
+  To: "23:00"
+
+# The time zone of the clock of AltSpeed. Env: VELA_TIME_ZONE
+TimeZone: Europe/Budapest

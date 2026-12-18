@@ -19,6 +19,9 @@ type Settings interface {
 	// UpdateSettings changes the settings the patch sets, all or nothing,
 	// and returns them all. An invalid value is a *service.SettingError.
 	UpdateSettings(ctx context.Context, p service.SettingsPatch) (service.Settings, error)
+	// AltSpeedActive reports whether the alternative rate limits apply now,
+	// for /stats.
+	AltSpeedActive(ctx context.Context) (bool, error)
 }
 
 var _ Settings = (*service.Service)(nil)
@@ -46,6 +49,7 @@ func (s *Server) UpdateSettings(ctx context.Context, req gen.UpdateSettingsReque
 		MaxActiveDownloads: patch.MaxActiveDownloads,
 		DownloadRateLimit:  patch.DownloadRateLimit,
 		UploadRateLimit:    patch.UploadRateLimit,
+		AltSpeed:           altSpeedPatch(patch.AltSpeed),
 	})
 	if err != nil {
 		return nil, err
@@ -53,12 +57,50 @@ func (s *Server) UpdateSettings(ctx context.Context, req gen.UpdateSettingsReque
 	return gen.UpdateSettings200JSONResponse(settingsDTO(st)), nil
 }
 
+// altSpeedPatch returns the change of the alternative rate limits for the
+// service, nil if p is. The service checks the days and the times, so an
+// unknown day is refused with the field's name like any invalid value.
+func altSpeedPatch(p *gen.AltSpeedPatch) *service.AltSpeedPatch {
+	if p == nil {
+		return nil
+	}
+	out := &service.AltSpeedPatch{
+		Enabled:           p.Enabled,
+		DownloadRateLimit: p.DownloadRateLimit,
+		UploadRateLimit:   p.UploadRateLimit,
+		From:              p.From,
+		To:                p.To,
+	}
+	if p.Days != nil {
+		days := make([]string, len(*p.Days))
+		for i, d := range *p.Days {
+			days[i] = string(d)
+		}
+		out.Days = &days
+	}
+	return out
+}
+
 // settingsDTO returns the settings as the API reports them.
 func settingsDTO(st service.Settings) gen.Settings {
+	a := st.AltSpeed
+	names := a.Days.Names()
+	days := make([]gen.Weekday, len(names))
+	for i, n := range names {
+		days[i] = gen.Weekday(n)
+	}
 	return gen.Settings{
 		MaxActiveDownloads: st.MaxActiveDownloads,
 		DownloadRateLimit:  st.DownloadRateLimit,
 		UploadRateLimit:    st.UploadRateLimit,
+		AltSpeed: gen.AltSpeed{
+			Enabled:           a.Enabled,
+			DownloadRateLimit: a.DownloadRateLimit,
+			UploadRateLimit:   a.UploadRateLimit,
+			Days:              days,
+			From:              a.From.String(),
+			To:                a.To.String(),
+		},
 	}
 }
 

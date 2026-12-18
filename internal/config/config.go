@@ -11,8 +11,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
+	_ "time/tzdata" // the zone of TimeZone, where the system has no zone files (DSM)
 
 	"go.yaml.in/yaml/v4"
+
+	"github.com/tamas-labs/vela/internal/schedule"
 )
 
 // Config is the daemon configuration. The YAML keys are the field names;
@@ -49,6 +53,34 @@ type Config struct {
 	// torrents together, in bytes per second; 0 is no limit.
 	DownloadRateLimit int64 `yaml:"DownloadRateLimit"`
 	UploadRateLimit   int64 `yaml:"UploadRateLimit"`
+	// AltSpeed are the rate limits for given days and hours, in place of
+	// DownloadRateLimit and UploadRateLimit.
+	AltSpeed AltSpeed `yaml:"AltSpeed"`
+	// TimeZone is the zone of the clock of AltSpeed, a name of the IANA
+	// time zone database, e.g. Europe/Budapest.
+	TimeZone string `yaml:"TimeZone"`
+}
+
+// AltSpeed are the alternative rate limits: on the days Days, from From
+// up to To, they apply in place of the global ones. A section of Config: its
+// YAML keys are under AltSpeed, and its VELA_ variables start with
+// VELA_ALT_SPEED_.
+type AltSpeed struct {
+	// Enabled turns the alternative rate limits on.
+	Enabled bool `yaml:"Enabled"`
+	// DownloadRateLimit and UploadRateLimit limit the rates of all the
+	// torrents together while they apply, in bytes per second; 0 is no limit.
+	DownloadRateLimit int64 `yaml:"DownloadRateLimit"`
+	UploadRateLimit   int64 `yaml:"UploadRateLimit"`
+	// Days are the days of the week they apply on: mon, tue, wed, thu, fri,
+	// sat, sun; at least one. In a VELA_ variable they are separated by
+	// commas.
+	Days []string `yaml:"Days"`
+	// From and To are the times of day, as hh:mm on a 24-hour clock, that
+	// they apply from and up to. A window past midnight (From after To)
+	// belongs to the day it starts on; From equal to To is the whole day.
+	From string `yaml:"From"`
+	To   string `yaml:"To"`
 }
 
 // Defaults returns the configuration used when neither the file nor the
@@ -65,6 +97,13 @@ func Defaults() Config {
 		MaxConnsPerTorrent: 25,
 		DHT:                true,
 		MaxActiveDownloads: 3,
+
+		AltSpeed: AltSpeed{
+			Days: []string{"mon", "tue", "wed", "thu", "fri"},
+			From: "08:00",
+			To:   "23:00",
+		},
+		TimeZone: "Europe/Budapest",
 	}
 }
 
@@ -72,7 +111,8 @@ func Defaults() Config {
 type LookupEnvFunc func(key string) (string, bool)
 
 // envVar ties an environment variable to the field it overrides. field is a
-// *string, *int, *int64 or *bool.
+// *string, *int, *int64, *bool or *[]string; the last one is read as a list
+// separated by commas.
 type envVar struct {
 	name  string
 	field any
@@ -93,6 +133,13 @@ func envVars(c *Config) []envVar {
 		{"VELA_MAX_ACTIVE_DOWNLOADS", &c.MaxActiveDownloads},
 		{"VELA_DOWNLOAD_RATE_LIMIT", &c.DownloadRateLimit},
 		{"VELA_UPLOAD_RATE_LIMIT", &c.UploadRateLimit},
+		{"VELA_ALT_SPEED_ENABLED", &c.AltSpeed.Enabled},
+		{"VELA_ALT_SPEED_DOWNLOAD_RATE_LIMIT", &c.AltSpeed.DownloadRateLimit},
+		{"VELA_ALT_SPEED_UPLOAD_RATE_LIMIT", &c.AltSpeed.UploadRateLimit},
+		{"VELA_ALT_SPEED_DAYS", &c.AltSpeed.Days},
+		{"VELA_ALT_SPEED_FROM", &c.AltSpeed.From},
+		{"VELA_ALT_SPEED_TO", &c.AltSpeed.To},
+		{"VELA_TIME_ZONE", &c.TimeZone},
 	}
 }
 
@@ -119,6 +166,12 @@ func (v envVar) set(val string) error {
 			return fmt.Errorf("%s %q is not a boolean, want true or false", v.name, val)
 		}
 		*field = b
+	case *[]string:
+		list := strings.Split(val, ",")
+		for i := range list {
+			list[i] = strings.TrimSpace(list[i])
+		}
+		*field = list
 	default:
 		return fmt.Errorf("%s: unsupported field type %T", v.name, v.field)
 	}
@@ -216,7 +269,61 @@ func (c Config) Validate() error {
 	if c.UploadRateLimit < 0 {
 		errs = append(errs, fmt.Errorf("UploadRateLimit %d is invalid, want 0 (no limit) or more", c.UploadRateLimit))
 	}
+	errs = append(errs, c.AltSpeed.validate())
+	if c.TimeZone == "" {
+		errs = append(errs, errors.New("TimeZone is empty, want a zone such as Europe/Budapest"))
+	} else if _, err := time.LoadLocation(c.TimeZone); err != nil {
+		errs = append(errs, fmt.Errorf("TimeZone %q is invalid, want a zone such as Europe/Budapest: %w", c.TimeZone, err))
+	}
 	return errors.Join(errs...)
+}
+
+// validate checks the section, with the field names under AltSpeed.
+func (a AltSpeed) validate() error {
+	var errs []error
+	if a.DownloadRateLimit < 0 {
+		errs = append(errs, fmt.Errorf("AltSpeed.DownloadRateLimit %d is invalid, want 0 (no limit) or more", a.DownloadRateLimit))
+	}
+	if a.UploadRateLimit < 0 {
+		errs = append(errs, fmt.Errorf("AltSpeed.UploadRateLimit %d is invalid, want 0 (no limit) or more", a.UploadRateLimit))
+	}
+	if _, err := schedule.ParseDays(a.Days); err != nil {
+		errs = append(errs, fmt.Errorf("AltSpeed.Days is invalid: %w", err))
+	}
+	if _, err := schedule.ParseTimeOfDay(a.From); err != nil {
+		errs = append(errs, fmt.Errorf("AltSpeed.From is invalid: %w", err))
+	}
+	if _, err := schedule.ParseTimeOfDay(a.To); err != nil {
+		errs = append(errs, fmt.Errorf("AltSpeed.To is invalid: %w", err))
+	}
+	return errors.Join(errs...)
+}
+
+// Window returns the days and the times of day of the section. It expects
+// a validated Config.
+func (a AltSpeed) Window() (schedule.Window, error) {
+	days, err := schedule.ParseDays(a.Days)
+	if err != nil {
+		return schedule.Window{}, fmt.Errorf("AltSpeed.Days: %w", err)
+	}
+	from, err := schedule.ParseTimeOfDay(a.From)
+	if err != nil {
+		return schedule.Window{}, fmt.Errorf("AltSpeed.From: %w", err)
+	}
+	to, err := schedule.ParseTimeOfDay(a.To)
+	if err != nil {
+		return schedule.Window{}, fmt.Errorf("AltSpeed.To: %w", err)
+	}
+	return schedule.Window{Days: days, From: from, To: to}, nil
+}
+
+// Location returns the zone of TimeZone. It expects a validated Config.
+func (c Config) Location() (*time.Location, error) {
+	loc, err := time.LoadLocation(c.TimeZone)
+	if err != nil {
+		return nil, fmt.Errorf("TimeZone %q: %w", c.TimeZone, err)
+	}
+	return loc, nil
 }
 
 func validateListenAddr(addr string) error {
@@ -344,5 +451,14 @@ func (c Config) LogValue() slog.Value {
 		slog.Int("MaxActiveDownloads", c.MaxActiveDownloads),
 		slog.Int64("DownloadRateLimit", c.DownloadRateLimit),
 		slog.Int64("UploadRateLimit", c.UploadRateLimit),
+		slog.Group("AltSpeed",
+			slog.Bool("Enabled", c.AltSpeed.Enabled),
+			slog.Int64("DownloadRateLimit", c.AltSpeed.DownloadRateLimit),
+			slog.Int64("UploadRateLimit", c.AltSpeed.UploadRateLimit),
+			slog.String("Days", strings.Join(c.AltSpeed.Days, ",")),
+			slog.String("From", c.AltSpeed.From),
+			slog.String("To", c.AltSpeed.To),
+		),
+		slog.String("TimeZone", c.TimeZone),
 	)
 }

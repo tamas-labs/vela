@@ -109,6 +109,13 @@ Every field is optional. Order of precedence: built-in defaults < the YAML file 
 | `MaxActiveDownloads` | `VELA_MAX_ACTIVE_DOWNLOADS` | `3` | how many torrents download at once, 1 to 20; the rest wait in a queue, seeding does not count; a limit changed at run time through `PATCH /api/v1/settings` is saved and overrides it |
 | `DownloadRateLimit` | `VELA_DOWNLOAD_RATE_LIMIT` | `0` | download rate of all torrents together, in bytes per second, e.g. `1048576` for 1 MiB/s; `0` is no limit; a limit changed at run time through `PATCH /api/v1/settings` is saved and overrides it |
 | `UploadRateLimit` | `VELA_UPLOAD_RATE_LIMIT` | `0` | upload rate of all torrents together, in bytes per second; `0` is no limit; changed at run time like `DownloadRateLimit` |
+| `AltSpeed.Enabled` | `VELA_ALT_SPEED_ENABLED` | `false` | turns the alternative rate limits on: on the days `AltSpeed.Days`, from `AltSpeed.From` up to `AltSpeed.To`, they apply in place of `DownloadRateLimit` and `UploadRateLimit`; changed at run time like `DownloadRateLimit` |
+| `AltSpeed.DownloadRateLimit` | `VELA_ALT_SPEED_DOWNLOAD_RATE_LIMIT` | `0` | download rate of all torrents together while the alternative limits apply, in bytes per second; `0` is no limit |
+| `AltSpeed.UploadRateLimit` | `VELA_ALT_SPEED_UPLOAD_RATE_LIMIT` | `0` | upload rate of all torrents together while the alternative limits apply, in bytes per second; `0` is no limit |
+| `AltSpeed.Days` | `VELA_ALT_SPEED_DAYS` | `[mon, tue, wed, thu, fri]` | days of the week the alternative limits apply on, at least one; in the variable separated by commas, e.g. `sat,sun` |
+| `AltSpeed.From` | `VELA_ALT_SPEED_FROM` | `08:00` | time of day they apply from, `hh:mm` on a 24-hour clock |
+| `AltSpeed.To` | `VELA_ALT_SPEED_TO` | `23:00` | time of day they apply up to; a window past midnight (`From` after `To`) belongs to the day it starts on, `From` equal to `To` is the whole day |
+| `TimeZone` | `VELA_TIME_ZONE` | `Europe/Budapest` | time zone of the clock of `AltSpeed`; the binary carries the zone database, so it does not depend on the system's |
 
 `DataDir` is created at startup if missing. `DownloadDir` must already exist: on the NAS it is a shared folder, and creating it would hide a missing or unmounted volume by filling the system disk. The daemon does not start unless both are writable. Every download is saved in a directory inside `DownloadDir`; paths leading outside it, through `..` or a symbolic link, are refused. The defaults are the NAS paths; on a development machine point them elsewhere, e.g. `mkdir -p /tmp/vela && VELA_DATA_DIR=./data VELA_DOWNLOAD_DIR=/tmp/vela ./vela`.
 

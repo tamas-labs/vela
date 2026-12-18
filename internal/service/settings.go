@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 
 	"github.com/tamas-labs/vela/internal/engine"
+	"github.com/tamas-labs/vela/internal/schedule"
 	"github.com/tamas-labs/vela/internal/store"
 )
 
@@ -18,11 +20,18 @@ const (
 )
 
 // The store's keys of the settings: the names of the fields of Settings,
-// which are those of the configuration too. The values are text.
+// which are those of the configuration too, those of AltSpeed after a dot.
+// The values are text.
 const (
-	settingMaxActiveDownloads = "MaxActiveDownloads"
-	settingDownloadRateLimit  = "DownloadRateLimit"
-	settingUploadRateLimit    = "UploadRateLimit"
+	settingMaxActiveDownloads        = "MaxActiveDownloads"
+	settingDownloadRateLimit         = "DownloadRateLimit"
+	settingUploadRateLimit           = "UploadRateLimit"
+	settingAltSpeedEnabled           = "AltSpeed.Enabled"
+	settingAltSpeedDownloadRateLimit = "AltSpeed.DownloadRateLimit"
+	settingAltSpeedUploadRateLimit   = "AltSpeed.UploadRateLimit"
+	settingAltSpeedDays              = "AltSpeed.Days"
+	settingAltSpeedFrom              = "AltSpeed.From"
+	settingAltSpeedTo                = "AltSpeed.To"
 )
 
 // Settings are the settings that can be changed at run time. The
@@ -36,6 +45,30 @@ type Settings struct {
 	// torrents together, in bytes per second; 0 is no limit.
 	DownloadRateLimit int64
 	UploadRateLimit   int64
+	// AltSpeed are the rate limits by the time of day, in place of
+	// DownloadRateLimit and UploadRateLimit.
+	AltSpeed AltSpeed
+}
+
+// AltSpeed are the alternative rate limits: while they are enabled, on the
+// days Days from From up to To on the clock of the service's zone, they
+// apply in place of the global ones. A window past midnight (From after To)
+// belongs to the day it starts on; From equal to To is the whole day.
+type AltSpeed struct {
+	Enabled bool
+	// DownloadRateLimit and UploadRateLimit limit the rates of all the
+	// torrents together while they apply, in bytes per second; 0 is no
+	// limit.
+	DownloadRateLimit int64
+	UploadRateLimit   int64
+	// Days are the days of the week they apply on, at least one.
+	Days     schedule.Days
+	From, To schedule.TimeOfDay
+}
+
+// window is the time window of a.
+func (a AltSpeed) window() schedule.Window {
+	return schedule.Window{Days: a.Days, From: a.From, To: a.To}
 }
 
 // SettingsPatch is a change of the settings: a nil field leaves the setting
@@ -44,6 +77,19 @@ type SettingsPatch struct {
 	MaxActiveDownloads *int
 	DownloadRateLimit  *int64
 	UploadRateLimit    *int64
+	AltSpeed           *AltSpeedPatch
+}
+
+// AltSpeedPatch is a change of the alternative rate limits: a nil field
+// leaves the setting as it is. Days are names (mon, tue, wed, thu, fri,
+// sat, sun), From and To times of day as hh:mm; see schedule.ParseDays and
+// schedule.ParseTimeOfDay.
+type AltSpeedPatch struct {
+	Enabled           *bool
+	DownloadRateLimit *int64
+	UploadRateLimit   *int64
+	Days              *[]string
+	From, To          *string
 }
 
 // SettingError is an invalid value of a setting. It matches
@@ -104,12 +150,48 @@ func parseRateLimit(field string) func(string) (int64, error) {
 	}
 }
 
+// parseBool reads a saved true or false.
+func parseBool(value string) (bool, error) {
+	b, err := strconv.ParseBool(value)
+	if err != nil {
+		return false, fmt.Errorf("%q is not true or false", value)
+	}
+	return b, nil
+}
+
+// parseDays reads saved days, their names separated by commas.
+func parseDays(value string) (schedule.Days, error) {
+	return schedule.ParseDays(strings.Split(value, ","))
+}
+
+// checkDays returns a *SettingError if d has no day.
+func checkDays(d schedule.Days) error {
+	if d == 0 {
+		return &SettingError{Field: settingAltSpeedDays, Err: errors.New("no day given, want at least one")}
+	}
+	return nil
+}
+
+// checkTimeOfDay returns a *SettingError for field if t is not a time of
+// day.
+func checkTimeOfDay(field string, t schedule.TimeOfDay) error {
+	if !t.Valid() {
+		return &SettingError{Field: field, Err: fmt.Errorf("%d minutes is not a time of day", t)}
+	}
+	return nil
+}
+
 // validate returns the *SettingError of every invalid setting, joined.
 func (s Settings) validate() error {
 	return errors.Join(
 		checkMaxActiveDownloads(s.MaxActiveDownloads),
 		checkRateLimit(settingDownloadRateLimit, s.DownloadRateLimit),
 		checkRateLimit(settingUploadRateLimit, s.UploadRateLimit),
+		checkRateLimit(settingAltSpeedDownloadRateLimit, s.AltSpeed.DownloadRateLimit),
+		checkRateLimit(settingAltSpeedUploadRateLimit, s.AltSpeed.UploadRateLimit),
+		checkDays(s.AltSpeed.Days),
+		checkTimeOfDay(settingAltSpeedFrom, s.AltSpeed.From),
+		checkTimeOfDay(settingAltSpeedTo, s.AltSpeed.To),
 	)
 }
 
@@ -128,14 +210,25 @@ func (p SettingsPatch) apply(cur Settings) (Settings, map[string]string, error) 
 		next.MaxActiveDownloads = n
 		values[settingMaxActiveDownloads] = strconv.Itoa(n)
 	}
-	for _, f := range []struct {
+	rates := []struct {
 		key   string
 		value *int64
 		field *int64
 	}{
 		{settingDownloadRateLimit, p.DownloadRateLimit, &next.DownloadRateLimit},
 		{settingUploadRateLimit, p.UploadRateLimit, &next.UploadRateLimit},
-	} {
+	}
+	if a := p.AltSpeed; a != nil {
+		rates = append(rates, []struct {
+			key   string
+			value *int64
+			field *int64
+		}{
+			{settingAltSpeedDownloadRateLimit, a.DownloadRateLimit, &next.AltSpeed.DownloadRateLimit},
+			{settingAltSpeedUploadRateLimit, a.UploadRateLimit, &next.AltSpeed.UploadRateLimit},
+		}...)
+	}
+	for _, f := range rates {
 		if f.value == nil {
 			continue
 		}
@@ -145,7 +238,49 @@ func (p SettingsPatch) apply(cur Settings) (Settings, map[string]string, error) 
 		*f.field = *f.value
 		values[f.key] = strconv.FormatInt(*f.value, 10)
 	}
+	if p.AltSpeed != nil {
+		if err := p.AltSpeed.apply(&next.AltSpeed, values); err != nil {
+			return Settings{}, nil, err
+		}
+	}
 	return next, values, nil
+}
+
+// apply sets the fields of a that p sets, but the rate limits, and adds
+// them to values under their keys. It returns a *SettingError for the
+// first invalid value.
+func (p AltSpeedPatch) apply(a *AltSpeed, values map[string]string) error {
+	if p.Enabled != nil {
+		a.Enabled = *p.Enabled
+		values[settingAltSpeedEnabled] = strconv.FormatBool(*p.Enabled)
+	}
+	if p.Days != nil {
+		d, err := schedule.ParseDays(*p.Days)
+		if err != nil {
+			return &SettingError{Field: settingAltSpeedDays, Err: err}
+		}
+		a.Days = d
+		values[settingAltSpeedDays] = d.String()
+	}
+	for _, f := range []struct {
+		key   string
+		value *string
+		field *schedule.TimeOfDay
+	}{
+		{settingAltSpeedFrom, p.From, &a.From},
+		{settingAltSpeedTo, p.To, &a.To},
+	} {
+		if f.value == nil {
+			continue
+		}
+		t, err := schedule.ParseTimeOfDay(*f.value)
+		if err != nil {
+			return &SettingError{Field: f.key, Err: err}
+		}
+		*f.field = t
+		values[f.key] = t.String()
+	}
+	return nil
 }
 
 // loadSettings returns the settings saved in st, with def for those not
@@ -160,6 +295,17 @@ func loadSettings(ctx context.Context, st store.Store, def Settings, logger *slo
 		return Settings{}, err
 	}
 	if err := loadSetting(ctx, st, settingUploadRateLimit, &s.UploadRateLimit, parseRateLimit(settingUploadRateLimit), logger); err != nil {
+		return Settings{}, err
+	}
+	a := &s.AltSpeed
+	if err := errors.Join(
+		loadSetting(ctx, st, settingAltSpeedEnabled, &a.Enabled, parseBool, logger),
+		loadSetting(ctx, st, settingAltSpeedDownloadRateLimit, &a.DownloadRateLimit, parseRateLimit(settingAltSpeedDownloadRateLimit), logger),
+		loadSetting(ctx, st, settingAltSpeedUploadRateLimit, &a.UploadRateLimit, parseRateLimit(settingAltSpeedUploadRateLimit), logger),
+		loadSetting(ctx, st, settingAltSpeedDays, &a.Days, parseDays, logger),
+		loadSetting(ctx, st, settingAltSpeedFrom, &a.From, schedule.ParseTimeOfDay, logger),
+		loadSetting(ctx, st, settingAltSpeedTo, &a.To, schedule.ParseTimeOfDay, logger),
+	); err != nil {
 		return Settings{}, err
 	}
 	return s, nil
@@ -208,9 +354,10 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 //   - raising MaxActiveDownloads starts queued torrents; lowering it stops
 //     no running download, the queue starts no new one until the active ones
 //     drop below the new limit;
-//   - the rate limits are set on the engine. If the engine fails, the new
-//     limits are still saved and reported: the failure is logged, and the
-//     poll loop tries again.
+//   - the rate limits that apply now, the global or the alternative ones,
+//     are set on the engine. If the engine fails, the new limits are still
+//     saved and reported: the failure is logged, and the poll loop tries
+//     again.
 func (s *Service) UpdateSettings(ctx context.Context, p SettingsPatch) (Settings, error) {
 	ctx, end, err := s.begin(ctx)
 	if err != nil {
@@ -242,6 +389,11 @@ func (s *Service) settingsChangedLocked(ctx context.Context, prev Settings) {
 	if s.settings.DownloadRateLimit != prev.DownloadRateLimit || s.settings.UploadRateLimit != prev.UploadRateLimit {
 		s.logger.Info("rate limits changed",
 			"download_rate_limit", s.settings.DownloadRateLimit, "upload_rate_limit", s.settings.UploadRateLimit)
+	}
+	if a := s.settings.AltSpeed; a != prev.AltSpeed {
+		s.logger.Info("alternative rate limits changed", "enabled", a.Enabled,
+			"download_rate_limit", a.DownloadRateLimit, "upload_rate_limit", a.UploadRateLimit,
+			"days", a.Days.String(), "from", a.From.String(), "to", a.To.String())
 	}
 	s.applyRateLimitsLocked(ctx)
 }
