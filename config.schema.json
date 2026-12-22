@@ -142,6 +142,31 @@
       "minimum": 0,
       "default": 0,
       "examples": [0, 1440, 10080]
+    },
+    "WatchFolder": {
+      "description": "The watch folder: a .torrent file copied anywhere under DownloadDir, e.g. over SMB, is added, and the torrent is saved in the folder of the file. A file is processed once, by its info hash: the same torrent under another name is not added again. Values changed at run time through the API (PATCH /api/v1/settings) are saved in the database and override these.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "Enabled": {
+          "description": "Turns the watch folder on. Env: VELA_WATCH_FOLDER_ENABLED.",
+          "type": "boolean",
+          "default": false
+        },
+        "RescanIntervalHours": {
+          "description": "How often, in hours, the whole download root is looked through for the files the watching missed; 0 is never. It is always looked through when the watch folder starts. Env: VELA_WATCH_FOLDER_RESCAN_INTERVAL_HOURS.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 168,
+          "default": 0,
+          "examples": [0, 24]
+        },
+        "ProcessedAction": {
+          "description": "What happens to a processed .torrent file: keep leaves it as it is; rename renames it to .torrent.added, or to .torrent.failed if it is not valid. Env: VELA_WATCH_FOLDER_PROCESSED_ACTION.",
+          "enum": ["keep", "rename"],
+          "default": "keep"
+        }
+      }
     }
   }
 }

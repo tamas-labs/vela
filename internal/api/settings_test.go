@@ -38,6 +38,11 @@ func altOff() gen.AltSpeed {
 	return gen.AltSpeed{Days: []gen.Weekday{gen.Mon, gen.Tue, gen.Wed, gen.Thu, gen.Fri, gen.Sat, gen.Sun}, From: "00:00", To: "00:00"}
 }
 
+// watchOff is the watchFolder of a service with the zero options.
+func watchOff() gen.WatchFolder {
+	return gen.WatchFolder{ProcessedAction: gen.ProcessedActionKeep}
+}
+
 // wantSettingsDTO checks settings the API answered with.
 func wantSettingsDTO(t *testing.T, what string, got, want gen.Settings) {
 	t.Helper()
@@ -48,7 +53,7 @@ func wantSettingsDTO(t *testing.T, what string, got, want gen.Settings) {
 
 func TestGetSettings(t *testing.T) {
 	a := newTorrentAPI(t, 4)
-	wantSettingsDTO(t, "GET /settings", a.settings(), gen.Settings{MaxActiveDownloads: 4, AltSpeed: altOff()})
+	wantSettingsDTO(t, "GET /settings", a.settings(), gen.Settings{MaxActiveDownloads: 4, AltSpeed: altOff(), WatchFolder: watchOff()})
 }
 
 // TestUpdateSettings checks that a raised limit starts a queued torrent at
@@ -68,7 +73,7 @@ func TestUpdateSettings(t *testing.T) {
 
 	var got gen.Settings
 	decode(t, a.patchSettings(`{"maxActiveDownloads": 2}`), &got)
-	wantSettingsDTO(t, "PATCH /settings", got, gen.Settings{MaxActiveDownloads: 2, AltSpeed: altOff()})
+	wantSettingsDTO(t, "PATCH /settings", got, gen.Settings{MaxActiveDownloads: 2, AltSpeed: altOff(), WatchFolder: watchOff()})
 	if got := state(second); got != gen.TorrentStateMetadata {
 		t.Errorf("second torrent after raising the limit is %s, want metadata", got)
 	}
@@ -91,7 +96,7 @@ func TestUpdateRateLimits(t *testing.T) {
 	a := newTorrentAPI(t, 3)
 	var got gen.Settings
 	decode(t, a.patchSettings(`{"downloadRateLimit": 1048576, "uploadRateLimit": 524288}`), &got)
-	wantSettingsDTO(t, "PATCH /settings", got, gen.Settings{MaxActiveDownloads: 3, DownloadRateLimit: 1 << 20, UploadRateLimit: 512 << 10, AltSpeed: altOff()})
+	wantSettingsDTO(t, "PATCH /settings", got, gen.Settings{MaxActiveDownloads: 3, DownloadRateLimit: 1 << 20, UploadRateLimit: 512 << 10, AltSpeed: altOff(), WatchFolder: watchOff()})
 	if got, want := a.eng.RateLimits(), (engine.RateLimits{Download: 1 << 20, Upload: 512 << 10}); got != want {
 		t.Errorf("engine rate limits = %+v, want %+v", got, want)
 	}
@@ -148,7 +153,7 @@ func TestUpdateSettingsInvalid(t *testing.T) {
 			if got := decodeError(t, rec).Message; got != tc.message {
 				t.Errorf("message = %q, want %q", got, tc.message)
 			}
-			wantSettingsDTO(t, "settings after the 400", a.settings(), gen.Settings{MaxActiveDownloads: 3, AltSpeed: altOff()})
+			wantSettingsDTO(t, "settings after the 400", a.settings(), gen.Settings{MaxActiveDownloads: 3, AltSpeed: altOff(), WatchFolder: watchOff()})
 			if got := a.eng.RateLimits(); got != (engine.RateLimits{}) {
 				t.Errorf("engine rate limits after the 400 = %+v, want none", got)
 			}
@@ -217,7 +222,7 @@ func TestUpdateSettingsPersists(t *testing.T) {
 	defer stop()
 	alt := altOff()
 	alt.Days, alt.To = []gen.Weekday{gen.Sat, gen.Sun}, "06:30"
-	wantSettingsDTO(t, "GET /settings after a restart", call(h, http.MethodGet, ""), gen.Settings{MaxActiveDownloads: 7, UploadRateLimit: 1000, AltSpeed: alt})
+	wantSettingsDTO(t, "GET /settings after a restart", call(h, http.MethodGet, ""), gen.Settings{MaxActiveDownloads: 7, UploadRateLimit: 1000, AltSpeed: alt, WatchFolder: watchOff()})
 }
 
 // TestUpdateAltSpeed checks a change of the alternative rate limits: the
@@ -229,7 +234,7 @@ func TestUpdateAltSpeed(t *testing.T) {
 	decode(t, a.patchSettings(`{"downloadRateLimit": 5000, "altSpeed": {"enabled": true, "downloadRateLimit": 1000, "uploadRateLimit": 200, "days": ["fri", "mon"], "from": "22:00", "to": "06:00"}}`), &got)
 	want := gen.Settings{MaxActiveDownloads: 3, DownloadRateLimit: 5000, AltSpeed: gen.AltSpeed{
 		Enabled: true, DownloadRateLimit: 1000, UploadRateLimit: 200, Days: []gen.Weekday{gen.Mon, gen.Fri}, From: "22:00", To: "06:00",
-	}}
+	}, WatchFolder: watchOff()}
 	wantSettingsDTO(t, "PATCH /settings", got, want)
 
 	// Every day, the whole day: the alternative limits apply now.
@@ -255,7 +260,7 @@ func TestUpdateSeedLimits(t *testing.T) {
 	a := newTorrentAPI(t, 3)
 	var got gen.Settings
 	decode(t, a.patchSettings(`{"seedRatioLimit": 1.5, "seedTimeLimitMinutes": 10080}`), &got)
-	want := gen.Settings{MaxActiveDownloads: 3, AltSpeed: altOff(), SeedRatioLimit: 1.5, SeedTimeLimitMinutes: 10080}
+	want := gen.Settings{MaxActiveDownloads: 3, AltSpeed: altOff(), SeedRatioLimit: 1.5, SeedTimeLimitMinutes: 10080, WatchFolder: watchOff()}
 	wantSettingsDTO(t, "PATCH /settings", got, want)
 	wantSettingsDTO(t, "GET /settings", a.settings(), want)
 

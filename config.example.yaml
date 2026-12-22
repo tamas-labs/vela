@@ -81,3 +81,18 @@ TimeZone: Europe/Budapest
 # override these. Env: VELA_SEED_RATIO_LIMIT, VELA_SEED_TIME_LIMIT_MINUTES
 SeedRatioLimit: 0
 SeedTimeLimitMinutes: 0
+
+# Watch folder: a .torrent file copied anywhere under DownloadDir, e.g. over
+# SMB, is added, and the torrent is saved in the folder of the file. Each file
+# is processed once; the same torrent under another name is not added again.
+# RescanIntervalHours (0 to 168, 0 is never) looks through the whole download
+# root for the files the watching missed; it is always looked through when the
+# watch folder starts. ProcessedAction: keep leaves a processed file as it is,
+# rename renames it to .torrent.added (.torrent.failed if it is not valid).
+# Values changed at run time through the API (PATCH /api/v1/settings) are saved
+# in the database and override these. Env: VELA_WATCH_FOLDER_ENABLED,
+# VELA_WATCH_FOLDER_RESCAN_INTERVAL_HOURS, VELA_WATCH_FOLDER_PROCESSED_ACTION
+WatchFolder:
+  Enabled: false
+  RescanIntervalHours: 0
+  ProcessedAction: keep

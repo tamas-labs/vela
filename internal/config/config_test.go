@@ -53,23 +53,28 @@ AltSpeed:
   Days: [sat, sun]
   From: "22:00"
 SeedTimeLimitMinutes: 1440
+WatchFolder:
+  Enabled: true
+  ProcessedAction: rename
 `)
 	got, err := Load(path, env(map[string]string{
-		"VELA_LOG_LEVEL":                   "warn",
-		"VELA_DOWNLOAD_DIR":                "/srv/downloads",
-		"VELA_LOG_FORMAT":                  "", // set but empty: ignored
-		"VELA_UNKNOWN":                     "x",
-		"VELA_PEER_PORT":                   "6881",
-		"VELA_MAX_CONNS_PER_TORRENT":       "10",
-		"VELA_MAX_ACTIVE_DOWNLOADS":        "5",
-		"VELA_UPLOAD_RATE_LIMIT":           "1048576",
-		"VELA_DHT":                         "false",
-		"VELA_API_KEY":                     "env-key-0123456789",
-		"VELA_ALT_SPEED_UPLOAD_RATE_LIMIT": "300",
-		"VELA_ALT_SPEED_DAYS":              "fri, sat",
-		"VELA_ALT_SPEED_TO":                "06:00",
-		"VELA_TIME_ZONE":                   "UTC",
-		"VELA_SEED_RATIO_LIMIT":            "1.5",
+		"VELA_LOG_LEVEL":                          "warn",
+		"VELA_DOWNLOAD_DIR":                       "/srv/downloads",
+		"VELA_LOG_FORMAT":                         "", // set but empty: ignored
+		"VELA_UNKNOWN":                            "x",
+		"VELA_PEER_PORT":                          "6881",
+		"VELA_MAX_CONNS_PER_TORRENT":              "10",
+		"VELA_MAX_ACTIVE_DOWNLOADS":               "5",
+		"VELA_UPLOAD_RATE_LIMIT":                  "1048576",
+		"VELA_DHT":                                "false",
+		"VELA_API_KEY":                            "env-key-0123456789",
+		"VELA_ALT_SPEED_UPLOAD_RATE_LIMIT":        "300",
+		"VELA_ALT_SPEED_DAYS":                     "fri, sat",
+		"VELA_ALT_SPEED_TO":                       "06:00",
+		"VELA_TIME_ZONE":                          "UTC",
+		"VELA_SEED_RATIO_LIMIT":                   "1.5",
+		"VELA_WATCH_FOLDER_RESCAN_INTERVAL_HOURS": "24",
+		"VELA_WATCH_FOLDER_PROCESSED_ACTION":      "keep",
 	}))
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
@@ -100,6 +105,11 @@ SeedTimeLimitMinutes: 1440
 		TimeZone:             "UTC", // env over default
 		SeedRatioLimit:       1.5,   // env over default
 		SeedTimeLimitMinutes: 1440,  // file over default
+		WatchFolder: WatchFolder{
+			Enabled:             true,   // file over default
+			RescanIntervalHours: 24,     // env over default
+			ProcessedAction:     "keep", // env over file
+		},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Load() =\n %+v, want\n %+v", got, want)
@@ -271,6 +281,26 @@ func TestLoadInvalid(t *testing.T) {
 			name:    "SeedTimeLimitMinutes negative",
 			file:    "SeedTimeLimitMinutes: -1\n",
 			wantErr: []string{"SeedTimeLimitMinutes -1 is invalid, want 0 (no limit) or more"},
+		},
+		{
+			name:    "WatchFolder.RescanIntervalHours negative",
+			file:    "WatchFolder:\n  RescanIntervalHours: -1\n",
+			wantErr: []string{"WatchFolder.RescanIntervalHours -1 is invalid, want 0 (never) to 168"},
+		},
+		{
+			name:    "WatchFolder.RescanIntervalHours over a week",
+			env:     map[string]string{"VELA_WATCH_FOLDER_RESCAN_INTERVAL_HOURS": "169"},
+			wantErr: []string{"WatchFolder.RescanIntervalHours 169 is invalid"},
+		},
+		{
+			name:    "WatchFolder.ProcessedAction unknown",
+			env:     map[string]string{"VELA_WATCH_FOLDER_PROCESSED_ACTION": "delete"},
+			wantErr: []string{`WatchFolder.ProcessedAction "delete" is invalid, want keep or rename`},
+		},
+		{
+			name:    "WatchFolder.Enabled not a boolean",
+			env:     map[string]string{"VELA_WATCH_FOLDER_ENABLED": "yes"},
+			wantErr: []string{`VELA_WATCH_FOLDER_ENABLED "yes" is not a boolean`},
 		},
 		{
 			name:    "APIKey too short",
@@ -657,7 +687,7 @@ func TestLogValueSection(t *testing.T) {
 	var buf strings.Builder
 	cfg := Defaults()
 	cfg.NewLogger(&buf).Info("starting", "config", cfg)
-	for _, want := range []string{"config.AltSpeed.Enabled=false", "config.AltSpeed.Days=mon,tue,wed,thu,fri", "config.AltSpeed.From=08:00", "config.TimeZone=Europe/Budapest"} {
+	for _, want := range []string{"config.AltSpeed.Enabled=false", "config.AltSpeed.Days=mon,tue,wed,thu,fri", "config.AltSpeed.From=08:00", "config.TimeZone=Europe/Budapest", "config.WatchFolder.Enabled=false", "config.WatchFolder.RescanIntervalHours=0", "config.WatchFolder.ProcessedAction=keep"} {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("log line %q, want %s", buf.String(), want)
 		}

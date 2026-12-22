@@ -12,13 +12,14 @@ import (
 // errors.Is.
 var (
 	// ErrNotFound means the store has no torrent with the given info hash,
-	// or no setting with the given key.
+	// no setting with the given key, or no watched file with the given path.
 	ErrNotFound = errors.New("not found")
 	// ErrAlreadyExists means a torrent with the same info hash is already
 	// stored.
 	ErrAlreadyExists = errors.New("already exists")
 	// ErrInvalid means the torrent to store is incomplete: it has no info
-	// hash, no time it was added, or neither a magnet link nor metainfo.
+	// hash, no time it was added, or neither a magnet link nor metainfo; or
+	// that a watched file has no path or no time it was processed.
 	ErrInvalid = errors.New("invalid torrent")
 )
 
@@ -155,4 +156,43 @@ type Store interface {
 	// SetSettings sets the values of several settings, replacing the earlier
 	// ones, in one transaction: either all of them are saved or none is.
 	SetSettings(ctx context.Context, values map[string]string) error
+}
+
+// WatchFile is what the store keeps of a .torrent file the watch folder
+// processed.
+type WatchFile struct {
+	// Path is the file relative to the download root, slash-separated.
+	Path string
+	// Size and ModTime are those of the file when it was processed; a file
+	// is processed again only if either changes.
+	Size    int64
+	ModTime time.Time
+	// InfoHash is the torrent of the file; zero if the file is not a valid
+	// .torrent file.
+	InfoHash engine.InfoHash
+	// Result is what processing the file did, e.g. added.
+	Result string
+	// ProcessedAt is when the file was processed, in UTC.
+	ProcessedAt time.Time
+}
+
+// WatchFiles keeps the files the watch folder processed. Implementations are
+// safe for concurrent use.
+type WatchFiles interface {
+	// GetWatchFile returns the file at path, or ErrNotFound if it was
+	// never processed.
+	GetWatchFile(ctx context.Context, path string) (WatchFile, error)
+
+	// PutWatchFile stores f, replacing the one at the same path. It returns
+	// ErrInvalid if f has no Path or no ProcessedAt.
+	PutWatchFile(ctx context.Context, f WatchFile) error
+
+	// WatchFilePaths returns up to limit paths of the stored files, in
+	// ascending byte order, those after after only: the next page starts
+	// after the last path of the previous one.
+	WatchFilePaths(ctx context.Context, after string, limit int) ([]string, error)
+
+	// DeleteWatchFile removes the file at path; a path not stored is not an
+	// error.
+	DeleteWatchFile(ctx context.Context, path string) error
 }

@@ -1,4 +1,8 @@
-package fake
+// Package torrentmeta reads magnet links and .torrent files without a torrent
+// client: the info hash, the name and the files. The engines share it, and
+// so does the watch folder, so none of them depends on another engine's
+// library for it.
+package torrentmeta
 
 import (
 	"bytes"
@@ -12,9 +16,10 @@ import (
 	"github.com/tamas-labs/vela/internal/engine"
 )
 
-// parseMagnet returns the info hash and the display name of a magnet link.
-// It accepts the urn:btih form with a hexadecimal or base32 hash.
-func parseMagnet(magnet string) (engine.InfoHash, string, error) {
+// ParseMagnet returns the info hash and the display name of a magnet link.
+// It accepts the urn:btih form with a hexadecimal or base32 hash. Every
+// error matches engine.ErrInvalidInput.
+func ParseMagnet(magnet string) (engine.InfoHash, string, error) {
 	invalid := func(reason string) (engine.InfoHash, string, error) {
 		return engine.InfoHash{}, "", fmt.Errorf("%w: magnet link: %s", engine.ErrInvalidInput, reason)
 	}
@@ -61,28 +66,34 @@ func parseBTIH(s string) (engine.InfoHash, error) {
 	}
 }
 
-// metainfo is what the fake needs from a .torrent file.
-type metainfo struct {
-	hash  engine.InfoHash
-	name  string
-	size  int64
-	files []file
+// MetaInfo is what a .torrent file tells of its torrent.
+type MetaInfo struct {
+	// InfoHash is the SHA-1 of the raw info dictionary.
+	InfoHash engine.InfoHash
+	// Name is the name of the torrent: the file of a single-file torrent,
+	// the directory of a multi-file one.
+	Name string
+	// Size is the length of the single file, or the sum of the lengths of
+	// the files, padding files included.
+	Size int64
+	// Files are the files in the order of the info dictionary; a
+	// single-file torrent has one.
+	Files []File
 }
 
-// file is a file of a torrent: its path under the save path, starting with
+// File is a file of a torrent: its path under the save path, starting with
 // the torrent's name, and its length. A padding file (BEP 47) only fills the
-// space up to the next piece; it is never shown.
-type file struct {
-	path    []string
-	length  int64
-	padding bool
+// space up to the next piece; the engines do not show it.
+type File struct {
+	Path    []string
+	Length  int64
+	Padding bool
 }
 
-// parseTorrent reads a .torrent file: the info hash is the SHA-1 of the raw
-// info dictionary; the size is its length or the sum of its files' lengths.
-func parseTorrent(data []byte) (metainfo, error) {
-	invalid := func(reason string) (metainfo, error) {
-		return metainfo{}, fmt.Errorf("%w: .torrent file: %s", engine.ErrInvalidInput, reason)
+// Parse reads a .torrent file. Every error matches engine.ErrInvalidInput.
+func Parse(data []byte) (MetaInfo, error) {
+	invalid := func(reason string) (MetaInfo, error) {
+		return MetaInfo{}, fmt.Errorf("%w: .torrent file: %s", engine.ErrInvalidInput, reason)
 	}
 
 	d := &decoder{data: data}
@@ -131,25 +142,25 @@ func parseTorrent(data []byte) (metainfo, error) {
 	}
 	var size int64
 	for _, f := range files {
-		size += f.length
+		size += f.Length
 	}
-	return metainfo{hash: sha1.Sum(rawInfo), name: name, size: size, files: files}, nil
+	return MetaInfo{InfoHash: sha1.Sum(rawInfo), Name: name, Size: size, Files: files}, nil
 }
 
 // infoFiles returns the one file of a single-file torrent or the files of a
 // multi-file one.
-func infoFiles(name string, info map[string]any) ([]file, error) {
+func infoFiles(name string, info map[string]any) ([]File, error) {
 	if length, ok := info["length"].(int64); ok {
 		if length < 0 {
 			return nil, fmt.Errorf("negative length")
 		}
-		return []file{{path: []string{name}, length: length}}, nil
+		return []File{{Path: []string{name}, Length: length}}, nil
 	}
 	list, ok := info["files"].([]any)
 	if !ok || len(list) == 0 {
 		return nil, fmt.Errorf("neither length nor files")
 	}
-	files := make([]file, 0, len(list))
+	files := make([]File, 0, len(list))
 	for _, f := range list {
 		dict, _ := f.(map[string]any)
 		length, ok := dict["length"].(int64)
@@ -166,7 +177,7 @@ func infoFiles(name string, info map[string]any) ([]file, error) {
 			path = append(path, s)
 		}
 		attr, _ := dict["attr"].(string)
-		files = append(files, file{path: path, length: length, padding: strings.ContainsRune(attr, 'p')})
+		files = append(files, File{Path: path, Length: length, Padding: strings.ContainsRune(attr, 'p')})
 	}
 	return files, nil
 }

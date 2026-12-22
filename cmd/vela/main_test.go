@@ -605,16 +605,17 @@ func (p *httpPart) Close() error {
 	return nil
 }
 
-// newParts returns an HTTP server, a service, a torrent client and a database
-// that record the order they are closed in.
-func newParts() (srv *httpPart, svc servicePart, eng, db *part, order func() []string) {
+// newParts returns an HTTP server, a watch folder, a service, a torrent
+// client and a database that record the order they are closed in.
+func newParts() (srv *httpPart, wat, svc servicePart, eng, db *part, order func() []string) {
 	var mu sync.Mutex
 	var closed []string
 	srv = &httpPart{part: &part{name: "http server", order: &closed, mu: &mu}}
+	wat = servicePart{&part{name: "watch folder", order: &closed, mu: &mu}}
 	svc = servicePart{&part{name: "service", order: &closed, mu: &mu}}
 	eng = &part{name: "torrent client", order: &closed, mu: &mu}
 	db = &part{name: "database", order: &closed, mu: &mu}
-	return srv, svc, eng, db, func() []string {
+	return srv, wat, svc, eng, db, func() []string {
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Clone(closed)
@@ -622,13 +623,16 @@ func newParts() (srv *httpPart, svc servicePart, eng, db *part, order func() []s
 }
 
 func TestShutdownOrder(t *testing.T) {
-	srv, svc, eng, db, order := newParts()
+	srv, wat, svc, eng, db, order := newParts()
 	var log bytes.Buffer
-	if err := shutdown(srv, svc, eng, db, slog.New(slog.NewTextHandler(&log, nil)), time.Minute, time.Hour); err != nil {
+	if err := shutdown(srv, wat, svc, eng, db, slog.New(slog.NewTextHandler(&log, nil)), time.Minute, time.Hour); err != nil {
 		t.Fatalf("shutdown() error = %v", err)
 	}
-	if got, want := strings.Join(order(), ","), "http server,service,torrent client,database"; got != want {
+	if got, want := strings.Join(order(), ","), "http server,watch folder,service,torrent client,database"; got != want {
 		t.Errorf("closed %s, want %s", got, want)
+	}
+	if wat.deadline <= 59*time.Second || wat.deadline > time.Minute {
+		t.Errorf("the watch folder got %v to close, want what is left of the drain time, about 1m", wat.deadline)
 	}
 	if srv.deadline <= 59*time.Second || srv.deadline > time.Minute {
 		t.Errorf("the HTTP server got %v to shut down, want the drain time, 1m", srv.deadline)
@@ -645,14 +649,14 @@ func TestShutdownOrder(t *testing.T) {
 // have their connections closed, and that the service is closed after them
 // with the time left, none.
 func TestShutdownDrainTimeout(t *testing.T) {
-	srv, svc, eng, db, order := newParts()
+	srv, wat, svc, eng, db, order := newParts()
 	srv.hang = true
 	var log bytes.Buffer
 	const drain = 50 * time.Millisecond
-	if err := shutdown(srv, svc, eng, db, slog.New(slog.NewTextHandler(&log, nil)), drain, time.Hour); err != nil {
+	if err := shutdown(srv, wat, svc, eng, db, slog.New(slog.NewTextHandler(&log, nil)), drain, time.Hour); err != nil {
 		t.Fatalf("shutdown() error = %v", err)
 	}
-	if got, want := strings.Join(order(), ","), "http server,http close,service,torrent client,database"; got != want {
+	if got, want := strings.Join(order(), ","), "http server,http close,watch folder,service,torrent client,database"; got != want {
 		t.Errorf("closed %s, want %s", got, want)
 	}
 	if svc.deadline > 0 {
@@ -664,7 +668,7 @@ func TestShutdownDrainTimeout(t *testing.T) {
 }
 
 func TestShutdownTimeout(t *testing.T) {
-	srv, svc, eng, db, order := newParts()
+	srv, wat, svc, eng, db, order := newParts()
 	// The torrent client does not return: the shutdown gives up on it.
 	eng.release = make(chan struct{})
 	t.Cleanup(func() { close(eng.release) })
@@ -672,14 +676,14 @@ func TestShutdownTimeout(t *testing.T) {
 
 	const limit = 100 * time.Millisecond
 	start := time.Now()
-	err := shutdown(srv, svc, eng, db, slog.New(slog.NewTextHandler(&log, nil)), time.Minute, limit)
+	err := shutdown(srv, wat, svc, eng, db, slog.New(slog.NewTextHandler(&log, nil)), time.Minute, limit)
 	if elapsed := time.Since(start); elapsed < limit || elapsed > 2*time.Second {
 		t.Errorf("shutdown took %v, want a little over %v", elapsed, limit)
 	}
 	if want := "shutdown did not finish within 100ms, still stopping the torrent client"; err == nil || err.Error() != want {
 		t.Fatalf("shutdown() error = %v, want %q", err, want)
 	}
-	if got, want := strings.Join(order(), ","), "http server,service,torrent client"; got != want {
+	if got, want := strings.Join(order(), ","), "http server,watch folder,service,torrent client"; got != want {
 		t.Errorf("closed %s, want %s", got, want)
 	}
 	if got, want := strings.Join(messages(log.String()), ","), "stopping"; got != want {
@@ -690,9 +694,9 @@ func TestShutdownTimeout(t *testing.T) {
 // TestShutdownHTTPTimeout checks that a hanging HTTP shutdown is named in the
 // error.
 func TestShutdownHTTPTimeout(t *testing.T) {
-	srv, svc, eng, db, _ := newParts()
+	srv, wat, svc, eng, db, _ := newParts()
 	srv.hang = true
-	err := shutdown(srv, svc, eng, db, slog.New(slog.DiscardHandler), time.Hour, 50*time.Millisecond)
+	err := shutdown(srv, wat, svc, eng, db, slog.New(slog.DiscardHandler), time.Hour, 50*time.Millisecond)
 	if want := "shutdown did not finish within 50ms, still stopping the http server"; err == nil || err.Error() != want {
 		t.Fatalf("shutdown() error = %v, want %q", err, want)
 	}
@@ -735,10 +739,10 @@ func TestShutdownLetsRequestFinish(t *testing.T) {
 	}()
 	<-inHandler
 
-	_, svc, eng, db, order := newParts()
+	_, wat, svc, eng, db, order := newParts()
 	stopped := make(chan error, 1)
 	go func() {
-		stopped <- shutdown(srv, svc, eng, db, slog.New(slog.DiscardHandler), 10*time.Second, time.Minute)
+		stopped <- shutdown(srv, wat, svc, eng, db, slog.New(slog.DiscardHandler), 10*time.Second, time.Minute)
 	}()
 
 	// The listener closes at once; the running request holds the shutdown.
@@ -760,7 +764,7 @@ func TestShutdownLetsRequestFinish(t *testing.T) {
 	if err := <-stopped; err != nil {
 		t.Fatalf("shutdown() error = %v", err)
 	}
-	if got, want := strings.Join(order(), ","), "service,torrent client,database"; got != want {
+	if got, want := strings.Join(order(), ","), "watch folder,service,torrent client,database"; got != want {
 		t.Errorf("closed %s, want %s", got, want)
 	}
 }

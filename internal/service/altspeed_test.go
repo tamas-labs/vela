@@ -195,7 +195,7 @@ func TestAltSpeedPersists(t *testing.T) {
 	again, _ := newServiceWith(t, newLimitEngine(t), db, service.Options{MaxActiveDownloads: 1, AltSpeed: configured, PollInterval: noPoll})
 	want := configured
 	want.From, want.UploadRateLimit = 22*60, 7
-	wantSettings(t, again, service.Settings{MaxActiveDownloads: 1, AltSpeed: want})
+	wantSettings(t, again, service.Settings{MaxActiveDownloads: 1, AltSpeed: want, WatchFolder: watchOff()})
 }
 
 // TestInvalidSavedAltSpeedIgnored checks that an invalid saved value is
@@ -219,7 +219,7 @@ func TestInvalidSavedAltSpeedIgnored(t *testing.T) {
 			svc, _ := newServiceWith(t, newLimitEngine(t), db, service.Options{
 				MaxActiveDownloads: 1, AltSpeed: configured, PollInterval: noPoll, Logger: slog.New(slog.NewTextHandler(&logs, nil)),
 			})
-			wantSettings(t, svc, service.Settings{MaxActiveDownloads: 1, AltSpeed: configured})
+			wantSettings(t, svc, service.Settings{MaxActiveDownloads: 1, AltSpeed: configured, WatchFolder: watchOff()})
 			if !strings.Contains(logs.String(), "saved setting is invalid") || !strings.Contains(logs.String(), key) {
 				t.Errorf("log %q, want the invalid %s", logs.String(), key)
 			}
@@ -260,7 +260,7 @@ func TestUpdateAltSpeedInvalid(t *testing.T) {
 			if !strings.HasPrefix(err.Error(), tt.field+": ") || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("error = %q, want %s: ...%s", err, tt.field, tt.want)
 			}
-			wantSettings(t, svc, service.Settings{MaxActiveDownloads: 1, AltSpeed: altOff()})
+			wantSettings(t, svc, service.Settings{MaxActiveDownloads: 1, AltSpeed: altOff(), WatchFolder: watchOff()})
 			if _, err := db.GetSetting(t.Context(), "AltSpeed.Enabled"); !errors.Is(err, store.ErrNotFound) {
 				t.Errorf("saved AltSpeed.Enabled: error = %v, want ErrNotFound", err)
 			}
