@@ -28,13 +28,15 @@ DS218play: arm64 (Realtek RTD1296), **1 GB RAM**, DSM 7.4.1, native binary (no D
 cmd/vela            entry point: config, logging, signal handling, wiring
 internal/api        HTTP handlers, middleware, DTOs (net/http, no framework)
 internal/service    business logic: add, pause, resume, remove, limits
+internal/watch      the watch folder: adds the .torrent files copied under the download root, through the service
+internal/schedule   a weekly time window (days and hh:mm), used by config and service
 internal/engine     anacrolix/torrent wrapper behind the Engine interface
 internal/store      own state (SQLite via modernc.org/sqlite)
 internal/config     defaults < YAML file < VELA_ env vars
 api/openapi.yaml    the API contract
 ```
 
-Dependencies point one way: `api` → `service` → `engine` / `store`. The service reaches the torrent client only through the `Engine` interface, so it and the API can be tested without a real torrent. Lower layers never import higher ones.
+Dependencies point one way: `api` → `watch` → `service` → `engine` / `store`; `api` also calls `service` directly, and `schedule` imports nothing of ours. The service reaches the torrent client only through the `Engine` interface, so it and the API can be tested without a real torrent. Lower layers never import higher ones.
 
 ## Commands
 
