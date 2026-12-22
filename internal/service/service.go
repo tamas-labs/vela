@@ -59,6 +59,10 @@ type Options struct {
 	// in the store by UpdateSettings override these. An empty
 	// ProcessedAction is ProcessedKeep.
 	WatchFolder WatchFolder
+	// AutoRedownloadMissing downloads the missing files of a completed
+	// torrent again on its own; see Service. A value saved in the store by
+	// UpdateSettings overrides it.
+	AutoRedownloadMissing bool
 	// PollInterval is how often the service looks for what the engine does
 	// not announce: downloads that finished or failed, to start the next one,
 	// and the metadata of magnet links, to save it. Each round also checks
@@ -89,6 +93,17 @@ type Options struct {
 // The seed limits pause a seeding torrent that has seeded enough (see
 // Settings); they are checked once a minute, with the save. Resume exempts
 // such a torrent from them for good.
+//
+// With AutoRedownloadMissing on, the selected files of the completed
+// torrents are checked after New has restored the torrents, every hour, and
+// at once when UpdateSettings turns it on: whether each is there with its
+// full size; the files are not read. A torrent with a missing file is
+// downloaded again by Redownload, through the queue. If the download root is
+// missing or cannot be read, or files are missing from more than half of at
+// least 3 checked torrents, it is likely a volume that is not mounted:
+// nothing is downloaded again, and a warning is logged. One check runs at a
+// time, in a goroutine of its own, without holding the locks during its file
+// system calls; Close stops it.
 type Service struct {
 	eng    engine.Engine
 	store  store.Store
@@ -97,8 +112,11 @@ type Service struct {
 	loc    *time.Location // the zone of the clock of AltSpeed
 	logger *slog.Logger
 
-	stop chan struct{} // closed by Close to stop the poll loop
+	stop chan struct{} // closed by Close to stop the poll loop and the check of missing files
 	done chan struct{} // closed when the poll loop has returned
+	// missingDone is closed when the loop of the check of missing files has
+	// returned.
+	missingDone chan struct{}
 
 	// opsMu guards the fields below: the operations running, so Close can
 	// wait for them.
@@ -141,6 +159,11 @@ type Service struct {
 	// altActive is whether the alternative rate limits apply, as last
 	// decided under opMu; AltSpeedActive reads it without a lock.
 	altActive atomic.Bool
+	// autoRedownload is whether AutoRedownloadMissing is on, which the loop
+	// of the check of missing files reads without a lock; set under mu.
+	autoRedownload atomic.Bool
+	// checkNow asks that loop for a check at once; it holds one request.
+	checkNow chan struct{}
 }
 
 // lock takes opMu and mu, for an operation that changes torrents; unlock
@@ -259,6 +282,8 @@ func New(ctx context.Context, eng engine.Engine, st store.Store, opts Options) (
 		SeedRatioLimit:       opts.SeedRatioLimit,
 		SeedTimeLimitMinutes: opts.SeedTimeLimitMinutes,
 		WatchFolder:          opts.WatchFolder,
+
+		AutoRedownloadMissing: opts.AutoRedownloadMissing,
 	}
 	if err := def.validate(); err != nil {
 		return nil, fmt.Errorf("options: %w", err)
@@ -285,18 +310,22 @@ func New(ctx context.Context, eng engine.Engine, st store.Store, opts Options) (
 		return nil, fmt.Errorf("open download root: %w", err)
 	}
 	s := &Service{
-		eng:      eng,
-		store:    st,
-		dir:      dir,
-		root:     root,
-		loc:      opts.Location,
-		logger:   opts.Logger,
-		stop:     make(chan struct{}),
-		done:     make(chan struct{}),
-		drained:  make(chan struct{}),
+		eng:     eng,
+		store:   st,
+		dir:     dir,
+		root:    root,
+		loc:     opts.Location,
+		logger:  opts.Logger,
+		stop:    make(chan struct{}),
+		done:    make(chan struct{}),
+		drained: make(chan struct{}),
+
 		torrents: make(map[engine.InfoHash]*entry),
 		settings: settings,
 		changed:  make(chan struct{}),
+
+		missingDone: make(chan struct{}),
+		checkNow:    make(chan struct{}, 1),
 	}
 	// Close cancels abort; ctx only bounds New.
 	s.abort, s.cancelAbort = context.WithCancel(context.Background())
@@ -306,7 +335,9 @@ func New(ctx context.Context, eng engine.Engine, st store.Store, opts Options) (
 		s.cancelAbort()
 		return nil, errors.Join(err, s.closeRoot())
 	}
+	s.autoRedownload.Store(settings.AutoRedownloadMissing)
 	go s.poll(opts.PollInterval)
+	go s.checkMissingLoop()
 	return s, nil
 }
 

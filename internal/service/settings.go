@@ -46,6 +46,7 @@ const (
 	settingWatchFolderEnabled        = "WatchFolder.Enabled"
 	settingWatchFolderRescanInterval = "WatchFolder.RescanIntervalHours"
 	settingWatchFolderAction         = "WatchFolder.ProcessedAction"
+	settingAutoRedownloadMissing     = "AutoRedownloadMissing"
 )
 
 // Settings are the settings that can be changed at run time. The
@@ -71,6 +72,9 @@ type Settings struct {
 	// WatchFolder are the settings of the watch folder, which the watch
 	// package acts on.
 	WatchFolder WatchFolder
+	// AutoRedownloadMissing downloads the missing files of a completed
+	// torrent again on its own; see Service.
+	AutoRedownloadMissing bool
 }
 
 // WatchFolder are the settings of the watch folder: while it is enabled,
@@ -130,6 +134,8 @@ type SettingsPatch struct {
 	SeedRatioLimit       *float64
 	SeedTimeLimitMinutes *int
 	WatchFolder          *WatchFolderPatch
+	// AutoRedownloadMissing turns the download of missing files on or off.
+	AutoRedownloadMissing *bool
 }
 
 // WatchFolderPatch is a change of the settings of the watch folder: a nil
@@ -404,6 +410,10 @@ func (p SettingsPatch) apply(cur Settings) (Settings, map[string]string, error) 
 			return Settings{}, nil, err
 		}
 	}
+	if p.AutoRedownloadMissing != nil {
+		next.AutoRedownloadMissing = *p.AutoRedownloadMissing
+		values[settingAutoRedownloadMissing] = strconv.FormatBool(*p.AutoRedownloadMissing)
+	}
 	return next, values, nil
 }
 
@@ -497,6 +507,7 @@ func loadSettings(ctx context.Context, st store.Store, def Settings, logger *slo
 		loadSetting(ctx, st, settingWatchFolderEnabled, &s.WatchFolder.Enabled, parseBool, logger),
 		loadSetting(ctx, st, settingWatchFolderRescanInterval, &s.WatchFolder.RescanIntervalHours, parseRescanInterval, logger),
 		loadSetting(ctx, st, settingWatchFolderAction, &s.WatchFolder.ProcessedAction, parseProcessedAction, logger),
+		loadSetting(ctx, st, settingAutoRedownloadMissing, &s.AutoRedownloadMissing, parseBool, logger),
 	); err != nil {
 		return Settings{}, err
 	}
@@ -552,6 +563,8 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 //     again;
 //   - lowered seed limits pause the seeding torrents that reached them at
 //     once; raised or turned off, they restart none that a limit paused;
+//   - turning AutoRedownloadMissing on checks the files of the completed
+//     torrents at once, in the background;
 //   - the channel of SettingsChanged is closed, so the watch folder reads
 //     its settings again.
 func (s *Service) UpdateSettings(ctx context.Context, p SettingsPatch) (Settings, error) {
@@ -612,4 +625,8 @@ func (s *Service) settingsChangedLocked(ctx context.Context, prev Settings) {
 		s.logger.Info("watch folder settings changed", "enabled", w.Enabled,
 			"rescan_interval_hours", w.RescanIntervalHours, "processed_action", string(w.ProcessedAction))
 	}
+	if on := s.settings.AutoRedownloadMissing; on != prev.AutoRedownloadMissing {
+		s.logger.Info("download of missing files changed", "auto_redownload_missing", on)
+	}
+	s.autoRedownloadChangedLocked(prev.AutoRedownloadMissing)
 }

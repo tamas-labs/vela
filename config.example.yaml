@@ -96,3 +96,14 @@ WatchFolder:
   Enabled: false
   RescanIntervalHours: 0
   ProcessedAction: keep
+
+# Download the missing files of a completed torrent again on its own: the
+# selected files of the completed torrents are checked at startup and every
+# hour, without reading them. If the download root is missing, or files are
+# missing from more than half of at least 3 torrents, nothing is downloaded
+# again and a warning is logged: the volume is probably not mounted. Off, a
+# completed torrent whose files are gone stays in error until
+# POST /api/v1/torrents/{id}/redownload. A value changed at run time through
+# the API (PATCH /api/v1/settings) is saved in the database and overrides this.
+# Env: VELA_AUTO_REDOWNLOAD_MISSING
+AutoRedownloadMissing: false

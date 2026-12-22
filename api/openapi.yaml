@@ -1065,7 +1065,7 @@ components:
     Settings:
       type: object
       description: The settings that can be changed at run time.
-      required: [maxActiveDownloads, downloadRateLimit, uploadRateLimit, altSpeed, seedRatioLimit, seedTimeLimitMinutes, watchFolder]
+      required: [maxActiveDownloads, downloadRateLimit, uploadRateLimit, altSpeed, seedRatioLimit, seedTimeLimitMinutes, watchFolder, autoRedownloadMissing]
       properties:
         maxActiveDownloads:
           type: integer
@@ -1112,6 +1112,21 @@ components:
             `seedRatioLimit` does.
         watchFolder:
           $ref: "#/components/schemas/WatchFolder"
+        autoRedownloadMissing:
+          type: boolean
+          description: |
+            Downloads the missing files of a completed torrent again on its
+            own, as `POST /api/v1/torrents/{id}/redownload` does. While it is
+            on, the selected files of the completed torrents are checked at
+            startup, every hour and at once when it is turned on: whether each
+            is there with its full size; the files are not read. A torrent
+            with a missing file is downloaded again through the queue, and a
+            paused one stays paused. If the download root is missing or cannot
+            be read, or files are missing from more than half of at least 3
+            checked torrents, it is likely a volume that is not mounted:
+            nothing is downloaded again, the daemon logs a warning, and the
+            next check decides anew. While it is off, a completed torrent
+            whose files are missing at startup stays in `error`.
       example:
         maxActiveDownloads: 3
         downloadRateLimit: 0
@@ -1129,6 +1144,7 @@ components:
           enabled: true
           rescanIntervalHours: 24
           processedAction: keep
+        autoRedownloadMissing: false
 
     WatchFolder:
       type: object
@@ -1340,6 +1356,8 @@ components:
           minimum: 0
         watchFolder:
           $ref: "#/components/schemas/WatchFolderPatch"
+        autoRedownloadMissing:
+          type: boolean
       example:
         downloadRateLimit: 1048576
         altSpeed:

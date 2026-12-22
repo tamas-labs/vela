@@ -167,6 +167,11 @@
           "default": "keep"
         }
       }
+    },
+    "AutoRedownloadMissing": {
+      "description": "Downloads the missing files of a completed torrent again on its own. The selected files of the completed torrents are checked at startup and every hour, whether each is there with its full size; a torrent with a missing file is downloaded again through the queue. If the download root is missing or cannot be read, or files are missing from more than half of at least 3 checked torrents, nothing is downloaded again and a warning is logged: it is likely a volume that is not mounted. Off, a completed torrent whose files are missing at startup stays in error. A value changed at run time through the API (PATCH /api/v1/settings) is saved in the database and overrides this. Env: VELA_AUTO_REDOWNLOAD_MISSING.",
+      "type": "boolean",
+      "default": false
     }
   }
 }

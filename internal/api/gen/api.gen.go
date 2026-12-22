@@ -386,7 +386,7 @@ type ProcessedAction string
 
 // Settings The settings that can be changed at run time.
 //
-// Example: {"altSpeed":{"days":["mon","tue","wed","thu","fri"],"downloadRateLimit":1048576,"enabled":true,"from":"08:00","to":"23:00","uploadRateLimit":131072},"downloadRateLimit":0,"maxActiveDownloads":3,"seedRatioLimit":2,"seedTimeLimitMinutes":0,"uploadRateLimit":524288,"watchFolder":{"enabled":true,"processedAction":"keep","rescanIntervalHours":24}}
+// Example: {"altSpeed":{"days":["mon","tue","wed","thu","fri"],"downloadRateLimit":1048576,"enabled":true,"from":"08:00","to":"23:00","uploadRateLimit":131072},"autoRedownloadMissing":false,"downloadRateLimit":0,"maxActiveDownloads":3,"seedRatioLimit":2,"seedTimeLimitMinutes":0,"uploadRateLimit":524288,"watchFolder":{"enabled":true,"processedAction":"keep","rescanIntervalHours":24}}
 type Settings struct {
 	// AltSpeed The alternative rate limits: while they are enabled, on the days
 	// `days` from `from` up to `to`, they apply in place of
@@ -397,6 +397,20 @@ type Settings struct {
 	// to `to` is the whole day. A change applies at once; otherwise the
 	// daemon checks every second whether they apply.
 	AltSpeed AltSpeed `json:"altSpeed"`
+
+	// AutoRedownloadMissing Downloads the missing files of a completed torrent again on its
+	// own, as `POST /api/v1/torrents/{id}/redownload` does. While it is
+	// on, the selected files of the completed torrents are checked at
+	// startup, every hour and at once when it is turned on: whether each
+	// is there with its full size; the files are not read. A torrent
+	// with a missing file is downloaded again through the queue, and a
+	// paused one stays paused. If the download root is missing or cannot
+	// be read, or files are missing from more than half of at least 3
+	// checked torrents, it is likely a volume that is not mounted:
+	// nothing is downloaded again, the daemon logs a warning, and the
+	// next check decides anew. While it is off, a completed torrent
+	// whose files are missing at startup stays in `error`.
+	AutoRedownloadMissing bool `json:"autoRedownloadMissing"`
 
 	// DownloadRateLimit The download rate of all torrents together, in bytes per second;
 	// 0 is no limit. A change applies to the running downloads too.
@@ -445,12 +459,13 @@ type Settings struct {
 // Example: {"altSpeed":{"enabled":true,"from":"22:00"},"downloadRateLimit":1048576}
 type SettingsPatch struct {
 	// AltSpeed The fields of `AltSpeed` to change; a field left out stays as it is.
-	AltSpeed             *AltSpeedPatch `json:"altSpeed,omitempty"`
-	DownloadRateLimit    *int64         `json:"downloadRateLimit,omitempty"`
-	MaxActiveDownloads   *int           `json:"maxActiveDownloads,omitempty"`
-	SeedRatioLimit       *float64       `json:"seedRatioLimit,omitempty"`
-	SeedTimeLimitMinutes *int           `json:"seedTimeLimitMinutes,omitempty"`
-	UploadRateLimit      *int64         `json:"uploadRateLimit,omitempty"`
+	AltSpeed              *AltSpeedPatch `json:"altSpeed,omitempty"`
+	AutoRedownloadMissing *bool          `json:"autoRedownloadMissing,omitempty"`
+	DownloadRateLimit     *int64         `json:"downloadRateLimit,omitempty"`
+	MaxActiveDownloads    *int           `json:"maxActiveDownloads,omitempty"`
+	SeedRatioLimit        *float64       `json:"seedRatioLimit,omitempty"`
+	SeedTimeLimitMinutes  *int           `json:"seedTimeLimitMinutes,omitempty"`
+	UploadRateLimit       *int64         `json:"uploadRateLimit,omitempty"`
 
 	// WatchFolder The fields of `WatchFolder` to change; a field left out stays as it
 	// is.

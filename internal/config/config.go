@@ -69,6 +69,10 @@ type Config struct {
 	// WatchFolder adds the .torrent files copied anywhere under DownloadDir,
 	// saving each torrent next to its file.
 	WatchFolder WatchFolder `yaml:"WatchFolder"`
+	// AutoRedownloadMissing downloads the missing files of a completed
+	// torrent again on its own, checking the files at startup and every
+	// hour.
+	AutoRedownloadMissing bool `yaml:"AutoRedownloadMissing"`
 }
 
 // MinSeedRatioLimit is the lowest SeedRatioLimit but 0.
@@ -188,6 +192,7 @@ func envVars(c *Config) []envVar {
 		{"VELA_WATCH_FOLDER_ENABLED", &c.WatchFolder.Enabled},
 		{"VELA_WATCH_FOLDER_RESCAN_INTERVAL_HOURS", &c.WatchFolder.RescanIntervalHours},
 		{"VELA_WATCH_FOLDER_PROCESSED_ACTION", &c.WatchFolder.ProcessedAction},
+		{"VELA_AUTO_REDOWNLOAD_MISSING", &c.AutoRedownloadMissing},
 	}
 }
 
@@ -542,5 +547,6 @@ func (c Config) LogValue() slog.Value {
 			slog.Int("RescanIntervalHours", c.WatchFolder.RescanIntervalHours),
 			slog.String("ProcessedAction", c.WatchFolder.ProcessedAction),
 		),
+		slog.Bool("AutoRedownloadMissing", c.AutoRedownloadMissing),
 	)
 }

@@ -285,3 +285,22 @@ func TestSettingErrorNamesTheAPIField(t *testing.T) {
 		t.Errorf("message = %q, want %q", got.message, want)
 	}
 }
+
+func TestUpdateAutoRedownloadMissing(t *testing.T) {
+	a := newTorrentAPI(t, 3)
+	if a.settings().AutoRedownloadMissing {
+		t.Fatal("GET /settings autoRedownloadMissing = true, want the default false")
+	}
+	var got gen.Settings
+	decode(t, a.patchSettings(`{"autoRedownloadMissing": true}`), &got)
+	if !got.AutoRedownloadMissing || !a.settings().AutoRedownloadMissing {
+		t.Errorf("after PATCH true: autoRedownloadMissing = %v, GET %v; want true", got.AutoRedownloadMissing, a.settings().AutoRedownloadMissing)
+	}
+	for _, body := range []string{`{"autoRedownloadMissing": null}`, `{"autoRedownloadMissing": "yes"}`} {
+		wantError(t, a.patchSettings(body), http.StatusBadRequest, gen.ErrorCodeInvalidInput)
+	}
+	decode(t, a.patchSettings(`{"autoRedownloadMissing": false}`), &got)
+	if got.AutoRedownloadMissing {
+		t.Error("after PATCH false: autoRedownloadMissing = true, want false")
+	}
+}
