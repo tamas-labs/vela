@@ -41,8 +41,9 @@ func (s *Service) begin(ctx context.Context) (opCtx context.Context, end func(),
 const abortWait = 2 * time.Second
 
 // Close shuts the service down. From then on every operation fails with
-// ErrShuttingDown, and the poll loop stops after its current round. Close
-// waits for the operations already running and for that round until ctx is
+// ErrShuttingDown, the poll loop stops after its current round, and a check
+// of missing files after the torrent it is at. Close waits for the
+// operations already running, for that round and for the check until ctx is
 // done; then it cancels their contexts and waits at most abortWait more for
 // them to return, which they do as soon as the engine or store call they are
 // in returns. If some still run after that, it logs a warning and returns
@@ -88,10 +89,11 @@ func (s *Service) Close(ctx context.Context) error {
 	return s.closeRoot()
 }
 
-// wait waits until the running operations and the poll loop have returned,
-// or until stop is closed. It reports whether they returned.
+// wait waits until the running operations, the poll loop and the loop of the
+// check of missing files have returned, or until stop is closed. It reports
+// whether they returned.
 func (s *Service) wait(stop <-chan struct{}) bool {
-	for _, ch := range []<-chan struct{}{s.drained, s.done} {
+	for _, ch := range []<-chan struct{}{s.drained, s.done, s.missingDone} {
 		// Already returned counts even if stop is closed too.
 		select {
 		case <-ch:
@@ -108,15 +110,17 @@ func (s *Service) wait(stop <-chan struct{}) bool {
 }
 
 // unfinished is the number of operations still running, the round of the
-// poll loop included.
+// poll loop and the check of missing files included.
 func (s *Service) unfinished() int {
 	s.opsMu.Lock()
 	n := s.running
 	s.opsMu.Unlock()
-	select {
-	case <-s.done:
-	default:
-		n++
+	for _, ch := range []<-chan struct{}{s.done, s.missingDone} {
+		select {
+		case <-ch:
+		default:
+			n++
+		}
 	}
 	return n
 }

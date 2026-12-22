@@ -75,6 +75,7 @@ WatchFolder:
 		"VELA_SEED_RATIO_LIMIT":                   "1.5",
 		"VELA_WATCH_FOLDER_RESCAN_INTERVAL_HOURS": "24",
 		"VELA_WATCH_FOLDER_PROCESSED_ACTION":      "keep",
+		"VELA_AUTO_REDOWNLOAD_MISSING":            "true",
 	}))
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
@@ -110,6 +111,7 @@ WatchFolder:
 			RescanIntervalHours: 24,     // env over default
 			ProcessedAction:     "keep", // env over file
 		},
+		AutoRedownloadMissing: true, // env over default
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Load() =\n %+v, want\n %+v", got, want)
@@ -301,6 +303,11 @@ func TestLoadInvalid(t *testing.T) {
 			name:    "WatchFolder.Enabled not a boolean",
 			env:     map[string]string{"VELA_WATCH_FOLDER_ENABLED": "yes"},
 			wantErr: []string{`VELA_WATCH_FOLDER_ENABLED "yes" is not a boolean`},
+		},
+		{
+			name:    "AutoRedownloadMissing not a boolean",
+			file:    "AutoRedownloadMissing: sometimes\n",
+			wantErr: []string{"AutoRedownloadMissing"},
 		},
 		{
 			name:    "APIKey too short",

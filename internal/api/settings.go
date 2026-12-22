@@ -53,6 +53,8 @@ func (s *Server) UpdateSettings(ctx context.Context, req gen.UpdateSettingsReque
 		SeedRatioLimit:       patch.SeedRatioLimit,
 		SeedTimeLimitMinutes: patch.SeedTimeLimitMinutes,
 		WatchFolder:          watchFolderPatch(patch.WatchFolder),
+
+		AutoRedownloadMissing: patch.AutoRedownloadMissing,
 	})
 	if err != nil {
 		return nil, err
@@ -126,6 +128,7 @@ func settingsDTO(st service.Settings) gen.Settings {
 			RescanIntervalHours: st.WatchFolder.RescanIntervalHours,
 			ProcessedAction:     gen.ProcessedAction(st.WatchFolder.ProcessedAction),
 		},
+		AutoRedownloadMissing: st.AutoRedownloadMissing,
 	}
 }
 

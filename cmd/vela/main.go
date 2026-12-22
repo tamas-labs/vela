@@ -174,7 +174,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 			RescanIntervalHours: cfg.WatchFolder.RescanIntervalHours,
 			ProcessedAction:     service.ProcessedAction(cfg.WatchFolder.ProcessedAction),
 		},
-		Logger: logger.With("component", "service"),
+		AutoRedownloadMissing: cfg.AutoRedownloadMissing,
+		Logger:                logger.With("component", "service"),
 	})
 	if err != nil {
 		return errors.Join(fmt.Errorf("service: %w", err), closeEngine(eng), closeDB(db))
