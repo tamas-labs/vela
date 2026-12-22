@@ -107,7 +107,7 @@ func TestRestoreOrderPausedAndQueued(t *testing.T) {
 	b := add(t, svc, "b")
 	c := add(t, svc, "c")
 	dd := add(t, svc, "d")
-	tr, err := svc.Add(t.Context(), magnet("e"), "Filmek/2026")
+	tr, err := svc.Add(t.Context(), magnet("e"), "Filmek/2026", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestRestoreFromMetainfo(t *testing.T) {
 		d := newDaemon(t)
 		svc, eng := d.start(10)
 		data, hash := enginetest.Torrent("Debian.iso", 4096)
-		if _, err := svc.Add(t.Context(), service.Source{Magnet: enginetest.Magnet(hash, "")}, ""); err != nil {
+		if _, err := svc.Add(t.Context(), service.Source{Magnet: enginetest.Magnet(hash, "")}, "", false); err != nil {
 			t.Fatal(err)
 		}
 		if err := eng.GotMetadata(hash, data); err != nil {
@@ -199,7 +199,7 @@ func TestRestoreCompletedSeeds(t *testing.T) {
 		d := newDaemon(t)
 		svc, eng := d.start(1)
 		data, done := enginetest.Torrent("done.bin", 1000)
-		if _, err := svc.Add(t.Context(), service.Source{Torrent: data}, ""); err != nil {
+		if _, err := svc.Add(t.Context(), service.Source{Torrent: data}, "", false); err != nil {
 			t.Fatal(err)
 		}
 		writeData(t, d.root, "done.bin", 1000)
@@ -230,7 +230,7 @@ func TestRestoreCompletedFilesMissing(t *testing.T) {
 		d := newDaemon(t)
 		svc, eng := d.start(1)
 		data, done := enginetest.Torrent("gone.bin", 1000)
-		if _, err := svc.Add(t.Context(), service.Source{Torrent: data}, ""); err != nil {
+		if _, err := svc.Add(t.Context(), service.Source{Torrent: data}, "", false); err != nil {
 			t.Fatal(err)
 		}
 		writeData(t, d.root, "gone.bin", 1000)

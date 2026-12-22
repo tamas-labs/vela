@@ -107,6 +107,9 @@ func TestFormCalls(t *testing.T) {
 			_, err := c.Files(ctx, hashB())
 			return err
 		}, url.Values{"hash": {hashB().String()}}},
+		{"SetFilePriority", "torrents/filePrio", ok, func(ctx context.Context, c *Client) error {
+			return c.SetFilePriority(ctx, hashA(), []int{0, 2}, FilePriorityNone)
+		}, url.Values{"hash": {hashA().String()}, "id": {"0|2"}, "priority": {"0"}}},
 		{"Trackers", "torrents/trackers", fileHandler(t, "trackers.json"), func(ctx context.Context, c *Client) error {
 			_, err := c.Trackers(ctx, hashA())
 			return err
@@ -156,6 +159,23 @@ func TestNegativeLimit(t *testing.T) {
 		if n := f.callCount(method); n != 0 {
 			t.Errorf("%s called %d times, want none", method, n)
 		}
+	}
+}
+
+func TestSetFilePriorityInvalid(t *testing.T) {
+	f := newFake(t)
+	c := newClient(t, f)
+	for name, call := range map[string]func() error{
+		"no files":         func() error { return c.SetFilePriority(t.Context(), hashA(), nil, FilePriorityNone) },
+		"negative index":   func() error { return c.SetFilePriority(t.Context(), hashA(), []int{-1}, FilePriorityNone) },
+		"unknown priority": func() error { return c.SetFilePriority(t.Context(), hashA(), []int{0}, 2) },
+	} {
+		if err := call(); err == nil {
+			t.Errorf("%s: error = nil, want an error", name)
+		}
+	}
+	if n := f.callCount("torrents/filePrio"); n != 0 {
+		t.Errorf("torrents/filePrio called %d times, want none", n)
 	}
 }
 

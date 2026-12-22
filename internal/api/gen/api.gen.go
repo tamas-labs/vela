@@ -26,6 +26,7 @@ const (
 	ErrorCodeInternal         ErrorCode = "internal"
 	ErrorCodeInvalidInput     ErrorCode = "invalid_input"
 	ErrorCodeInvalidPath      ErrorCode = "invalid_path"
+	ErrorCodeMetadataPending  ErrorCode = "metadata_pending"
 	ErrorCodeMethodNotAllowed ErrorCode = "method_not_allowed"
 	ErrorCodeNotFound         ErrorCode = "not_found"
 	ErrorCodeNotImplemented   ErrorCode = "not_implemented"
@@ -46,6 +47,8 @@ func (e ErrorCode) Valid() bool {
 	case ErrorCodeInvalidInput:
 		return true
 	case ErrorCodeInvalidPath:
+		return true
+	case ErrorCodeMetadataPending:
 		return true
 	case ErrorCodeMethodNotAllowed:
 		return true
@@ -171,6 +174,9 @@ type AddTorrentForm struct {
 
 	// Path The save path, relative to the download root. Empty or missing is the root.
 	Path *string `json:"path,omitempty"`
+
+	// Paused Add the torrent paused, as if the user paused it; `true` or `false`.
+	Paused *bool `json:"paused,omitempty"`
 }
 
 // AddTorrentRequest A torrent to add from a magnet link.
@@ -182,6 +188,9 @@ type AddTorrentRequest struct {
 
 	// Path The save path, relative to the download root. Empty or missing is the root.
 	Path *string `json:"path,omitempty"`
+
+	// Paused Add the torrent paused, as if the user paused it.
+	Paused *bool `json:"paused,omitempty"`
 }
 
 // AltSpeed The alternative rate limits: while they are enabled, on the days
@@ -247,6 +256,7 @@ type ErrorBody struct {
 	// - `already_exists`: the torrent is already there (409)
 	// - `not_restored`: the torrent could not be restored at startup; only removing it works (409)
 	// - `remove_pending`: the removal of the torrent is not finished; only removing it again works (409)
+	// - `metadata_pending`: the metadata of the magnet link has not arrived yet, so its files are not known (409)
 	// - `request_too_large`: the request body is too large (413)
 	// - `not_implemented`: the endpoint is not implemented yet (501)
 	// - `shutting_down`: the daemon is shutting down (503)
@@ -267,11 +277,20 @@ type ErrorBody struct {
 // - `already_exists`: the torrent is already there (409)
 // - `not_restored`: the torrent could not be restored at startup; only removing it works (409)
 // - `remove_pending`: the removal of the torrent is not finished; only removing it again works (409)
+// - `metadata_pending`: the metadata of the magnet link has not arrived yet, so its files are not known (409)
 // - `request_too_large`: the request body is too large (413)
 // - `not_implemented`: the endpoint is not implemented yet (501)
 // - `shutting_down`: the daemon is shutting down (503)
 // - `internal`: any other error; the details are only in the log (500)
 type ErrorCode string
+
+// FileSelection The files of a torrent to download.
+//
+// Example: {"selected":[0,2]}
+type FileSelection struct {
+	// Selected The `index` of each file to download; the others are skipped.
+	Selected []int `json:"selected"`
+}
 
 // Folder A folder under the download root.
 //
@@ -424,7 +443,7 @@ type Torrent struct {
 	// CompletedAt When the download completed; null if it has not.
 	CompletedAt *time.Time `json:"completedAt"`
 
-	// DoneBytes The bytes downloaded and verified.
+	// DoneBytes The bytes of the selected files downloaded and verified.
 	DoneBytes int64 `json:"doneBytes"`
 
 	// DownRate The download rate, in bytes per second.
@@ -454,10 +473,13 @@ type Torrent struct {
 	// Progress doneBytes / sizeBytes, from 0 to 1.
 	Progress float64 `json:"progress"`
 
-	// QueuePosition The place of the torrent in the queue, from 1. There may be gaps after a removal.
+	// QueuePosition The place of the torrent in the queue, from 1; the queue starts
+	// the lowest first. There may be gaps after a removal, until the
+	// next `PATCH /api/v1/torrents/{id}` numbers the places again.
 	QueuePosition int `json:"queuePosition"`
 
-	// SizeBytes The total size; 0 until the metadata arrives.
+	// SizeBytes The total size of the selected files (see
+	// `PUT /api/v1/torrents/{id}/files`); 0 until the metadata arrives.
 	SizeBytes int64 `json:"sizeBytes"`
 
 	// State The lifecycle state of a torrent:
@@ -465,7 +487,7 @@ type Torrent struct {
 	// - `metadata`: the metadata of a magnet link is being fetched
 	// - `queued`: waiting for a free download slot
 	// - `downloading`: data is missing and being downloaded
-	// - `seeding`: every piece is complete; the torrent only uploads
+	// - `seeding`: every piece of the selected files is complete; the torrent only uploads
 	// - `paused`: paused by the user or by a seed limit, see `pauseReason`
 	// - `error`: stopped because of an error, see `error`
 	//
@@ -483,10 +505,14 @@ type Torrent struct {
 
 // TorrentFile A file of a torrent.
 //
-// Example: {"doneBytes":301989888,"path":"debian-13.2.0-amd64-netinst.iso","progress":0.4,"sizeBytes":754974720}
+// Example: {"doneBytes":301989888,"index":0,"path":"debian-13.2.0-amd64-netinst.iso","progress":0.4,"selected":true,"sizeBytes":754974720}
 type TorrentFile struct {
 	// DoneBytes The bytes of the file downloaded and verified.
 	DoneBytes int64 `json:"doneBytes"`
+
+	// Index The place of the file in the list, from 0; `PUT
+	// /api/v1/torrents/{id}/files` selects files by it.
+	Index int `json:"index"`
 
 	// Path Where the file is under the save path of the torrent (its `path`),
 	// with `/` as the separator: the name of a single-file torrent, or
@@ -495,8 +521,19 @@ type TorrentFile struct {
 	Path string `json:"path"`
 
 	// Progress doneBytes / sizeBytes, from 0 to 1; 1 for an empty file.
-	Progress  float64 `json:"progress"`
-	SizeBytes int64   `json:"sizeBytes"`
+	Progress float64 `json:"progress"`
+
+	// Selected Whether the file is downloaded.
+	Selected  bool  `json:"selected"`
+	SizeBytes int64 `json:"sizeBytes"`
+}
+
+// TorrentPatch A change of a torrent; the fields left out stay as they are.
+//
+// Example: {"queuePosition":1}
+type TorrentPatch struct {
+	// QueuePosition The new place of the torrent in the queue, from 1; past the last place is the last.
+	QueuePosition *int `json:"queuePosition,omitempty"`
 }
 
 // TorrentState The lifecycle state of a torrent:
@@ -504,7 +541,7 @@ type TorrentFile struct {
 // - `metadata`: the metadata of a magnet link is being fetched
 // - `queued`: waiting for a free download slot
 // - `downloading`: data is missing and being downloaded
-// - `seeding`: every piece is complete; the torrent only uploads
+// - `seeding`: every piece of the selected files is complete; the torrent only uploads
 // - `paused`: paused by the user or by a seed limit, see `pauseReason`
 // - `error`: stopped because of an error, see `error`
 //
@@ -584,6 +621,12 @@ type DeleteTorrentParams struct {
 	DeleteFiles *bool `form:"deleteFiles,omitempty" json:"deleteFiles,omitempty"`
 }
 
+// UpdateTorrentJSONBody defines body for UpdateTorrent for application/json ContentType.
+type UpdateTorrentJSONBody = json.RawMessage
+
+// SelectTorrentFilesJSONBody defines body for SelectTorrentFiles for application/json ContentType.
+type SelectTorrentFilesJSONBody = json.RawMessage
+
 // UpdateSettingsJSONRequestBody defines body for UpdateSettings for application/json ContentType.
 type UpdateSettingsJSONRequestBody = UpdateSettingsJSONBody
 
@@ -592,6 +635,12 @@ type AddTorrentJSONRequestBody = AddTorrentRequest
 
 // AddTorrentMultipartRequestBody defines body for AddTorrent for multipart/form-data ContentType.
 type AddTorrentMultipartRequestBody = AddTorrentForm
+
+// UpdateTorrentJSONRequestBody defines body for UpdateTorrent for application/json ContentType.
+type UpdateTorrentJSONRequestBody = UpdateTorrentJSONBody
+
+// SelectTorrentFilesJSONRequestBody defines body for SelectTorrentFiles for application/json ContentType.
+type SelectTorrentFilesJSONRequestBody = SelectTorrentFilesJSONBody
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
@@ -622,9 +671,15 @@ type ServerInterface interface {
 	// GetTorrent Get a torrent
 	// (GET /api/v1/torrents/{id})
 	GetTorrent(w http.ResponseWriter, r *http.Request, id TorrentId)
+	// UpdateTorrent Move a torrent in the queue
+	// (PATCH /api/v1/torrents/{id})
+	UpdateTorrent(w http.ResponseWriter, r *http.Request, id TorrentId)
 	// ListTorrentFiles List the files of a torrent
 	// (GET /api/v1/torrents/{id}/files)
 	ListTorrentFiles(w http.ResponseWriter, r *http.Request, id TorrentId)
+	// SelectTorrentFiles Choose the files of a torrent to download
+	// (PUT /api/v1/torrents/{id}/files)
+	SelectTorrentFiles(w http.ResponseWriter, r *http.Request, id TorrentId)
 	// PauseTorrent Pause a torrent
 	// (POST /api/v1/torrents/{id}/pause)
 	PauseTorrent(w http.ResponseWriter, r *http.Request, id TorrentId)
@@ -852,6 +907,32 @@ func (siw *ServerInterfaceWrapper) GetTorrent(w http.ResponseWriter, r *http.Req
 	handler.ServeHTTP(w, r)
 }
 
+// UpdateTorrent operation middleware
+func (siw *ServerInterfaceWrapper) UpdateTorrent(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id TorrentId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UpdateTorrent(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListTorrentFiles operation middleware
 func (siw *ServerInterfaceWrapper) ListTorrentFiles(w http.ResponseWriter, r *http.Request) {
 
@@ -869,6 +950,32 @@ func (siw *ServerInterfaceWrapper) ListTorrentFiles(w http.ResponseWriter, r *ht
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListTorrentFiles(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// SelectTorrentFiles operation middleware
+func (siw *ServerInterfaceWrapper) SelectTorrentFiles(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id TorrentId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SelectTorrentFiles(w, r, id)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1096,7 +1203,9 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/torrents", wrapper.AddTorrent)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/api/v1/torrents/{id}", wrapper.DeleteTorrent)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/torrents/{id}", wrapper.GetTorrent)
+	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/api/v1/torrents/{id}", wrapper.UpdateTorrent)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/torrents/{id}/files", wrapper.ListTorrentFiles)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/api/v1/torrents/{id}/files", wrapper.SelectTorrentFiles)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/torrents/{id}/pause", wrapper.PauseTorrent)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/torrents/{id}/resume", wrapper.ResumeTorrent)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/torrents/{id}/redownload", wrapper.RedownloadTorrent)
@@ -1845,6 +1954,127 @@ func (response GetTorrent503JSONResponse) VisitGetTorrentResponse(w http.Respons
 	return err
 }
 
+type UpdateTorrentRequestObject struct {
+	Id   TorrentId `json:"id"`
+	Body *UpdateTorrentJSONRequestBody
+}
+
+type UpdateTorrentResponseObject interface {
+	VisitUpdateTorrentResponse(w http.ResponseWriter) error
+}
+
+type UpdateTorrent200JSONResponse Torrent
+
+func (response UpdateTorrent200JSONResponse) VisitUpdateTorrentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateTorrent400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response UpdateTorrent400JSONResponse) VisitUpdateTorrentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateTorrent401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response UpdateTorrent401JSONResponse) VisitUpdateTorrentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateTorrent404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response UpdateTorrent404JSONResponse) VisitUpdateTorrentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateTorrent409JSONResponse struct{ ConflictJSONResponse }
+
+func (response UpdateTorrent409JSONResponse) VisitUpdateTorrentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateTorrent413JSONResponse struct{ RequestTooLargeJSONResponse }
+
+func (response UpdateTorrent413JSONResponse) VisitUpdateTorrentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RequestTooLargeJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateTorrent500JSONResponse struct{ InternalJSONResponse }
+
+func (response UpdateTorrent500JSONResponse) VisitUpdateTorrentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateTorrent503JSONResponse struct{ ShuttingDownJSONResponse }
+
+func (response UpdateTorrent503JSONResponse) VisitUpdateTorrentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ShuttingDownJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListTorrentFilesRequestObject struct {
 	Id TorrentId `json:"id"`
 }
@@ -1926,6 +2156,127 @@ func (response ListTorrentFiles500JSONResponse) VisitListTorrentFilesResponse(w 
 type ListTorrentFiles503JSONResponse struct{ ShuttingDownJSONResponse }
 
 func (response ListTorrentFiles503JSONResponse) VisitListTorrentFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ShuttingDownJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SelectTorrentFilesRequestObject struct {
+	Id   TorrentId `json:"id"`
+	Body *SelectTorrentFilesJSONRequestBody
+}
+
+type SelectTorrentFilesResponseObject interface {
+	VisitSelectTorrentFilesResponse(w http.ResponseWriter) error
+}
+
+type SelectTorrentFiles200JSONResponse []TorrentFile
+
+func (response SelectTorrentFiles200JSONResponse) VisitSelectTorrentFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SelectTorrentFiles400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response SelectTorrentFiles400JSONResponse) VisitSelectTorrentFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SelectTorrentFiles401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response SelectTorrentFiles401JSONResponse) VisitSelectTorrentFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SelectTorrentFiles404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response SelectTorrentFiles404JSONResponse) VisitSelectTorrentFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SelectTorrentFiles409JSONResponse struct{ ConflictJSONResponse }
+
+func (response SelectTorrentFiles409JSONResponse) VisitSelectTorrentFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SelectTorrentFiles413JSONResponse struct{ RequestTooLargeJSONResponse }
+
+func (response SelectTorrentFiles413JSONResponse) VisitSelectTorrentFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RequestTooLargeJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SelectTorrentFiles500JSONResponse struct{ InternalJSONResponse }
+
+func (response SelectTorrentFiles500JSONResponse) VisitSelectTorrentFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SelectTorrentFiles503JSONResponse struct{ ShuttingDownJSONResponse }
+
+func (response SelectTorrentFiles503JSONResponse) VisitSelectTorrentFilesResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.ShuttingDownJSONResponse); err != nil {
@@ -2333,9 +2684,15 @@ type StrictServerInterface interface {
 	// GetTorrent Get a torrent
 	// (GET /api/v1/torrents/{id})
 	GetTorrent(ctx context.Context, request GetTorrentRequestObject) (GetTorrentResponseObject, error)
+	// UpdateTorrent Move a torrent in the queue
+	// (PATCH /api/v1/torrents/{id})
+	UpdateTorrent(ctx context.Context, request UpdateTorrentRequestObject) (UpdateTorrentResponseObject, error)
 	// ListTorrentFiles List the files of a torrent
 	// (GET /api/v1/torrents/{id}/files)
 	ListTorrentFiles(ctx context.Context, request ListTorrentFilesRequestObject) (ListTorrentFilesResponseObject, error)
+	// SelectTorrentFiles Choose the files of a torrent to download
+	// (PUT /api/v1/torrents/{id}/files)
+	SelectTorrentFiles(ctx context.Context, request SelectTorrentFilesRequestObject) (SelectTorrentFilesResponseObject, error)
 	// PauseTorrent Pause a torrent
 	// (POST /api/v1/torrents/{id}/pause)
 	PauseTorrent(ctx context.Context, request PauseTorrentRequestObject) (PauseTorrentResponseObject, error)
@@ -2643,6 +3000,39 @@ func (sh *strictHandler) GetTorrent(w http.ResponseWriter, r *http.Request, id T
 	}
 }
 
+// UpdateTorrent operation middleware
+func (sh *strictHandler) UpdateTorrent(w http.ResponseWriter, r *http.Request, id TorrentId) {
+	var request UpdateTorrentRequestObject
+
+	request.Id = id
+
+	var body UpdateTorrentJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.UpdateTorrent(ctx, request.(UpdateTorrentRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "UpdateTorrent")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(UpdateTorrentResponseObject); ok {
+		if err := validResponse.VisitUpdateTorrentResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ListTorrentFiles operation middleware
 func (sh *strictHandler) ListTorrentFiles(w http.ResponseWriter, r *http.Request, id TorrentId) {
 	var request ListTorrentFilesRequestObject
@@ -2662,6 +3052,39 @@ func (sh *strictHandler) ListTorrentFiles(w http.ResponseWriter, r *http.Request
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListTorrentFilesResponseObject); ok {
 		if err := validResponse.VisitListTorrentFilesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// SelectTorrentFiles operation middleware
+func (sh *strictHandler) SelectTorrentFiles(w http.ResponseWriter, r *http.Request, id TorrentId) {
+	var request SelectTorrentFilesRequestObject
+
+	request.Id = id
+
+	var body SelectTorrentFilesJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.SelectTorrentFiles(ctx, request.(SelectTorrentFilesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SelectTorrentFiles")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(SelectTorrentFilesResponseObject); ok {
+		if err := validResponse.VisitSelectTorrentFilesResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

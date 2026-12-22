@@ -346,6 +346,45 @@ func (c *Client) Files(ctx context.Context, hash engine.InfoHash) ([]File, error
 	return files, nil
 }
 
+// The file priorities of torrents/filePrio and File.Priority.
+const (
+	// FilePriorityNone: the file is not downloaded.
+	FilePriorityNone = 0
+	// FilePriorityNormal: the file is downloaded.
+	FilePriorityNormal = 1
+)
+
+// SetFilePriority sets the priority of the files of a torrent at the given
+// indexes (see File.Index) to priority, e.g. FilePriorityNone to skip them
+// (torrents/filePrio). It refuses an empty list of indexes and a priority
+// that is not 0, 1, 6 or 7. The error matches ErrNotFound for an unknown
+// hash; qBittorrent answers 409 while a magnet link waits for its metadata,
+// and for an index the torrent does not have.
+func (c *Client) SetFilePriority(ctx context.Context, hash engine.InfoHash, indexes []int, priority int) error {
+	const method = "torrents/filePrio"
+	if len(indexes) == 0 {
+		return fmt.Errorf("qbittorrent %s: no file given", method)
+	}
+	switch priority {
+	case FilePriorityNone, FilePriorityNormal, 6, 7:
+	default:
+		return fmt.Errorf("qbittorrent %s: priority %d is not 0, 1, 6 or 7", method, priority)
+	}
+	ids := make([]string, len(indexes))
+	for i, index := range indexes {
+		if index < 0 {
+			return fmt.Errorf("qbittorrent %s: file index %d is negative", method, index)
+		}
+		ids[i] = strconv.Itoa(index)
+	}
+	form := url.Values{
+		"hash":     {hash.String()},
+		"id":       {strings.Join(ids, "|")},
+		"priority": {strconv.Itoa(priority)},
+	}
+	return c.post(ctx, request{method: method, form: form})
+}
+
 // Trackers returns the trackers of a torrent (torrents/trackers), the DHT,
 // PeX and LSD entries included. The error matches ErrNotFound for an unknown
 // hash.

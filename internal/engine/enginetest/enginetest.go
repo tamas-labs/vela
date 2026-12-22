@@ -41,6 +41,7 @@ func Run(t *testing.T, newEngine NewEngine) {
 		{"ErrorState", testErrorState},
 		{"Verify", testVerify},
 		{"Files", testFiles},
+		{"FileSelection", testFileSelection},
 		{"RateLimits", testRateLimits},
 		{"Closed", testClosed},
 	}
@@ -754,4 +755,174 @@ func writeSparse(t *testing.T, path string, size int64) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// selectionTimeout bounds how long an engine may take to find the data of
+// a torrent on the disk complete: it may hash the pieces in the background.
+const selectionTimeout = 30 * time.Second
+
+// waitState polls Get until the torrent is in state, and returns its status.
+func waitState(t *testing.T, e engine.Engine, hash engine.InfoHash, state engine.State) engine.Status {
+	t.Helper()
+	deadline := time.Now().Add(selectionTimeout)
+	for {
+		st := mustGet(t, e, hash)
+		if st.State == state {
+			return st
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("torrent %s is not %s in time: %+v", hash, state, st)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// writeData writes the files of a torrent of DataTorrent named name under
+// dir, with their content: each is complete.
+func writeData(t *testing.T, dir, name string, files ...TorrentFile) {
+	t.Helper()
+	for _, f := range files {
+		path := filepath.Join(dir, name, filepath.FromSlash(f.Path))
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, FileData(f.Path, f.Size), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// testFileSelection skips files of torrents: Files tells which are
+// selected, the status counts only those, and a torrent whose selected
+// files are complete seeds while the skipped ones are not complete. The
+// data is on the disk from the start, as for a torrent restored with
+// AddRequest.Completed, so no peer is needed.
+func testFileSelection(t *testing.T, e engine.Engine) {
+	ctx := t.Context()
+	a := TorrentFile{Path: "a.bin", Size: 2 * pieceLength}
+	b := TorrentFile{Path: "sub/b.bin", Size: 2 * pieceLength}
+	c := TorrentFile{Path: "c.bin", Size: pieceLength}
+	// The files end at piece boundaries, so no piece is shared by two.
+	files := []TorrentFile{a, b, c}
+
+	selected := func(t *testing.T, hash engine.InfoHash) []engine.File {
+		t.Helper()
+		list, err := e.Files(ctx, hash)
+		if err != nil {
+			t.Fatalf("Files() error = %v", err)
+		}
+		return list
+	}
+	wantSelected := func(t *testing.T, hash engine.InfoHash, want ...bool) {
+		t.Helper()
+		got := selected(t, hash)
+		if len(got) != len(want) {
+			t.Fatalf("Files() = %+v, want %d files", got, len(want))
+		}
+		for i := range want {
+			if got[i].Selected != want[i] {
+				t.Errorf("Files()[%d] (%s).Selected = %v, want %v", i, got[i].Path, got[i].Selected, want[i])
+			}
+		}
+	}
+	setSkip := func(t *testing.T, hash engine.InfoHash, skip ...int) {
+		t.Helper()
+		if err := e.SetFileSelection(ctx, hash, skip); err != nil {
+			t.Fatalf("SetFileSelection(%v) error = %v", skip, err)
+		}
+	}
+
+	t.Run("select", func(t *testing.T) {
+		data, hash := MultiFileTorrent("select", a,
+			TorrentFile{Path: ".pad/1", Size: 1, Padding: true}, b, c)
+		mustAdd(t, e, engine.AddRequest{Torrent: data, SavePath: t.TempDir(), Paused: true})
+		wantSelected(t, hash, true, true, true)
+		full := mustGet(t, e, hash).Size
+
+		setSkip(t, hash, 1)
+		wantSelected(t, hash, true, false, true)
+		if got, want := mustGet(t, e, hash).Size, a.Size+c.Size; got != want {
+			t.Errorf("Size with b.bin skipped = %d, want %d: only the selected files count", got, want)
+		}
+		setSkip(t, hash, 0, 2)
+		wantSelected(t, hash, false, true, false)
+
+		setSkip(t, hash)
+		wantSelected(t, hash, true, true, true)
+		if got := mustGet(t, e, hash).Size; got != full {
+			t.Errorf("Size with every file selected = %d, want %d", got, full)
+		}
+	})
+
+	t.Run("invalid", func(t *testing.T) {
+		data, hash := MultiFileTorrent("invalid", files...)
+		mustAdd(t, e, engine.AddRequest{Torrent: data, SavePath: t.TempDir(), Paused: true})
+		setSkip(t, hash, 2)
+		for _, skip := range [][]int{{3}, {-1}, {0, 1, 2}} {
+			if err := e.SetFileSelection(ctx, hash, skip); !errors.Is(err, engine.ErrInvalidInput) {
+				t.Errorf("SetFileSelection(%v) error = %v, want ErrInvalidInput", skip, err)
+			}
+		}
+		// A refused selection changes nothing.
+		wantSelected(t, hash, true, true, false)
+
+		if err := e.SetFileSelection(ctx, Hash("unknown"), nil); !errors.Is(err, engine.ErrNotFound) {
+			t.Errorf("SetFileSelection of an unknown torrent error = %v, want ErrNotFound", err)
+		}
+		magnet := mustAdd(t, e, engine.AddRequest{Magnet: Magnet(Hash(t.Name()), ""), SavePath: t.TempDir()})
+		if err := e.SetFileSelection(ctx, magnet.InfoHash, []int{0}); !errors.Is(err, engine.ErrMetadataPending) {
+			t.Errorf("SetFileSelection before the metadata error = %v, want ErrMetadataPending", err)
+		}
+
+		other, _ := MultiFileTorrent("invalid-add", files...)
+		if _, err := e.Add(ctx, engine.AddRequest{Torrent: other, SavePath: t.TempDir(), SkipFiles: []int{3}}); !errors.Is(err, engine.ErrInvalidInput) {
+			t.Errorf("Add with SkipFiles out of range error = %v, want ErrInvalidInput", err)
+		}
+		// A magnet link's files are not known yet: they are checked later.
+		mustAdd(t, e, engine.AddRequest{Magnet: Magnet(Hash(t.Name()+"skip"), ""), SavePath: t.TempDir(), SkipFiles: []int{3}})
+	})
+
+	t.Run("skipped not downloaded", func(t *testing.T) {
+		dir := t.TempDir()
+		data, hash := DataTorrent("skipped", files...)
+		// The skipped file is not there: only the selected ones are checked.
+		writeData(t, dir, "skipped", a, c)
+		st := mustAdd(t, e, engine.AddRequest{Torrent: data, SavePath: dir, Completed: true, SkipFiles: []int{1}})
+		if st.State == engine.StateError {
+			t.Fatalf("State after Add = %s (%s), want no error: the selected files are there", st.State, st.Error)
+		}
+		st = waitState(t, e, hash, engine.StateSeeding)
+		if size := a.Size + c.Size; st.Size != size || st.BytesCompleted != size || st.Progress != 1 {
+			t.Errorf("Size, BytesCompleted, Progress = %d, %d, %v; want %d, %d, 1: the selected files are complete", st.Size, st.BytesCompleted, st.Progress, size, size)
+		}
+		list := selected(t, hash)
+		if len(list) != 3 || list[1].Selected || list[1].BytesCompleted >= list[1].Size {
+			t.Errorf("Files() = %+v, want b.bin skipped and not complete", list)
+		}
+
+		// Selected again, the missing file is downloaded again.
+		setSkip(t, hash)
+		if st := mustGet(t, e, hash); st.State != engine.StateDownloading || st.Size != a.Size+b.Size+c.Size {
+			t.Errorf("State, Size with every file selected = %s, %d; want %s, %d", st.State, st.Size, engine.StateDownloading, a.Size+b.Size+c.Size)
+		}
+	})
+
+	t.Run("skip keeps data", func(t *testing.T) {
+		dir := t.TempDir()
+		data, hash := DataTorrent("kept", files...)
+		writeData(t, dir, "kept", files...)
+		mustAdd(t, e, engine.AddRequest{Torrent: data, SavePath: dir, Completed: true})
+		waitState(t, e, hash, engine.StateSeeding)
+
+		setSkip(t, hash, 1)
+		if st := mustGet(t, e, hash); st.State != engine.StateSeeding {
+			t.Errorf("State with b.bin skipped = %s, want %s", st.State, engine.StateSeeding)
+		}
+		if list := selected(t, hash); len(list) != 3 || list[1].BytesCompleted != b.Size {
+			t.Errorf("Files() = %+v, want b.bin still complete: skipping a file deletes nothing", list)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "kept", "sub", "b.bin")); err != nil {
+			t.Errorf("b.bin after it was skipped: %v", err)
+		}
+	})
 }

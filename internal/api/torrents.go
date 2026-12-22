@@ -20,8 +20,13 @@ type Torrents interface {
 	// engine.ErrNotFound.
 	Files(ctx context.Context, hash engine.InfoHash) ([]engine.File, error)
 	// Add adds a torrent that saves its files under dir, relative to the
-	// download root.
-	Add(ctx context.Context, src service.Source, dir string) (service.Torrent, error)
+	// download root; with paused it is added paused by the user.
+	Add(ctx context.Context, src service.Source, dir string, paused bool) (service.Torrent, error)
+	// Move puts a torrent at place pos of the queue, from 1.
+	Move(ctx context.Context, hash engine.InfoHash, pos int64) error
+	// SetFileSelection downloads the files of a torrent at the indexes of
+	// selected, in the order of Files, and skips the others.
+	SetFileSelection(ctx context.Context, hash engine.InfoHash, selected []int) error
 	// Pause pauses a torrent.
 	Pause(ctx context.Context, hash engine.InfoHash) error
 	// Resume resumes a torrent.
@@ -79,14 +84,23 @@ func (s *Server) ListTorrentFiles(ctx context.Context, req gen.ListTorrentFilesR
 	if err != nil {
 		return nil, err
 	}
+	list, err := s.files(ctx, hash)
+	if err != nil {
+		return nil, err
+	}
+	return gen.ListTorrentFiles200JSONResponse(list), nil
+}
+
+// files returns the files of a torrent as the API reports them.
+func (s *Server) files(ctx context.Context, hash engine.InfoHash) ([]gen.TorrentFile, error) {
 	files, err := s.torrents.Files(ctx, hash)
 	if err != nil {
 		return nil, err
 	}
 	// Not nil, so that no files is [], not null.
-	list := make(gen.ListTorrentFiles200JSONResponse, len(files))
+	list := make([]gen.TorrentFile, len(files))
 	for i, f := range files {
-		list[i] = fileDTO(f)
+		list[i] = fileDTO(i, f)
 	}
 	return list, nil
 }
@@ -128,12 +142,19 @@ func torrentDTO(t service.Torrent) gen.Torrent {
 	return dto
 }
 
-// fileDTO is the answer for a file of a torrent; an empty file counts as
-// complete.
-func fileDTO(f engine.File) gen.TorrentFile {
+// fileDTO is the answer for the file at index i of a torrent; an empty file
+// counts as complete.
+func fileDTO(i int, f engine.File) gen.TorrentFile {
 	progress := 1.0
 	if f.Size > 0 {
 		progress = float64(f.BytesCompleted) / float64(f.Size)
 	}
-	return gen.TorrentFile{Path: f.Path, SizeBytes: f.Size, DoneBytes: f.BytesCompleted, Progress: progress}
+	return gen.TorrentFile{
+		Index:     i,
+		Path:      f.Path,
+		SizeBytes: f.Size,
+		DoneBytes: f.BytesCompleted,
+		Progress:  progress,
+		Selected:  f.Selected,
+	}
 }

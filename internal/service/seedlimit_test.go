@@ -26,7 +26,7 @@ const seedSize = 1000
 func addSeeding(t *testing.T, svc *service.Service, eng *fake.Engine, root, name string) engine.InfoHash {
 	t.Helper()
 	data, hash := enginetest.Torrent(name, seedSize)
-	if _, err := svc.Add(t.Context(), service.Source{Torrent: data}, ""); err != nil {
+	if _, err := svc.Add(t.Context(), service.Source{Torrent: data}, "", false); err != nil {
 		t.Fatalf("Add(%s) error = %v", name, err)
 	}
 	writeData(t, root, name, seedSize)

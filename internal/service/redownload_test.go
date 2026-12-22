@@ -19,7 +19,7 @@ import (
 func addTorrent(t *testing.T, svc *service.Service, name string) engine.InfoHash {
 	t.Helper()
 	data, _ := enginetest.Torrent(name, 1000)
-	tr, err := svc.Add(t.Context(), service.Source{Torrent: data}, "")
+	tr, err := svc.Add(t.Context(), service.Source{Torrent: data}, "", false)
 	if err != nil {
 		t.Fatalf("Add(%s) error = %v", name, err)
 	}

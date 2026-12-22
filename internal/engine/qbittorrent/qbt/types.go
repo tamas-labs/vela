@@ -115,7 +115,8 @@ type File struct {
 	Size int64 `json:"size"`
 	// Progress is from 0 to 1.
 	Progress float64 `json:"progress"`
-	// Priority is 0 (not downloaded), 1 (normal), 6 (high) or 7 (maximal).
+	// Priority is 0 (not downloaded, FilePriorityNone), 1 (normal,
+	// FilePriorityNormal), 6 (high) or 7 (maximal).
 	Priority int `json:"priority"`
 }
 

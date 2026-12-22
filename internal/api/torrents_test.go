@@ -74,7 +74,7 @@ func newTorrentAPI(t *testing.T, limit int, rows ...store.Torrent) *torrentAPI {
 // add adds a magnet link derived from seed under dir.
 func (a *torrentAPI) add(seed, dir string) engine.InfoHash {
 	a.t.Helper()
-	tr, err := a.svc.Add(a.t.Context(), service.Source{Magnet: enginetest.Magnet(enginetest.Hash(seed), seed)}, dir)
+	tr, err := a.svc.Add(a.t.Context(), service.Source{Magnet: enginetest.Magnet(enginetest.Hash(seed), seed)}, dir, false)
 	if err != nil {
 		a.t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestListTorrentsEmpty(t *testing.T) {
 func TestGetTorrent(t *testing.T) {
 	a := newTorrentAPI(t, 1)
 	data, hash := enginetest.Torrent("debian.iso", 1000)
-	if _, err := a.svc.Add(t.Context(), service.Source{Torrent: data}, "Linux"); err != nil {
+	if _, err := a.svc.Add(t.Context(), service.Source{Torrent: data}, "Linux", false); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.eng.Update(hash, func(st *engine.Status) {
@@ -249,7 +249,7 @@ func TestListTorrentFiles(t *testing.T) {
 		enginetest.TorrentFile{Path: "disc 1/01.flac", Size: 4000},
 		enginetest.TorrentFile{Path: "empty.txt", Size: 0},
 	)
-	if _, err := a.svc.Add(t.Context(), service.Source{Torrent: data}, ""); err != nil {
+	if _, err := a.svc.Add(t.Context(), service.Source{Torrent: data}, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.eng.Update(hash, func(st *engine.Status) { st.BytesCompleted = 2000 }); err != nil {
@@ -258,9 +258,9 @@ func TestListTorrentFiles(t *testing.T) {
 	var files []gen.TorrentFile
 	decode(t, a.get("/api/v1/torrents/"+hash.String()+"/files"), &files)
 	want := []gen.TorrentFile{
-		{Path: "album/cover.jpg", SizeBytes: 1000, DoneBytes: 1000, Progress: 1},
-		{Path: "album/disc 1/01.flac", SizeBytes: 4000, DoneBytes: 1000, Progress: 0.25},
-		{Path: "album/empty.txt", SizeBytes: 0, DoneBytes: 0, Progress: 1},
+		{Index: 0, Path: "album/cover.jpg", SizeBytes: 1000, DoneBytes: 1000, Progress: 1, Selected: true},
+		{Index: 1, Path: "album/disc 1/01.flac", SizeBytes: 4000, DoneBytes: 1000, Progress: 0.25, Selected: true},
+		{Index: 2, Path: "album/empty.txt", SizeBytes: 0, DoneBytes: 0, Progress: 1, Selected: true},
 	}
 	if !slices.Equal(files, want) {
 		t.Errorf("GET /files =\n%+v\nwant\n%+v", files, want)

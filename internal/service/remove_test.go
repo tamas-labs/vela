@@ -239,7 +239,7 @@ func TestRemovePendingAcrossRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 		data, withFiles := enginetest.Torrent("Debian.iso", 4096)
-		if _, err := svc.Add(t.Context(), service.Source{Torrent: data}, "Filmek"); err != nil {
+		if _, err := svc.Add(t.Context(), service.Source{Torrent: data}, "Filmek", false); err != nil {
 			t.Fatal(err)
 		}
 		keepFiles := add(t, svc, "keep the files")

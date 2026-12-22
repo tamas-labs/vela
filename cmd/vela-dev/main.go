@@ -159,7 +159,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 	out := &printer{w: stdout}
 	hashes := make([]engine.InfoHash, 0, len(opts.sources))
 	for _, src := range opts.sources {
-		t, err := svc.Add(startCtx, src, opts.dest)
+		t, err := svc.Add(startCtx, src, opts.dest, false)
 		if err != nil {
 			if opts.persist && errors.Is(err, engine.ErrAlreadyExists) {
 				return fmt.Errorf("%w (it is saved in the database of vela already; vela resumes it)", err)
