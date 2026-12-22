@@ -649,8 +649,8 @@ func TestMigrateFileSelection(t *testing.T) {
 	}
 
 	db := openPath(t, path)
-	if got := userVersion(t, db); got != 5 {
-		t.Errorf("schema version = %d, want 5", got)
+	if got, want := userVersion(t, db), len(migrations(t)); got != want {
+		t.Errorf("schema version = %d, want %d", got, want)
 	}
 	wantTorrent(t, get(t, db, want.InfoHash), want)
 	if err := db.SetSkipFiles(ctx, want.InfoHash, []int{0}); err != nil {

@@ -9,6 +9,7 @@ import (
 	"github.com/tamas-labs/vela/internal/api/gen"
 	"github.com/tamas-labs/vela/internal/engine"
 	"github.com/tamas-labs/vela/internal/service"
+	"github.com/tamas-labs/vela/internal/watch"
 )
 
 // writeJSON answers with v as JSON.
@@ -64,6 +65,8 @@ func classify(err error) apiError {
 		return apiError{http.StatusConflict, gen.ErrorCodeRemovePending, err.Error()}
 	case errors.Is(err, engine.ErrMetadataPending):
 		return apiError{http.StatusConflict, gen.ErrorCodeMetadataPending, err.Error()}
+	case errors.Is(err, watch.ErrDisabled):
+		return apiError{http.StatusConflict, gen.ErrorCodeWatchDisabled, err.Error()}
 	case errors.Is(err, service.ErrShuttingDown):
 		return apiError{http.StatusServiceUnavailable, gen.ErrorCodeShuttingDown, "the daemon is shutting down"}
 	default:

@@ -42,6 +42,9 @@ type Options struct {
 	// Settings serves /settings and altSpeedActive of /stats. Every server
 	// but one in a test of other endpoints needs it.
 	Settings Settings
+	// Watch serves /watch. Every server but one in a test of other
+	// endpoints needs it.
+	Watch Watch
 	// Started is when the daemon started, for the uptime. Zero means when
 	// NewServer is called.
 	Started time.Time
@@ -58,6 +61,7 @@ type Server struct {
 	torrents Torrents
 	root     DownloadRoot
 	settings Settings
+	watch    Watch
 	started  time.Time
 	logger   *slog.Logger
 }
@@ -74,6 +78,7 @@ func NewServer(opts Options) *Server {
 		torrents: opts.Torrents,
 		root:     opts.DownloadRoot,
 		settings: opts.Settings,
+		watch:    opts.Watch,
 		started:  opts.Started,
 		logger:   opts.Logger,
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/tamas-labs/vela/internal/engine/anacrolix"
 	"github.com/tamas-labs/vela/internal/service"
 	"github.com/tamas-labs/vela/internal/store/sqlite"
+	"github.com/tamas-labs/vela/internal/watch"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -61,6 +62,7 @@ const usage = `Usage:
   vela [-config file]                 run the daemon
   vela apikey show [-config file]     print the API key
   vela apikey rotate [-config file]   replace the API key; restart the daemon after it
+  vela watch rescan [-config file]    rescan the watch folder of the running daemon
   vela -version                       print the version
 
 Flags of the daemon:
@@ -71,6 +73,9 @@ Flags of the daemon:
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv config.LookupEnvFunc) error {
 	if len(args) > 0 && args[0] == "apikey" {
 		return runAPIKey(ctx, args[1:], stdout, stderr, lookupEnv)
+	}
+	if len(args) > 0 && args[0] == "watch" {
+		return runWatch(ctx, args[1:], stdout, stderr, lookupEnv)
 	}
 
 	started := time.Now()
@@ -164,10 +169,27 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 		Location:             loc,
 		SeedRatioLimit:       cfg.SeedRatioLimit,
 		SeedTimeLimitMinutes: cfg.SeedTimeLimitMinutes,
-		Logger:               logger.With("component", "service"),
+		WatchFolder: service.WatchFolder{
+			Enabled:             cfg.WatchFolder.Enabled,
+			RescanIntervalHours: cfg.WatchFolder.RescanIntervalHours,
+			ProcessedAction:     service.ProcessedAction(cfg.WatchFolder.ProcessedAction),
+		},
+		Logger: logger.With("component", "service"),
 	})
 	if err != nil {
 		return errors.Join(fmt.Errorf("service: %w", err), closeEngine(eng), closeDB(db))
+	}
+
+	// The watch folder adds through the service, so it starts after it and
+	// stops before it. It watches only while its settings enable it.
+	watcher, err := watch.New(watch.Options{
+		DownloadDir: cfg.DownloadDir,
+		Service:     svc,
+		Store:       db,
+		Logger:      logger.With("component", "watch"),
+	})
+	if err != nil {
+		return errors.Join(fmt.Errorf("watch folder: %w", err), closeService(svc, drainTimeout), closeEngine(eng), closeDB(db))
 	}
 
 	// The API comes last, once there is a service behind it. A port in use
@@ -179,13 +201,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 		Torrents:     svc,
 		DownloadRoot: svc,
 		Settings:     svc,
+		Watch:        watcher,
 		Started:      started,
 		Logger:       apiLogger,
 	}).HTTPServer(cfg.ListenAddr)
 	var lc net.ListenConfig
 	ln, err := lc.Listen(startCtx, "tcp", cfg.ListenAddr)
 	if err != nil {
-		return errors.Join(fmt.Errorf("http server: %w", err), closeService(svc, drainTimeout), closeEngine(eng), closeDB(db))
+		return errors.Join(fmt.Errorf("http server: %w", err), closeWatcher(watcher, drainTimeout),
+			closeService(svc, drainTimeout), closeEngine(eng), closeDB(db))
 	}
 	apiLogger.Info("api listening", "addr", ln.Addr().String())
 	served := make(chan error, 1)
@@ -193,10 +217,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 
 	select {
 	case <-ctx.Done():
-		return shutdown(srv, svc, eng, db, logger, drainTimeout, shutdownTimeout)
+		return shutdown(srv, watcher, svc, eng, db, logger, drainTimeout, shutdownTimeout)
 	case err := <-served:
 		// Serve returns only on an error of the listener before a shutdown.
-		return errors.Join(fmt.Errorf("http server: %w", err), shutdown(srv, svc, eng, db, logger, drainTimeout, shutdownTimeout))
+		return errors.Join(fmt.Errorf("http server: %w", err), shutdown(srv, watcher, svc, eng, db, logger, drainTimeout, shutdownTimeout))
 	}
 }
 
@@ -206,7 +230,8 @@ type httpServer interface {
 	Close() error
 }
 
-// serviceCloser is the part of the service that shutdown uses.
+// serviceCloser is the part of the service, and of the watch folder, that
+// shutdown uses.
 type serviceCloser interface {
 	Close(ctx context.Context) error
 }
@@ -215,22 +240,24 @@ type serviceCloser interface {
 //
 //  1. the HTTP server, which stops taking requests and waits up to drain for
 //     the running ones; past drain it closes their connections;
-//  2. the service, which refuses new operations and waits for the running
+//  2. the watch folder, which stops adding torrents, within what is left of
+//     drain;
+//  3. the service, which refuses new operations and waits for the running
 //     ones for what is left of drain;
-//  3. the torrent client, which saves the piece completion;
-//  4. the database, which writes its write-ahead log back.
+//  4. the torrent client, which saves the piece completion;
+//  5. the database, which writes its write-ahead log back.
 //
 // The time it took goes in the stopped line. If it has not finished within
 // limit, it returns an error naming the step it is in, and leaves that step
 // running: the process is about to exit.
-func shutdown(srv httpServer, svc serviceCloser, eng, db io.Closer, logger *slog.Logger, drain, limit time.Duration) error {
+func shutdown(srv httpServer, watcher, svc serviceCloser, eng, db io.Closer, logger *slog.Logger, drain, limit time.Duration) error {
 	start := time.Now()
 	logger.Info("stopping")
 	var step atomic.Pointer[string]
 	first := "http server"
 	step.Store(&first)
 	done := make(chan error, 1)
-	go func() { done <- stopAll(srv, svc, eng, db, logger, drain, &step) }()
+	go func() { done <- stopAll(srv, watcher, svc, eng, db, logger, drain, &step) }()
 
 	timer := time.NewTimer(limit)
 	defer timer.Stop()
@@ -246,36 +273,43 @@ func shutdown(srv httpServer, svc serviceCloser, eng, db io.Closer, logger *slog
 	}
 }
 
-// stopAll closes srv, svc, eng and db, in this order. step is the HTTP
-// server when it is called; stopAll sets it to the part it goes on to close.
-// The HTTP server and the service share the drain time.
-func stopAll(srv httpServer, svc serviceCloser, eng, db io.Closer, logger *slog.Logger, drain time.Duration, step *atomic.Pointer[string]) error {
+// stopAll closes srv, watcher, svc, eng and db, in this order. step is the
+// HTTP server when it is called; stopAll sets it to the part it goes on to
+// close. The HTTP server, the watch folder and the service share the drain
+// time.
+func stopAll(srv httpServer, watcher, svc serviceCloser, eng, db io.Closer, logger *slog.Logger, drain time.Duration, step *atomic.Pointer[string]) error {
 	set := func(s string) { step.Store(&s) }
 	ctx, cancel := context.WithTimeout(context.Background(), drain)
 	defer cancel()
-	var httpErr error
+	var stopErr error
 	if err := srv.Shutdown(ctx); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			logger.Warn("requests still running after the drain time, closing their connections", "drain", drain)
 		} else {
-			httpErr = fmt.Errorf("http server: %w", err)
+			stopErr = fmt.Errorf("http server: %w", err)
 		}
 		if err := srv.Close(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			httpErr = errors.Join(httpErr, fmt.Errorf("http server: %w", err))
+			stopErr = errors.Join(stopErr, fmt.Errorf("http server: %w", err))
 		}
+	}
+	set("watch folder")
+	// A watch folder that does not stop in time is left behind: the service
+	// cancels what it still runs there.
+	if err := watcher.Close(ctx); err != nil {
+		stopErr = errors.Join(stopErr, fmt.Errorf("watch folder: %w", err))
 	}
 	set("service")
 	if err := svc.Close(ctx); err != nil {
 		set("torrent client")
-		return errors.Join(httpErr, fmt.Errorf("service: %w", err), closeEngine(eng), closeDB(db))
+		return errors.Join(stopErr, fmt.Errorf("service: %w", err), closeEngine(eng), closeDB(db))
 	}
 	set("torrent client")
 	if err := eng.Close(); err != nil {
 		set("database")
-		return errors.Join(httpErr, fmt.Errorf("torrent client: %w", err), closeDB(db))
+		return errors.Join(stopErr, fmt.Errorf("torrent client: %w", err), closeDB(db))
 	}
 	set("database")
-	return errors.Join(httpErr, closeDB(db))
+	return errors.Join(stopErr, closeDB(db))
 }
 
 // closeService closes the service, for an error path, waiting up to drain for
@@ -285,6 +319,17 @@ func closeService(svc serviceCloser, drain time.Duration) error {
 	defer cancel()
 	if err := svc.Close(ctx); err != nil {
 		return fmt.Errorf("service: %w", err)
+	}
+	return nil
+}
+
+// closeWatcher closes the watch folder, for an error path, waiting up to
+// drain for it.
+func closeWatcher(w serviceCloser, drain time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), drain)
+	defer cancel()
+	if err := w.Close(ctx); err != nil {
+		return fmt.Errorf("watch folder: %w", err)
 	}
 	return nil
 }

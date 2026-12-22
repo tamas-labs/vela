@@ -55,6 +55,10 @@ type Options struct {
 	// Limits saved in the store by UpdateSettings override them.
 	SeedRatioLimit       float64
 	SeedTimeLimitMinutes int
+	// WatchFolder are the settings of the watch folder. Their fields saved
+	// in the store by UpdateSettings override these. An empty
+	// ProcessedAction is ProcessedKeep.
+	WatchFolder WatchFolder
 	// PollInterval is how often the service looks for what the engine does
 	// not announce: downloads that finished or failed, to start the next one,
 	// and the metadata of magnet links, to save it. Each round also checks
@@ -123,6 +127,9 @@ type Service struct {
 	// held, and with mu too if it changes what mu guards.
 	mu       sync.RWMutex
 	settings Settings
+	// changed is closed and replaced when the settings change; see
+	// SettingsChanged.
+	changed  chan struct{}
 	torrents map[engine.InfoHash]*entry
 	queue    []engine.InfoHash // the queued torrents, the next to start first
 
@@ -241,6 +248,9 @@ func New(ctx context.Context, eng engine.Engine, st store.Store, opts Options) (
 	if opts.AltSpeed == (AltSpeed{}) {
 		opts.AltSpeed.Days = schedule.AllDays
 	}
+	if opts.WatchFolder.ProcessedAction == "" {
+		opts.WatchFolder.ProcessedAction = ProcessedKeep
+	}
 	def := Settings{
 		MaxActiveDownloads:   opts.MaxActiveDownloads,
 		DownloadRateLimit:    opts.DownloadRateLimit,
@@ -248,6 +258,7 @@ func New(ctx context.Context, eng engine.Engine, st store.Store, opts Options) (
 		AltSpeed:             opts.AltSpeed,
 		SeedRatioLimit:       opts.SeedRatioLimit,
 		SeedTimeLimitMinutes: opts.SeedTimeLimitMinutes,
+		WatchFolder:          opts.WatchFolder,
 	}
 	if err := def.validate(); err != nil {
 		return nil, fmt.Errorf("options: %w", err)
@@ -285,6 +296,7 @@ func New(ctx context.Context, eng engine.Engine, st store.Store, opts Options) (
 		drained:  make(chan struct{}),
 		torrents: make(map[engine.InfoHash]*entry),
 		settings: settings,
+		changed:  make(chan struct{}),
 	}
 	// Close cancels abort; ctx only bounds New.
 	s.abort, s.cancelAbort = context.WithCancel(context.Background())

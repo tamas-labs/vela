@@ -52,6 +52,7 @@ func (s *Server) UpdateSettings(ctx context.Context, req gen.UpdateSettingsReque
 		AltSpeed:             altSpeedPatch(patch.AltSpeed),
 		SeedRatioLimit:       patch.SeedRatioLimit,
 		SeedTimeLimitMinutes: patch.SeedTimeLimitMinutes,
+		WatchFolder:          watchFolderPatch(patch.WatchFolder),
 	})
 	if err != nil {
 		return nil, err
@@ -83,6 +84,21 @@ func altSpeedPatch(p *gen.AltSpeedPatch) *service.AltSpeedPatch {
 	return out
 }
 
+// watchFolderPatch returns the change of the watch folder for the
+// service, nil if p is. The service checks the action, so an unknown one is
+// refused with the field's name like any invalid value.
+func watchFolderPatch(p *gen.WatchFolderPatch) *service.WatchFolderPatch {
+	if p == nil {
+		return nil
+	}
+	out := &service.WatchFolderPatch{Enabled: p.Enabled, RescanIntervalHours: p.RescanIntervalHours}
+	if p.ProcessedAction != nil {
+		a := string(*p.ProcessedAction)
+		out.ProcessedAction = &a
+	}
+	return out
+}
+
 // settingsDTO returns the settings as the API reports them.
 func settingsDTO(st service.Settings) gen.Settings {
 	a := st.AltSpeed
@@ -105,6 +121,11 @@ func settingsDTO(st service.Settings) gen.Settings {
 		},
 		SeedRatioLimit:       st.SeedRatioLimit,
 		SeedTimeLimitMinutes: st.SeedTimeLimitMinutes,
+		WatchFolder: gen.WatchFolder{
+			Enabled:             st.WatchFolder.Enabled,
+			RescanIntervalHours: st.WatchFolder.RescanIntervalHours,
+			ProcessedAction:     gen.ProcessedAction(st.WatchFolder.ProcessedAction),
+		},
 	}
 }
 

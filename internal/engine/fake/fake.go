@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/tamas-labs/vela/internal/engine"
+	"github.com/tamas-labs/vela/internal/engine/torrentmeta"
 )
 
 // Engine is the in-memory engine. The zero value is not usable; call New.
@@ -24,9 +25,9 @@ type Engine struct {
 type torrent struct {
 	status      engine.Status
 	hasMetadata bool
-	metainfo    []byte // the .torrent file; nil until the metadata is there
-	files       []file // the files of the metadata
-	completed   bool   // AddRequest.Completed
+	metainfo    []byte             // the .torrent file; nil until the metadata is there
+	files       []torrentmeta.File // the files of the metadata
+	completed   bool               // AddRequest.Completed
 	// paused is set by Pause and AddRequest.Paused, and cleared by Resume:
 	// a torrent in StateError keeps it, so Verify knows to stay paused.
 	paused   bool
@@ -69,21 +70,21 @@ func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status,
 
 	t := &torrent{status: engine.Status{SavePath: req.SavePath}, completed: req.Completed, paused: req.Paused}
 	if req.Magnet != "" {
-		hash, name, err := parseMagnet(req.Magnet)
+		hash, name, err := torrentmeta.ParseMagnet(req.Magnet)
 		if err != nil {
 			return engine.Status{}, err
 		}
 		t.status.InfoHash, t.status.Name = hash, name
 		t.pendingSkip = slices.Clone(req.SkipFiles)
 	} else {
-		meta, err := parseTorrent(req.Torrent)
+		meta, err := torrentmeta.Parse(req.Torrent)
 		if err != nil {
 			return engine.Status{}, err
 		}
-		t.status.InfoHash, t.status.Name, t.status.Size = meta.hash, meta.name, meta.size
+		t.status.InfoHash, t.status.Name, t.status.Size = meta.InfoHash, meta.Name, meta.Size
 		t.hasMetadata = true
 		t.metainfo = bytes.Clone(req.Torrent)
-		t.files, t.fullSize = meta.files, meta.size
+		t.files, t.fullSize = meta.Files, meta.Size
 		if err := t.setSkip(req.SkipFiles); err != nil {
 			return engine.Status{}, err
 		}
@@ -145,10 +146,10 @@ func (t *torrent) runningState() engine.State {
 
 // listed calls fn with each file that Files lists, the padding left out, and
 // its index in Files.
-func (t *torrent) listed(fn func(i int, f file)) {
+func (t *torrent) listed(fn func(i int, f torrentmeta.File)) {
 	i := 0
 	for _, f := range t.files {
-		if f.padding {
+		if f.Padding {
 			continue
 		}
 		fn(i, f)
@@ -163,12 +164,12 @@ func (t *torrent) skipped(i int) bool {
 
 // selectedFiles returns the files that are not skipped, the padding
 // included.
-func (t *torrent) selectedFiles() []file {
+func (t *torrent) selectedFiles() []torrentmeta.File {
 	if t.skip == nil {
 		return t.files
 	}
-	var files []file
-	t.listed(func(i int, f file) {
+	var files []torrentmeta.File
+	t.listed(func(i int, f torrentmeta.File) {
 		if !t.skip[i] {
 			files = append(files, f)
 		}
@@ -186,16 +187,16 @@ func (t *torrent) fileDone() []int64 {
 	i := 0
 	for _, f := range t.files {
 		switch {
-		case f.padding:
+		case f.Padding:
 			if t.skip == nil {
-				left -= f.length
+				left -= f.Length
 			}
 			continue
 		case t.skipped(i):
 			done = append(done, t.kept[i])
 		default:
-			done = append(done, min(f.length, max(left, 0)))
-			left -= f.length
+			done = append(done, min(f.Length, max(left, 0)))
+			left -= f.Length
 		}
 		i++
 	}
@@ -207,7 +208,7 @@ func (t *torrent) fileDone() []int64 {
 // selected files, and BytesCompleted what is downloaded of them.
 func (t *torrent) setSkip(skip []int) error {
 	n := 0
-	t.listed(func(int, file) { n++ })
+	t.listed(func(int, torrentmeta.File) { n++ })
 	marks := make([]bool, n)
 	for _, i := range skip {
 		if i < 0 || i >= n {
@@ -223,18 +224,18 @@ func (t *torrent) setSkip(skip []int) error {
 	kept := make([]int64, n)
 	var size, completed, padding int64
 	allDone := true
-	t.listed(func(i int, f file) {
+	t.listed(func(i int, f torrentmeta.File) {
 		if marks[i] {
 			kept[i] = done[i]
 			return
 		}
-		size += f.length
+		size += f.Length
 		completed += done[i]
-		allDone = allDone && done[i] >= f.length
+		allDone = allDone && done[i] >= f.Length
 	})
 	for _, f := range t.files {
-		if f.padding {
-			padding += f.length
+		if f.Padding {
+			padding += f.Length
 		}
 	}
 	if len(skip) == 0 {
@@ -259,7 +260,7 @@ func (t *torrent) setSkip(skip []int) error {
 // now that the metadata is there; an index out of range is ignored.
 func (t *torrent) applyPendingSkip() {
 	n := 0
-	t.listed(func(int, file) { n++ })
+	t.listed(func(int, torrentmeta.File) { n++ })
 	skip := slices.DeleteFunc(t.pendingSkip, func(i int) bool { return i < 0 || i >= n })
 	t.pendingSkip = nil
 	if err := t.setSkip(skip); err != nil {
@@ -420,10 +421,10 @@ func (e *Engine) Files(ctx context.Context, hash engine.InfoHash) ([]engine.File
 	}
 	list := make([]engine.File, 0, len(t.files))
 	done := t.fileDone()
-	t.listed(func(i int, f file) {
+	t.listed(func(i int, f torrentmeta.File) {
 		list = append(list, engine.File{
-			Path:           strings.Join(f.path, "/"),
-			Size:           f.length,
+			Path:           strings.Join(f.Path, "/"),
+			Size:           f.Length,
 			BytesCompleted: done[i],
 			Selected:       !t.skipped(i),
 		})
@@ -481,12 +482,12 @@ func (e *Engine) Skipped(hash engine.InfoHash) []int {
 // ignored, and the files of a torrent added with AddRequest.Completed are
 // checked, as in Add.
 func (e *Engine) GotMetadata(hash engine.InfoHash, data []byte) error {
-	meta, err := parseTorrent(data)
+	meta, err := torrentmeta.Parse(data)
 	if err != nil {
 		return err
 	}
-	if meta.hash != hash {
-		return fmt.Errorf("%w: the .torrent file is of %s, not %s", engine.ErrInvalidInput, meta.hash, hash)
+	if meta.InfoHash != hash {
+		return fmt.Errorf("%w: the .torrent file is of %s, not %s", engine.ErrInvalidInput, meta.InfoHash, hash)
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -496,8 +497,8 @@ func (e *Engine) GotMetadata(hash engine.InfoHash, data []byte) error {
 	}
 	t.hasMetadata = true
 	t.metainfo = bytes.Clone(data)
-	t.files, t.fullSize = meta.files, meta.size
-	t.status.Name, t.status.Size = meta.name, meta.size
+	t.files, t.fullSize = meta.Files, meta.Size
+	t.status.Name, t.status.Size = meta.Name, meta.Size
 	t.applyPendingSkip()
 	if t.status.State == engine.StateMetadata {
 		t.status.State = t.runningState()

@@ -24,6 +24,10 @@ const (
 // minSeedRatioLimit is the lowest SeedRatioLimit but 0, which is no limit.
 const minSeedRatioLimit = 0.1
 
+// maxRescanIntervalHours is the largest WatchFolder.RescanIntervalHours: a
+// week.
+const maxRescanIntervalHours = 168
+
 // The store's keys of the settings: the names of the fields of Settings,
 // which are those of the configuration too, those of AltSpeed after a dot.
 // The values are text.
@@ -39,6 +43,9 @@ const (
 	settingAltSpeedTo                = "AltSpeed.To"
 	settingSeedRatioLimit            = "SeedRatioLimit"
 	settingSeedTimeLimitMinutes      = "SeedTimeLimitMinutes"
+	settingWatchFolderEnabled        = "WatchFolder.Enabled"
+	settingWatchFolderRescanInterval = "WatchFolder.RescanIntervalHours"
+	settingWatchFolderAction         = "WatchFolder.ProcessedAction"
 )
 
 // Settings are the settings that can be changed at run time. The
@@ -61,7 +68,35 @@ type Settings struct {
 	// SeedTimeLimitMinutes pauses a seeding torrent this many minutes after
 	// its download completed; 0 is no limit.
 	SeedTimeLimitMinutes int
+	// WatchFolder are the settings of the watch folder, which the watch
+	// package acts on.
+	WatchFolder WatchFolder
 }
+
+// WatchFolder are the settings of the watch folder: while it is enabled,
+// the .torrent files copied anywhere under the download root are added.
+type WatchFolder struct {
+	Enabled bool
+	// RescanIntervalHours is how often, in hours, the whole download root
+	// is looked through for the files the watching missed, 0 to 168; 0 is
+	// never.
+	RescanIntervalHours int
+	// ProcessedAction is what happens to a processed file.
+	ProcessedAction ProcessedAction
+}
+
+// ProcessedAction is what the watch folder does with a .torrent file it
+// processed.
+type ProcessedAction string
+
+// The values of ProcessedAction.
+const (
+	// ProcessedKeep leaves the file as it is.
+	ProcessedKeep ProcessedAction = "keep"
+	// ProcessedRename renames the file to .torrent.added, or to
+	// .torrent.failed if it is not valid.
+	ProcessedRename ProcessedAction = "rename"
+)
 
 // AltSpeed are the alternative rate limits: while they are enabled, on the
 // days Days from From up to To on the clock of the service's zone, they
@@ -94,6 +129,15 @@ type SettingsPatch struct {
 	// SeedRatioLimit and SeedTimeLimitMinutes change the seed limits.
 	SeedRatioLimit       *float64
 	SeedTimeLimitMinutes *int
+	WatchFolder          *WatchFolderPatch
+}
+
+// WatchFolderPatch is a change of the settings of the watch folder: a nil
+// field leaves the setting as it is. ProcessedAction is keep or rename.
+type WatchFolderPatch struct {
+	Enabled             *bool
+	RescanIntervalHours *int
+	ProcessedAction     *string
 }
 
 // AltSpeedPatch is a change of the alternative rate limits: a nil field
@@ -235,6 +279,44 @@ func parseSeedTimeLimit(value string) (int, error) {
 	return n, checkSeedTimeLimit(n)
 }
 
+// checkRescanInterval returns a *SettingError if n is out of its range.
+func checkRescanInterval(n int) error {
+	if n < 0 || n > maxRescanIntervalHours {
+		return &SettingError{
+			Field: settingWatchFolderRescanInterval,
+			Err:   fmt.Errorf("%d is out of range 0-%d; 0 is never", n, maxRescanIntervalHours),
+		}
+	}
+	return nil
+}
+
+// parseRescanInterval reads a saved WatchFolder.RescanIntervalHours.
+func parseRescanInterval(value string) (int, error) {
+	n, err := strconv.Atoi(value)
+	if err != nil {
+		return 0, fmt.Errorf("%q is not a whole number", value)
+	}
+	return n, checkRescanInterval(n)
+}
+
+// checkProcessedAction returns a *SettingError if a is neither keep nor
+// rename.
+func checkProcessedAction(a ProcessedAction) error {
+	if a != ProcessedKeep && a != ProcessedRename {
+		return &SettingError{
+			Field: settingWatchFolderAction,
+			Err:   fmt.Errorf("%q is invalid, want %s or %s", a, ProcessedKeep, ProcessedRename),
+		}
+	}
+	return nil
+}
+
+// parseProcessedAction reads a saved WatchFolder.ProcessedAction.
+func parseProcessedAction(value string) (ProcessedAction, error) {
+	a := ProcessedAction(value)
+	return a, checkProcessedAction(a)
+}
+
 // validate returns the *SettingError of every invalid setting, joined.
 func (s Settings) validate() error {
 	return errors.Join(
@@ -248,6 +330,8 @@ func (s Settings) validate() error {
 		checkTimeOfDay(settingAltSpeedTo, s.AltSpeed.To),
 		checkSeedRatioLimit(s.SeedRatioLimit),
 		checkSeedTimeLimit(s.SeedTimeLimitMinutes),
+		checkRescanInterval(s.WatchFolder.RescanIntervalHours),
+		checkProcessedAction(s.WatchFolder.ProcessedAction),
 	)
 }
 
@@ -315,7 +399,38 @@ func (p SettingsPatch) apply(cur Settings) (Settings, map[string]string, error) 
 		next.SeedTimeLimitMinutes = n
 		values[settingSeedTimeLimitMinutes] = strconv.Itoa(n)
 	}
+	if p.WatchFolder != nil {
+		if err := p.WatchFolder.apply(&next.WatchFolder, values); err != nil {
+			return Settings{}, nil, err
+		}
+	}
 	return next, values, nil
+}
+
+// apply sets the fields of w that p sets and adds them to values under
+// their keys. It returns a *SettingError for the first invalid value.
+func (p WatchFolderPatch) apply(w *WatchFolder, values map[string]string) error {
+	if p.Enabled != nil {
+		w.Enabled = *p.Enabled
+		values[settingWatchFolderEnabled] = strconv.FormatBool(*p.Enabled)
+	}
+	if p.RescanIntervalHours != nil {
+		n := *p.RescanIntervalHours
+		if err := checkRescanInterval(n); err != nil {
+			return err
+		}
+		w.RescanIntervalHours = n
+		values[settingWatchFolderRescanInterval] = strconv.Itoa(n)
+	}
+	if p.ProcessedAction != nil {
+		a := ProcessedAction(*p.ProcessedAction)
+		if err := checkProcessedAction(a); err != nil {
+			return err
+		}
+		w.ProcessedAction = a
+		values[settingWatchFolderAction] = string(a)
+	}
+	return nil
 }
 
 // apply sets the fields of a that p sets, but the rate limits, and adds
@@ -379,6 +494,9 @@ func loadSettings(ctx context.Context, st store.Store, def Settings, logger *slo
 		loadSetting(ctx, st, settingAltSpeedTo, &a.To, schedule.ParseTimeOfDay, logger),
 		loadSetting(ctx, st, settingSeedRatioLimit, &s.SeedRatioLimit, parseSeedRatioLimit, logger),
 		loadSetting(ctx, st, settingSeedTimeLimitMinutes, &s.SeedTimeLimitMinutes, parseSeedTimeLimit, logger),
+		loadSetting(ctx, st, settingWatchFolderEnabled, &s.WatchFolder.Enabled, parseBool, logger),
+		loadSetting(ctx, st, settingWatchFolderRescanInterval, &s.WatchFolder.RescanIntervalHours, parseRescanInterval, logger),
+		loadSetting(ctx, st, settingWatchFolderAction, &s.WatchFolder.ProcessedAction, parseProcessedAction, logger),
 	); err != nil {
 		return Settings{}, err
 	}
@@ -433,7 +551,9 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 //     saved and reported: the failure is logged, and the poll loop tries
 //     again;
 //   - lowered seed limits pause the seeding torrents that reached them at
-//     once; raised or turned off, they restart none that a limit paused.
+//     once; raised or turned off, they restart none that a limit paused;
+//   - the channel of SettingsChanged is closed, so the watch folder reads
+//     its settings again.
 func (s *Service) UpdateSettings(ctx context.Context, p SettingsPatch) (Settings, error) {
 	ctx, end, err := s.begin(ctx)
 	if err != nil {
@@ -452,7 +572,18 @@ func (s *Service) UpdateSettings(ctx context.Context, p SettingsPatch) (Settings
 	prev := s.settings
 	s.settings = next
 	s.settingsChangedLocked(ctx, prev)
+	close(s.changed)
+	s.changed = make(chan struct{})
 	return next, nil
+}
+
+// SettingsChanged returns a channel that is closed when the settings next
+// change: read the settings after taking it, and take a new one once it is
+// closed. It does not wait for the operations, and works after Close too.
+func (s *Service) SettingsChanged() <-chan struct{} {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.changed
 }
 
 // settingsChangedLocked lets the parts of the service that the settings
@@ -476,5 +607,9 @@ func (s *Service) settingsChangedLocked(ctx context.Context, prev Settings) {
 		s.logger.Info("seed limits changed",
 			"seed_ratio_limit", s.settings.SeedRatioLimit, "seed_time_limit_minutes", s.settings.SeedTimeLimitMinutes)
 		s.checkSeedLimitsLocked(ctx, time.Now())
+	}
+	if w := s.settings.WatchFolder; w != prev.WatchFolder {
+		s.logger.Info("watch folder settings changed", "enabled", w.Enabled,
+			"rescan_interval_hours", w.RescanIntervalHours, "processed_action", string(w.ProcessedAction))
 	}
 }

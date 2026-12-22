@@ -415,7 +415,7 @@ func TestSeedLimitSettings(t *testing.T) {
 	svc, _ := newServiceWith(t, fake.New(), db, service.Options{
 		MaxActiveDownloads: 1, PollInterval: noPoll, SeedRatioLimit: 2, SeedTimeLimitMinutes: 60,
 	})
-	wantSettings(t, svc, service.Settings{MaxActiveDownloads: 1, AltSpeed: altOff(), SeedRatioLimit: 2, SeedTimeLimitMinutes: 60})
+	wantSettings(t, svc, service.Settings{MaxActiveDownloads: 1, AltSpeed: altOff(), SeedRatioLimit: 2, SeedTimeLimitMinutes: 60, WatchFolder: watchOff()})
 
 	ratio, minutes := 1.5, 1440
 	if _, err := svc.UpdateSettings(t.Context(), service.SettingsPatch{SeedRatioLimit: &ratio, SeedTimeLimitMinutes: &minutes}); err != nil {
@@ -427,7 +427,7 @@ func TestSeedLimitSettings(t *testing.T) {
 		}
 	}
 	again, _ := newServiceWith(t, fake.New(), db, service.Options{MaxActiveDownloads: 1, PollInterval: noPoll})
-	wantSettings(t, again, service.Settings{MaxActiveDownloads: 1, AltSpeed: altOff(), SeedRatioLimit: 1.5, SeedTimeLimitMinutes: 1440})
+	wantSettings(t, again, service.Settings{MaxActiveDownloads: 1, AltSpeed: altOff(), SeedRatioLimit: 1.5, SeedTimeLimitMinutes: 1440, WatchFolder: watchOff()})
 }
 
 func TestUpdateSeedLimitsInvalid(t *testing.T) {
@@ -452,7 +452,7 @@ func TestUpdateSeedLimitsInvalid(t *testing.T) {
 			if !errors.As(err, &serr) || serr.Field != tt.field || !errors.Is(err, engine.ErrInvalidInput) {
 				t.Fatalf("UpdateSettings() error = %v, want a SettingError of %s", err, tt.field)
 			}
-			wantSettings(t, svc, service.Settings{MaxActiveDownloads: 1, AltSpeed: altOff()})
+			wantSettings(t, svc, service.Settings{MaxActiveDownloads: 1, AltSpeed: altOff(), WatchFolder: watchOff()})
 			if _, err := db.GetSetting(t.Context(), tt.field); !errors.Is(err, store.ErrNotFound) {
 				t.Errorf("saved %s after an invalid patch: error = %v, want ErrNotFound", tt.field, err)
 			}
@@ -474,7 +474,7 @@ func TestInvalidSavedSeedLimitsIgnored(t *testing.T) {
 				svc, _ := newServiceWith(t, fake.New(), db, service.Options{
 					MaxActiveDownloads: 1, PollInterval: noPoll, SeedRatioLimit: 3, SeedTimeLimitMinutes: 30,
 				})
-				wantSettings(t, svc, service.Settings{MaxActiveDownloads: 1, AltSpeed: altOff(), SeedRatioLimit: 3, SeedTimeLimitMinutes: 30})
+				wantSettings(t, svc, service.Settings{MaxActiveDownloads: 1, AltSpeed: altOff(), SeedRatioLimit: 3, SeedTimeLimitMinutes: 30, WatchFolder: watchOff()})
 			})
 		}
 	}

@@ -66,6 +66,9 @@ type Config struct {
 	// SeedTimeLimitMinutes pauses a seeding torrent this many minutes after
 	// its download completed; 0 is no limit.
 	SeedTimeLimitMinutes int `yaml:"SeedTimeLimitMinutes"`
+	// WatchFolder adds the .torrent files copied anywhere under DownloadDir,
+	// saving each torrent next to its file.
+	WatchFolder WatchFolder `yaml:"WatchFolder"`
 }
 
 // MinSeedRatioLimit is the lowest SeedRatioLimit but 0.
@@ -93,6 +96,34 @@ type AltSpeed struct {
 	To   string `yaml:"To"`
 }
 
+// The values of WatchFolder.ProcessedAction.
+const (
+	// ProcessedKeep leaves a processed .torrent file as it is.
+	ProcessedKeep = "keep"
+	// ProcessedRename renames a processed .torrent file to .torrent.added,
+	// or to .torrent.failed if it is not valid.
+	ProcessedRename = "rename"
+)
+
+// MaxRescanIntervalHours is the largest WatchFolder.RescanIntervalHours: a
+// week.
+const MaxRescanIntervalHours = 168
+
+// WatchFolder is the watch folder: the .torrent files copied anywhere under
+// DownloadDir are added, each torrent saved in the folder of its file. A
+// section of Config: its YAML keys are under WatchFolder, and its VELA_
+// variables start with VELA_WATCH_FOLDER_.
+type WatchFolder struct {
+	// Enabled turns the watch folder on.
+	Enabled bool `yaml:"Enabled"`
+	// RescanIntervalHours is how often, in hours, the whole download root
+	// is looked through for the files the watching missed, 0 to 168; 0 is
+	// never. It is always looked through at startup.
+	RescanIntervalHours int `yaml:"RescanIntervalHours"`
+	// ProcessedAction is what happens to a processed file: keep or rename.
+	ProcessedAction string `yaml:"ProcessedAction"`
+}
+
 // Defaults returns the configuration used when neither the file nor the
 // environment sets a field. The paths are the NAS layout.
 func Defaults() Config {
@@ -114,6 +145,8 @@ func Defaults() Config {
 			To:   "23:00",
 		},
 		TimeZone: "Europe/Budapest",
+
+		WatchFolder: WatchFolder{ProcessedAction: ProcessedKeep},
 	}
 }
 
@@ -152,6 +185,9 @@ func envVars(c *Config) []envVar {
 		{"VELA_TIME_ZONE", &c.TimeZone},
 		{"VELA_SEED_RATIO_LIMIT", &c.SeedRatioLimit},
 		{"VELA_SEED_TIME_LIMIT_MINUTES", &c.SeedTimeLimitMinutes},
+		{"VELA_WATCH_FOLDER_ENABLED", &c.WatchFolder.Enabled},
+		{"VELA_WATCH_FOLDER_RESCAN_INTERVAL_HOURS", &c.WatchFolder.RescanIntervalHours},
+		{"VELA_WATCH_FOLDER_PROCESSED_ACTION", &c.WatchFolder.ProcessedAction},
 	}
 }
 
@@ -298,6 +334,21 @@ func (c Config) Validate() error {
 	}
 	if c.SeedTimeLimitMinutes < 0 {
 		errs = append(errs, fmt.Errorf("SeedTimeLimitMinutes %d is invalid, want 0 (no limit) or more", c.SeedTimeLimitMinutes))
+	}
+	errs = append(errs, c.WatchFolder.validate())
+	return errors.Join(errs...)
+}
+
+// validate checks the section, with the field names under WatchFolder.
+func (w WatchFolder) validate() error {
+	var errs []error
+	if w.RescanIntervalHours < 0 || w.RescanIntervalHours > MaxRescanIntervalHours {
+		errs = append(errs, fmt.Errorf("WatchFolder.RescanIntervalHours %d is invalid, want 0 (never) to %d",
+			w.RescanIntervalHours, MaxRescanIntervalHours))
+	}
+	if w.ProcessedAction != ProcessedKeep && w.ProcessedAction != ProcessedRename {
+		errs = append(errs, fmt.Errorf("WatchFolder.ProcessedAction %q is invalid, want %s or %s",
+			w.ProcessedAction, ProcessedKeep, ProcessedRename))
 	}
 	return errors.Join(errs...)
 }
@@ -486,5 +537,10 @@ func (c Config) LogValue() slog.Value {
 		slog.String("TimeZone", c.TimeZone),
 		slog.Float64("SeedRatioLimit", c.SeedRatioLimit),
 		slog.Int("SeedTimeLimitMinutes", c.SeedTimeLimitMinutes),
+		slog.Group("WatchFolder",
+			slog.Bool("Enabled", c.WatchFolder.Enabled),
+			slog.Int("RescanIntervalHours", c.WatchFolder.RescanIntervalHours),
+			slog.String("ProcessedAction", c.WatchFolder.ProcessedAction),
+		),
 	)
 }

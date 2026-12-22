@@ -7,8 +7,8 @@ info:
     Vela is a torrent daemon for a Synology NAS. This API controls it from the
     local network or a VPN: adding, listing, pausing, resuming, removing and
     re-downloading torrents, ordering the download queue, choosing the files
-    of a torrent to download and the folder they are saved in, and changing
-    the settings of the daemon at run time.
+    of a torrent to download and the folder they are saved in, changing
+    the settings of the daemon at run time, and following the watch folder.
 
     Conventions:
 
@@ -41,6 +41,10 @@ tags:
     description: The folders under the download root.
   - name: settings
     description: The settings that can be changed at run time.
+  - name: watch
+    description: |
+      The watch folder: the .torrent files copied anywhere under the
+      download root are added, each torrent saved in the folder of its file.
 
 paths:
   /api/v1/health:
@@ -544,8 +548,8 @@ paths:
         field, e.g. `maxActiveDownloads: 25 is out of range 1-20`, or
         `altSpeed.from: ...` for a field of `altSpeed`. An unknown field, a
         `null` or a value of the wrong type is a 400 too, at any depth. An
-        empty object changes nothing, and so does an `altSpeed` without
-        fields. The body may be at most 64 KiB.
+        empty object changes nothing, and so does an `altSpeed` or a
+        `watchFolder` without fields. The body may be at most 64 KiB.
       tags: [settings]
       requestBody:
         required: true
@@ -573,6 +577,56 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "413":
           $ref: "#/components/responses/RequestTooLarge"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/ShuttingDown"
+
+  /api/v1/watch/rescan:
+    post:
+      operationId: rescanWatchFolder
+      summary: Rescan the watch folder
+      description: |
+        Looks through the whole download root for the .torrent files the
+        watching missed, in the background: the answer comes at once. If a
+        rescan is running already, no second one starts. A file processed
+        before is processed again only if its size or modification time
+        changed. Meant for a cron job or the Task Scheduler of DSM too;
+        `vela watch rescan` calls it.
+      tags: [watch]
+      responses:
+        "202":
+          description: The rescan is running.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/WatchDisabled"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/ShuttingDown"
+
+  /api/v1/watch/events:
+    get:
+      operationId: listWatchEvents
+      summary: List the files the watch folder processed
+      description: |
+        The last 100 files the watch folder processed since the daemon
+        started, the newest first. A file is processed once: a file found
+        again unchanged is not listed again.
+      tags: [watch]
+      responses:
+        "200":
+          description: The files, the newest first.
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  $ref: "#/components/schemas/WatchEvent"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "500":
           $ref: "#/components/responses/Internal"
         "503":
@@ -643,6 +697,16 @@ components:
             error:
               code: already_exists
               message: torrent already exists
+    WatchDisabled:
+      description: The watch folder is off (`watch_disabled`); turn it on with `watchFolder.enabled`.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: watch_disabled
+              message: the watch folder is off
     RequestTooLarge:
       description: The request body is too large (`request_too_large`).
       content:
@@ -1001,7 +1065,7 @@ components:
     Settings:
       type: object
       description: The settings that can be changed at run time.
-      required: [maxActiveDownloads, downloadRateLimit, uploadRateLimit, altSpeed, seedRatioLimit, seedTimeLimitMinutes]
+      required: [maxActiveDownloads, downloadRateLimit, uploadRateLimit, altSpeed, seedRatioLimit, seedTimeLimitMinutes, watchFolder]
       properties:
         maxActiveDownloads:
           type: integer
@@ -1046,6 +1110,8 @@ components:
             A seeding torrent is paused this many minutes after its download
             completed (`completedAt`); 0 is no limit. It applies as
             `seedRatioLimit` does.
+        watchFolder:
+          $ref: "#/components/schemas/WatchFolder"
       example:
         maxActiveDownloads: 3
         downloadRateLimit: 0
@@ -1059,6 +1125,110 @@ components:
           to: "23:00"
         seedRatioLimit: 2
         seedTimeLimitMinutes: 0
+        watchFolder:
+          enabled: true
+          rescanIntervalHours: 24
+          processedAction: keep
+
+    WatchFolder:
+      type: object
+      description: |
+        The watch folder: while it is enabled, a .torrent file copied
+        anywhere under the download root, e.g. over SMB, is added, and the
+        torrent is saved in the folder of the file: `Movies/x.torrent`
+        downloads into `Movies`. Hidden folders (a leading dot), the system
+        folders of DSM (`@eaDir`, `#recycle`) and the content of the torrents
+        already there are left out. A file is processed once, after its size
+        stayed the same for a few seconds; it is processed again only if its
+        size or modification time changes. A torrent is added once, by its
+        info hash, whatever the name of its file. `GET /api/v1/watch/events`
+        lists the results. Turning it on looks through the whole download
+        root; turning it off stops the watching at once.
+      required: [enabled, rescanIntervalHours, processedAction]
+      properties:
+        enabled:
+          type: boolean
+          description: Turns the watch folder on.
+        rescanIntervalHours:
+          type: integer
+          minimum: 0
+          maximum: 168
+          description: |
+            How often, in hours, the whole download root is looked through
+            for the files the watching missed; 0 is never. It is always looked
+            through when the watch folder starts.
+        processedAction:
+          $ref: "#/components/schemas/ProcessedAction"
+
+    ProcessedAction:
+      type: string
+      description: |
+        What happens to a processed .torrent file: `keep` leaves it as it
+        is; `rename` renames it to `.torrent.added` (added, or already
+        there), or to `.torrent.failed` if it is not valid. A file in the
+        content of a torrent is never renamed, nor one whose new name is
+        taken.
+      enum: [keep, rename]
+      x-enum-varnames: [ProcessedActionKeep, ProcessedActionRename]
+
+    WatchFolderPatch:
+      type: object
+      description: |
+        The fields of `WatchFolder` to change; a field left out stays as it
+        is.
+      additionalProperties: false
+      properties:
+        enabled:
+          type: boolean
+        rescanIntervalHours:
+          type: integer
+          minimum: 0
+          maximum: 168
+        processedAction:
+          $ref: "#/components/schemas/ProcessedAction"
+
+    WatchEvent:
+      type: object
+      description: A .torrent file the watch folder processed.
+      required: [path, result, time]
+      properties:
+        path:
+          type: string
+          description: The file, relative to the download root.
+        infoHash:
+          type: string
+          pattern: "^[0-9a-f]{40}$"
+          description: |
+            The info hash of the torrent of the file; missing if it is not
+            known: the file is not valid, or was skipped.
+        result:
+          $ref: "#/components/schemas/WatchResult"
+        error:
+          type: string
+          description: Why the file is not valid; only with `invalid`.
+        time:
+          type: string
+          format: date-time
+          description: When the file was processed.
+      example:
+        path: Movies/x.torrent
+        infoHash: c9e15763f722f23e98a29decdfae341b98d53056
+        result: added
+        time: "2026-12-22T18:04:05Z"
+
+    WatchResult:
+      type: string
+      description: |
+        What processing the file did:
+
+        - `added`: the torrent was added, saved in the folder of the file
+        - `alreadyExists`: the torrent is already there, in any state, so it
+          was not added again
+        - `invalid`: the file is not a valid .torrent file, is larger than
+          10 MiB, or the daemon refused it; see `error`
+        - `skipped`: the file is in the content of a torrent already there
+      enum: [added, alreadyExists, invalid, skipped]
+      x-enum-varnames: [WatchResultAdded, WatchResultAlreadyExists, WatchResultInvalid, WatchResultSkipped]
 
     AltSpeed:
       type: object
@@ -1168,6 +1338,8 @@ components:
         seedTimeLimitMinutes:
           type: integer
           minimum: 0
+        watchFolder:
+          $ref: "#/components/schemas/WatchFolderPatch"
       example:
         downloadRateLimit: 1048576
         altSpeed:
@@ -1261,6 +1433,7 @@ components:
         - `not_restored`: the torrent could not be restored at startup; only removing it works (409)
         - `remove_pending`: the removal of the torrent is not finished; only removing it again works (409)
         - `metadata_pending`: the metadata of the magnet link has not arrived yet, so its files are not known (409)
+        - `watch_disabled`: the watch folder is off (409)
         - `request_too_large`: the request body is too large (413)
         - `not_implemented`: the endpoint is not implemented yet (501)
         - `shutting_down`: the daemon is shutting down (503)
@@ -1275,6 +1448,7 @@ components:
         - not_restored
         - remove_pending
         - metadata_pending
+        - watch_disabled
         - request_too_large
         - not_implemented
         - shutting_down

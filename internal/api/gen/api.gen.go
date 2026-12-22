@@ -35,6 +35,7 @@ const (
 	ErrorCodeRequestTooLarge  ErrorCode = "request_too_large"
 	ErrorCodeShuttingDown     ErrorCode = "shutting_down"
 	ErrorCodeUnauthorized     ErrorCode = "unauthorized"
+	ErrorCodeWatchDisabled    ErrorCode = "watch_disabled"
 )
 
 // Valid indicates whether the value is a known member of the ErrorCode enum.
@@ -65,6 +66,8 @@ func (e ErrorCode) Valid() bool {
 	case ErrorCodeShuttingDown:
 		return true
 	case ErrorCodeUnauthorized:
+		return true
+	case ErrorCodeWatchDisabled:
 		return true
 	default:
 		return false
@@ -104,6 +107,24 @@ func (e PauseReason) Valid() bool {
 	}
 }
 
+// Defines values for ProcessedAction.
+const (
+	ProcessedActionKeep   ProcessedAction = "keep"
+	ProcessedActionRename ProcessedAction = "rename"
+)
+
+// Valid indicates whether the value is a known member of the ProcessedAction enum.
+func (e ProcessedAction) Valid() bool {
+	switch e {
+	case ProcessedActionKeep:
+		return true
+	case ProcessedActionRename:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TorrentState.
 const (
 	TorrentStateDownloading TorrentState = "downloading"
@@ -128,6 +149,30 @@ func (e TorrentState) Valid() bool {
 	case TorrentStateQueued:
 		return true
 	case TorrentStateSeeding:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WatchResult.
+const (
+	WatchResultAdded         WatchResult = "added"
+	WatchResultAlreadyExists WatchResult = "alreadyExists"
+	WatchResultInvalid       WatchResult = "invalid"
+	WatchResultSkipped       WatchResult = "skipped"
+)
+
+// Valid indicates whether the value is a known member of the WatchResult enum.
+func (e WatchResult) Valid() bool {
+	switch e {
+	case WatchResultAdded:
+		return true
+	case WatchResultAlreadyExists:
+		return true
+	case WatchResultInvalid:
+		return true
+	case WatchResultSkipped:
 		return true
 	default:
 		return false
@@ -257,6 +302,7 @@ type ErrorBody struct {
 	// - `not_restored`: the torrent could not be restored at startup; only removing it works (409)
 	// - `remove_pending`: the removal of the torrent is not finished; only removing it again works (409)
 	// - `metadata_pending`: the metadata of the magnet link has not arrived yet, so its files are not known (409)
+	// - `watch_disabled`: the watch folder is off (409)
 	// - `request_too_large`: the request body is too large (413)
 	// - `not_implemented`: the endpoint is not implemented yet (501)
 	// - `shutting_down`: the daemon is shutting down (503)
@@ -278,6 +324,7 @@ type ErrorBody struct {
 // - `not_restored`: the torrent could not be restored at startup; only removing it works (409)
 // - `remove_pending`: the removal of the torrent is not finished; only removing it again works (409)
 // - `metadata_pending`: the metadata of the magnet link has not arrived yet, so its files are not known (409)
+// - `watch_disabled`: the watch folder is off (409)
 // - `request_too_large`: the request body is too large (413)
 // - `not_implemented`: the endpoint is not implemented yet (501)
 // - `shutting_down`: the daemon is shutting down (503)
@@ -330,9 +377,16 @@ type HealthStatus string
 //     it seed without the seed limits from then on.
 type PauseReason string
 
+// ProcessedAction What happens to a processed .torrent file: `keep` leaves it as it
+// is; `rename` renames it to `.torrent.added` (added, or already
+// there), or to `.torrent.failed` if it is not valid. A file in the
+// content of a torrent is never renamed, nor one whose new name is
+// taken.
+type ProcessedAction string
+
 // Settings The settings that can be changed at run time.
 //
-// Example: {"altSpeed":{"days":["mon","tue","wed","thu","fri"],"downloadRateLimit":1048576,"enabled":true,"from":"08:00","to":"23:00","uploadRateLimit":131072},"downloadRateLimit":0,"maxActiveDownloads":3,"seedRatioLimit":2,"seedTimeLimitMinutes":0,"uploadRateLimit":524288}
+// Example: {"altSpeed":{"days":["mon","tue","wed","thu","fri"],"downloadRateLimit":1048576,"enabled":true,"from":"08:00","to":"23:00","uploadRateLimit":131072},"downloadRateLimit":0,"maxActiveDownloads":3,"seedRatioLimit":2,"seedTimeLimitMinutes":0,"uploadRateLimit":524288,"watchFolder":{"enabled":true,"processedAction":"keep","rescanIntervalHours":24}}
 type Settings struct {
 	// AltSpeed The alternative rate limits: while they are enabled, on the days
 	// `days` from `from` up to `to`, they apply in place of
@@ -370,6 +424,19 @@ type Settings struct {
 	// UploadRateLimit The upload rate of all torrents together, in bytes per second; 0
 	// is no limit. A change applies to the running uploads too.
 	UploadRateLimit int64 `json:"uploadRateLimit"`
+
+	// WatchFolder The watch folder: while it is enabled, a .torrent file copied
+	// anywhere under the download root, e.g. over SMB, is added, and the
+	// torrent is saved in the folder of the file: `Movies/x.torrent`
+	// downloads into `Movies`. Hidden folders (a leading dot), the system
+	// folders of DSM (`@eaDir`, `#recycle`) and the content of the torrents
+	// already there are left out. A file is processed once, after its size
+	// stayed the same for a few seconds; it is processed again only if its
+	// size or modification time changes. A torrent is added once, by its
+	// info hash, whatever the name of its file. `GET /api/v1/watch/events`
+	// lists the results. Turning it on looks through the whole download
+	// root; turning it off stops the watching at once.
+	WatchFolder WatchFolder `json:"watchFolder"`
 }
 
 // SettingsPatch The settings to change, with the fields of `Settings`; a field left
@@ -384,6 +451,10 @@ type SettingsPatch struct {
 	SeedRatioLimit       *float64       `json:"seedRatioLimit,omitempty"`
 	SeedTimeLimitMinutes *int           `json:"seedTimeLimitMinutes,omitempty"`
 	UploadRateLimit      *int64         `json:"uploadRateLimit,omitempty"`
+
+	// WatchFolder The fields of `WatchFolder` to change; a field left out stays as it
+	// is.
+	WatchFolder *WatchFolderPatch `json:"watchFolder,omitempty"`
 }
 
 // StateCounts The number of torrents in each state.
@@ -559,6 +630,86 @@ type Version struct {
 	Version string `json:"version"`
 }
 
+// WatchEvent A .torrent file the watch folder processed.
+//
+// Example: {"infoHash":"c9e15763f722f23e98a29decdfae341b98d53056","path":"Movies/x.torrent","result":"added","time":"2026-12-22T18:04:05Z"}
+type WatchEvent struct {
+	// Error Why the file is not valid; only with `invalid`.
+	Error *string `json:"error,omitempty"`
+
+	// InfoHash The info hash of the torrent of the file; missing if it is not
+	// known: the file is not valid, or was skipped.
+	InfoHash *string `json:"infoHash,omitempty"`
+
+	// Path The file, relative to the download root.
+	Path string `json:"path"`
+
+	// Result What processing the file did:
+	//
+	// - `added`: the torrent was added, saved in the folder of the file
+	// - `alreadyExists`: the torrent is already there, in any state, so it
+	//   was not added again
+	// - `invalid`: the file is not a valid .torrent file, is larger than
+	//   10 MiB, or the daemon refused it; see `error`
+	// - `skipped`: the file is in the content of a torrent already there
+	Result WatchResult `json:"result"`
+
+	// Time When the file was processed.
+	Time time.Time `json:"time"`
+}
+
+// WatchFolder The watch folder: while it is enabled, a .torrent file copied
+// anywhere under the download root, e.g. over SMB, is added, and the
+// torrent is saved in the folder of the file: `Movies/x.torrent`
+// downloads into `Movies`. Hidden folders (a leading dot), the system
+// folders of DSM (`@eaDir`, `#recycle`) and the content of the torrents
+// already there are left out. A file is processed once, after its size
+// stayed the same for a few seconds; it is processed again only if its
+// size or modification time changes. A torrent is added once, by its
+// info hash, whatever the name of its file. `GET /api/v1/watch/events`
+// lists the results. Turning it on looks through the whole download
+// root; turning it off stops the watching at once.
+type WatchFolder struct {
+	// Enabled Turns the watch folder on.
+	Enabled bool `json:"enabled"`
+
+	// ProcessedAction What happens to a processed .torrent file: `keep` leaves it as it
+	// is; `rename` renames it to `.torrent.added` (added, or already
+	// there), or to `.torrent.failed` if it is not valid. A file in the
+	// content of a torrent is never renamed, nor one whose new name is
+	// taken.
+	ProcessedAction ProcessedAction `json:"processedAction"`
+
+	// RescanIntervalHours How often, in hours, the whole download root is looked through
+	// for the files the watching missed; 0 is never. It is always looked
+	// through when the watch folder starts.
+	RescanIntervalHours int `json:"rescanIntervalHours"`
+}
+
+// WatchFolderPatch The fields of `WatchFolder` to change; a field left out stays as it
+// is.
+type WatchFolderPatch struct {
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// ProcessedAction What happens to a processed .torrent file: `keep` leaves it as it
+	// is; `rename` renames it to `.torrent.added` (added, or already
+	// there), or to `.torrent.failed` if it is not valid. A file in the
+	// content of a torrent is never renamed, nor one whose new name is
+	// taken.
+	ProcessedAction     *ProcessedAction `json:"processedAction,omitempty"`
+	RescanIntervalHours *int             `json:"rescanIntervalHours,omitempty"`
+}
+
+// WatchResult What processing the file did:
+//
+//   - `added`: the torrent was added, saved in the folder of the file
+//   - `alreadyExists`: the torrent is already there, in any state, so it
+//     was not added again
+//   - `invalid`: the file is not a valid .torrent file, is larger than
+//     10 MiB, or the daemon refused it; see `error`
+//   - `skipped`: the file is in the content of a torrent already there
+type WatchResult string
+
 // Weekday A day of the week.
 type Weekday string
 
@@ -599,6 +750,11 @@ type ShuttingDown = Error
 //
 // Example: {"error":{"code":"not_found","message":"torrent not found"}}
 type Unauthorized = Error
+
+// WatchDisabled An error.
+//
+// Example: {"error":{"code":"not_found","message":"torrent not found"}}
+type WatchDisabled = Error
 
 // ListFoldersParams defines parameters for ListFolders.
 type ListFoldersParams struct {
@@ -692,6 +848,12 @@ type ServerInterface interface {
 	// GetVersion Get the version of the daemon and of the API
 	// (GET /api/v1/version)
 	GetVersion(w http.ResponseWriter, r *http.Request)
+	// ListWatchEvents List the files the watch folder processed
+	// (GET /api/v1/watch/events)
+	ListWatchEvents(w http.ResponseWriter, r *http.Request)
+	// RescanWatchFolder Rescan the watch folder
+	// (POST /api/v1/watch/rescan)
+	RescanWatchFolder(w http.ResponseWriter, r *http.Request)
 }
 
 // ServerInterfaceWrapper converts contexts to parameters.
@@ -1077,6 +1239,34 @@ func (siw *ServerInterfaceWrapper) GetVersion(w http.ResponseWriter, r *http.Req
 	handler.ServeHTTP(w, r)
 }
 
+// ListWatchEvents operation middleware
+func (siw *ServerInterfaceWrapper) ListWatchEvents(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListWatchEvents(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RescanWatchFolder operation middleware
+func (siw *ServerInterfaceWrapper) RescanWatchFolder(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RescanWatchFolder(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 type UnescapedCookieParamError struct {
 	ParamName string
 	Err       error
@@ -1213,6 +1403,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/stats", wrapper.GetStats)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/settings", wrapper.GetSettings)
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/api/v1/settings", wrapper.UpdateSettings)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/watch/rescan", wrapper.RescanWatchFolder)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/watch/events", wrapper.ListWatchEvents)
 
 	return m
 }
@@ -1230,6 +1422,8 @@ type RequestTooLargeJSONResponse Error
 type ShuttingDownJSONResponse Error
 
 type UnauthorizedJSONResponse Error
+
+type WatchDisabledJSONResponse Error
 
 type ListFoldersRequestObject struct {
 	Params ListFoldersParams
@@ -2655,6 +2849,140 @@ func (response GetVersion500JSONResponse) VisitGetVersionResponse(w http.Respons
 	return err
 }
 
+type ListWatchEventsRequestObject struct {
+}
+
+type ListWatchEventsResponseObject interface {
+	VisitListWatchEventsResponse(w http.ResponseWriter) error
+}
+
+type ListWatchEvents200JSONResponse []WatchEvent
+
+func (response ListWatchEvents200JSONResponse) VisitListWatchEventsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListWatchEvents401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response ListWatchEvents401JSONResponse) VisitListWatchEventsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListWatchEvents500JSONResponse struct{ InternalJSONResponse }
+
+func (response ListWatchEvents500JSONResponse) VisitListWatchEventsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListWatchEvents503JSONResponse struct{ ShuttingDownJSONResponse }
+
+func (response ListWatchEvents503JSONResponse) VisitListWatchEventsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ShuttingDownJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RescanWatchFolderRequestObject struct {
+}
+
+type RescanWatchFolderResponseObject interface {
+	VisitRescanWatchFolderResponse(w http.ResponseWriter) error
+}
+
+type RescanWatchFolder202Response struct {
+}
+
+func (response RescanWatchFolder202Response) VisitRescanWatchFolderResponse(w http.ResponseWriter) error {
+	w.WriteHeader(202)
+	return nil
+}
+
+type RescanWatchFolder401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response RescanWatchFolder401JSONResponse) VisitRescanWatchFolderResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RescanWatchFolder409JSONResponse struct{ WatchDisabledJSONResponse }
+
+func (response RescanWatchFolder409JSONResponse) VisitRescanWatchFolderResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.WatchDisabledJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RescanWatchFolder500JSONResponse struct{ InternalJSONResponse }
+
+func (response RescanWatchFolder500JSONResponse) VisitRescanWatchFolderResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RescanWatchFolder503JSONResponse struct{ ShuttingDownJSONResponse }
+
+func (response RescanWatchFolder503JSONResponse) VisitRescanWatchFolderResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ShuttingDownJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 // StrictServerInterface represents all server handlers.
 type StrictServerInterface interface {
 	// ListFolders List the subfolders of a folder
@@ -2705,6 +3033,12 @@ type StrictServerInterface interface {
 	// GetVersion Get the version of the daemon and of the API
 	// (GET /api/v1/version)
 	GetVersion(ctx context.Context, request GetVersionRequestObject) (GetVersionResponseObject, error)
+	// ListWatchEvents List the files the watch folder processed
+	// (GET /api/v1/watch/events)
+	ListWatchEvents(ctx context.Context, request ListWatchEventsRequestObject) (ListWatchEventsResponseObject, error)
+	// RescanWatchFolder Rescan the watch folder
+	// (POST /api/v1/watch/rescan)
+	RescanWatchFolder(ctx context.Context, request RescanWatchFolderRequestObject) (RescanWatchFolderResponseObject, error)
 }
 
 // StrictHandlerFunc and StrictMiddlewareFunc are type aliases rather than
@@ -3187,6 +3521,54 @@ func (sh *strictHandler) GetVersion(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetVersionResponseObject); ok {
 		if err := validResponse.VisitGetVersionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListWatchEvents operation middleware
+func (sh *strictHandler) ListWatchEvents(w http.ResponseWriter, r *http.Request) {
+	var request ListWatchEventsRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListWatchEvents(ctx, request.(ListWatchEventsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListWatchEvents")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListWatchEventsResponseObject); ok {
+		if err := validResponse.VisitListWatchEventsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RescanWatchFolder operation middleware
+func (sh *strictHandler) RescanWatchFolder(w http.ResponseWriter, r *http.Request) {
+	var request RescanWatchFolderRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.RescanWatchFolder(ctx, request.(RescanWatchFolderRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RescanWatchFolder")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RescanWatchFolderResponseObject); ok {
+		if err := validResponse.VisitRescanWatchFolderResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

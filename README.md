@@ -54,7 +54,7 @@ Last, the daemon puts the saved torrents back, in their order, with the save dir
 
 Then the REST API listens on `ListenAddr` (`api listening` in the log); if the address is taken, the daemon closes what it started and does not start. `GET /api/v1/health` answers without an API key, e.g. `curl http://nas.local:8090/api/v1/health`; every other request needs it, see [API key](#api-key). The API is described in [api/openapi.yaml](api/openapi.yaml). Every response carries an `X-Request-ID` (the one the request sent, if it is at most 64 letters, digits, `-`, `_` or `.`), which is also in the log lines of the request. The access log has a line per request with the method, path, status, duration and size, never a header or the query: successes at debug level, so that an app polling every second does not fill the log, client errors at info and server errors at warn. A JSON request body may be at most 64 KiB, a multipart one 10 MiB; a larger one gets a 413.
 
-On SIGTERM or Ctrl+C the daemon stops in order. The API stops taking connections and the service takes no new operations; the daemon waits up to 10 seconds in all for the running requests and operations, then closes the connections and cancels the operations still running. Then it closes the torrent client, which saves which pieces are complete, and last the database, writing its write-ahead log back into `vela.db`. The `stopped` log line gives how long the shutdown took. After a crash (for example `kill -9`) the daemon starts again where it was: the database is in WAL mode, and the torrent client writes the data of completed pieces to the disk and records them about every second, so at most the pieces of the last second or so are downloaded again.
+On SIGTERM or Ctrl+C the daemon stops in order. The API stops taking connections, the watch folder stops adding torrents, and the service takes no new operations; the daemon waits up to 10 seconds in all for the running requests and operations, then closes the connections and cancels the operations still running. Then it closes the torrent client, which saves which pieces are complete, and last the database, writing its write-ahead log back into `vela.db`. The `stopped` log line gives how long the shutdown took. After a crash (for example `kill -9`) the daemon starts again where it was: the database is in WAL mode, and the torrent client writes the data of completed pieces to the disk and records them about every second, so at most the pieces of the last second or so are downloaded again.
 
 ### API key
 
@@ -68,6 +68,24 @@ The key is the `APIKey` field of the configuration (`VELA_API_KEY`), if set: at 
 ```
 
 Both take `-config` like the daemon and open only its database, not the torrent client, so they work while the daemon runs. Run them as the user the daemon runs as (on the NAS `sudo -u vela ./vela apikey show`), so that the files of the database keep their owner. `show` before the first start makes the key the daemon then uses. `rotate` refuses a key set in the configuration: change it there. The daemon reads the key once, at startup: after a `rotate`, restart it; until then it accepts the old key and not the new one.
+
+### Watch folder
+
+With `WatchFolder.Enabled` (or `watchFolder.enabled` through `PATCH /api/v1/settings`, at run time) a `.torrent` file copied anywhere under `DownloadDir`, e.g. over SMB from a computer, is added without the app, and the torrent is saved in the folder of the file: `Filmek/film.torrent` downloads into `Filmek`, a multi-file torrent in its own folder there.
+
+- The daemon watches every folder under `DownloadDir` with inotify, and a new folder at once. It leaves out hidden folders (a leading dot), the system folders of DSM (`@eaDir`, `#recycle`) and the content of the torrents it has, so a `.torrent` file inside a download starts nothing.
+- A file is processed once its size has stayed the same for 5 seconds, so a file still being copied is not. It is processed once: the daemon keeps its size and modification time in its database, and processes it again only if either changes. So the file of a torrent removed from vela does not add it again, after a restart either.
+- A torrent is added once, by its info hash: the same torrent under another name (`film (1).torrent`) is reported as already in the list.
+- Turning the watch folder on, and every start, looks through the whole of `DownloadDir`, for the files copied while it was off. `WatchFolder.RescanIntervalHours` does so every few hours too; `vela watch rescan`, or `POST /api/v1/watch/rescan`, does so at once, e.g. from cron or the Task Scheduler of DSM:
+
+  ```sh
+  ./vela watch rescan    # on the NAS: sudo -u vela ./vela watch rescan -config config.yaml
+  ```
+
+  It calls the running daemon at `ListenAddr` with the API key that `vela apikey show` prints, and fails with a clear message if the daemon is not running or the watch folder is off.
+- `GET /api/v1/watch/events` lists the last 100 files processed since the start, the newest first, with the result: `added`, `alreadyExists`, `invalid` (not a `.torrent` file, or larger than 10 MiB) or `skipped` (in the content of a torrent). Each result is in the log too (`component=watch`).
+- With `WatchFolder.ProcessedAction: rename` a processed file is renamed to `.torrent.added`, or `.torrent.failed` if it is invalid; the default, `keep`, leaves it as it is.
+- Each watched folder takes an inotify watch. If the system's limit (`/proc/sys/fs/inotify/max_user_watches`, 8192 on older kernels) is reached, the log warns once with the limit and how to raise it, and the rescans still find the files of the folders past it. To raise it on DSM, add a triggered task at boot-up in the Task Scheduler, as root: `sysctl fs.inotify.max_user_watches=65536`. With 5000 folders the watching takes about 5 MiB of memory.
 
 ### Trying downloads without the API
 
@@ -118,6 +136,9 @@ Every field is optional. Order of precedence: built-in defaults < the YAML file 
 | `TimeZone` | `VELA_TIME_ZONE` | `Europe/Budapest` | time zone of the clock of `AltSpeed`; the binary carries the zone database, so it does not depend on the system's |
 | `SeedRatioLimit` | `VELA_SEED_RATIO_LIMIT` | `0` | pauses a seeding torrent once it has uploaded this many times its size, e.g. `2`; `0` is no limit, otherwise at least `0.1`; a torrent resumed by hand after a seed limit paused it seeds without a limit from then on; changed at run time like `DownloadRateLimit` |
 | `SeedTimeLimitMinutes` | `VELA_SEED_TIME_LIMIT_MINUTES` | `0` | pauses a seeding torrent this many minutes after its download completed, e.g. `10080` for a week; `0` is no limit; changed at run time like `DownloadRateLimit` |
+| `WatchFolder.Enabled` | `VELA_WATCH_FOLDER_ENABLED` | `false` | turns the watch folder on: a `.torrent` file copied anywhere under `DownloadDir`, e.g. over SMB, is added and saved in the folder of the file, see [Watch folder](#watch-folder); changed at run time like `DownloadRateLimit` |
+| `WatchFolder.RescanIntervalHours` | `VELA_WATCH_FOLDER_RESCAN_INTERVAL_HOURS` | `0` | how often, in hours, the whole download root is looked through for the files the watching missed, `0` to `168`; `0` is never; it is always looked through when the watch folder starts |
+| `WatchFolder.ProcessedAction` | `VELA_WATCH_FOLDER_PROCESSED_ACTION` | `keep` | what happens to a processed file: `keep` leaves it, `rename` renames it to `.torrent.added`, or `.torrent.failed` if it is not valid |
 
 `DataDir` is created at startup if missing. `DownloadDir` must already exist: on the NAS it is a shared folder, and creating it would hide a missing or unmounted volume by filling the system disk. The daemon does not start unless both are writable. Every download is saved in a directory inside `DownloadDir`; paths leading outside it, through `..` or a symbolic link, are refused. The defaults are the NAS paths; on a development machine point them elsewhere, e.g. `mkdir -p /tmp/vela && VELA_DATA_DIR=./data VELA_DOWNLOAD_DIR=/tmp/vela ./vela`.
 
