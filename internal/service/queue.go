@@ -50,7 +50,8 @@ func (s *Service) Pause(ctx context.Context, hash engine.InfoHash) error {
 // complete torrent goes back to seeding at once; one that still has data to
 // download is queued if MaxActiveDownloads torrents are already downloading.
 // A torrent that a seed limit paused seeds without the seed limits from then
-// on, after a restart too. The end of the pause is saved first; if the
+// on, after a restart too. While the free space guard is on, one with data
+// to download is queued, also one the guard paused. The end of the pause is saved first; if the
 // engine then fails, what was saved is put back. Resuming a running or
 // queued torrent is not an error. It returns an error matching
 // engine.ErrNotFound for an unknown torrent, and one matching
@@ -75,8 +76,10 @@ func (s *Service) Resume(ctx context.Context, hash engine.InfoHash) error {
 		return fmt.Errorf("resume torrent: %w", err)
 	}
 	wasPaused := ent.paused
-	seedLimited := ent.pauseReason == PauseSeedLimit
-	if !wasPaused && !seedLimited && st.State != engine.StateError {
+	// reason is the service's pause, which Resume ends too.
+	reason := ent.pauseReason
+	seedLimited := reason == PauseSeedLimit
+	if !wasPaused && reason == "" && st.State != engine.StateError {
 		return nil
 	}
 	if wasPaused {
@@ -84,8 +87,8 @@ func (s *Service) Resume(ctx context.Context, hash engine.InfoHash) error {
 			return err
 		}
 	}
-	if seedLimited {
-		if err := s.savePauseReason(ctx, hash, "", true); err != nil {
+	if reason != "" {
+		if err := s.savePauseReason(ctx, hash, "", seedLimited || ent.seedExempt); err != nil {
 			if wasPaused {
 				return s.undoPaused(ctx, hash, true, err)
 			}
@@ -94,8 +97,8 @@ func (s *Service) Resume(ctx context.Context, hash engine.InfoHash) error {
 	}
 	// fail puts back what was saved above.
 	fail := func(err error) error {
-		if seedLimited {
-			if uerr := s.savePauseReason(context.WithoutCancel(ctx), hash, PauseSeedLimit, ent.seedExempt); uerr != nil {
+		if reason != "" {
+			if uerr := s.savePauseReason(context.WithoutCancel(ctx), hash, reason, ent.seedExempt); uerr != nil {
 				err = errors.Join(err, fmt.Errorf("undo: %w", uerr))
 			}
 		}
@@ -106,9 +109,9 @@ func (s *Service) Resume(ctx context.Context, hash engine.InfoHash) error {
 	}
 	// resumed notes what was saved above.
 	resumed := func() {
-		ent.paused = false
+		ent.paused, ent.pauseReason = false, ""
 		if seedLimited {
-			ent.pauseReason, ent.seedExempt = "", true
+			ent.seedExempt = true
 		}
 	}
 
@@ -117,8 +120,8 @@ func (s *Service) Resume(ctx context.Context, hash engine.InfoHash) error {
 		if err != nil {
 			return fail(err)
 		}
-		if active >= s.settings.MaxActiveDownloads {
-			if !wasPaused && !seedLimited {
+		if active >= s.settings.MaxActiveDownloads || s.lowSpace.Load() {
+			if !wasPaused && reason == "" {
 				// Stopped by an error: hold it in the engine until its turn.
 				if err := s.eng.Pause(ctx, hash); err != nil {
 					return fail(fmt.Errorf("queue torrent: %w", err))
@@ -190,9 +193,9 @@ func (s *Service) Move(ctx context.Context, hash engine.InfoHash, pos int64) err
 // completion time kept, a restart before the download ends would find the
 // files missing and stop the torrent again. If the engine then fails, both
 // are put back. The torrent gets a download slot through the queue: it waits
-// if MaxActiveDownloads torrents are already downloading. A torrent the user
-// or a seed limit paused stays paused, and a queued one stays queued; the
-// check runs either way. It returns an error matching engine.ErrNotFound
+// if MaxActiveDownloads torrents are already downloading, or while the free
+// space guard is on. A torrent the user, a seed limit or the guard paused
+// stays paused, and a queued one stays queued; the check runs either way. It returns an error matching engine.ErrNotFound
 // for an unknown torrent, and one matching ErrNotRestored for a torrent that
 // could not be restored.
 func (s *Service) Redownload(ctx context.Context, hash engine.InfoHash) error {
@@ -232,7 +235,7 @@ func (s *Service) Redownload(ctx context.Context, hash engine.InfoHash) error {
 			// It holds its slot already.
 			active--
 		}
-		queue = active >= s.settings.MaxActiveDownloads
+		queue = active >= s.settings.MaxActiveDownloads || s.lowSpace.Load()
 	}
 	if err := s.eng.Verify(ctx, hash); err != nil {
 		return fail(fmt.Errorf("check torrent: %w", err))
@@ -500,10 +503,10 @@ func isDownloading(state engine.State) bool {
 }
 
 // startQueuedLocked starts queued torrents, lowest QueuePos first, while there are
-// free slots. A failure is logged, not returned: the call that freed the slot
+// free slots; while the free space guard is on, it starts none. A failure is logged, not returned: the call that freed the slot
 // has succeeded, and the next poll tries again. The caller holds mu too.
 func (s *Service) startQueuedLocked(ctx context.Context) {
-	if len(s.queue) == 0 {
+	if len(s.queue) == 0 || s.lowSpace.Load() {
 		return
 	}
 	active, err := s.activeLocked(ctx)
@@ -535,7 +538,7 @@ func (s *Service) startQueuedLocked(ctx context.Context) {
 // torrents, counts the uploaded bytes, and starts queued torrents when a
 // download finishes or fails. It also deletes the saved rows that Remove
 // could not. Once every seedInterval it checks the seed limits and saves the
-// uploaded bytes. It
+// uploaded bytes, and once every spaceCheckInterval the free space. It
 // returns when Close is called, after the round it is in. Its calls run on
 // abort, so Close can cancel the round when it stops waiting. A round holds
 // opMu, and mu only while it starts queued torrents or changes what Get and
@@ -547,6 +550,8 @@ func (s *Service) poll(interval time.Duration) {
 	defer ticker.Stop()
 	seedTicker := time.NewTicker(seedInterval)
 	defer seedTicker.Stop()
+	spaceTicker := time.NewTicker(spaceCheckInterval)
+	defer spaceTicker.Stop()
 	for {
 		select {
 		case <-s.stop:
@@ -567,6 +572,10 @@ func (s *Service) poll(interval time.Duration) {
 			s.mu.Unlock()
 			s.saveUploadedLocked(ctx)
 			s.opMu.Unlock()
+		case <-spaceTicker.C:
+			s.lock()
+			s.checkSpaceLocked(ctx)
+			s.unlock()
 		}
 	}
 }

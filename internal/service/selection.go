@@ -125,7 +125,7 @@ func skipList(n int, selected []int) ([]int, error) {
 }
 
 // takeSlotLocked gives a running torrent that downloads again a download
-// slot, or queues it if every slot is taken. A paused or queued torrent
+// slot, or queues it if every slot is taken or the free space guard is on. A paused or queued torrent
 // waits for its turn as it is. A failure to queue it is logged: the
 // download then goes over the limit until it ends. The caller holds mu too.
 func (s *Service) takeSlotLocked(ctx context.Context, hash engine.InfoHash, ent *entry) {
@@ -142,7 +142,7 @@ func (s *Service) takeSlotLocked(ctx context.Context, hash engine.InfoHash, ent 
 		ent.downloading = true
 		return
 	}
-	if active < s.settings.MaxActiveDownloads {
+	if active < s.settings.MaxActiveDownloads && !s.lowSpace.Load() {
 		ent.downloading = true
 		return
 	}

@@ -22,6 +22,9 @@ type Settings interface {
 	// AltSpeedActive reports whether the alternative rate limits apply now,
 	// for /stats.
 	AltSpeedActive(ctx context.Context) (bool, error)
+	// LowDiskSpaceActive reports whether the free space guard holds the
+	// downloads back now, for /stats.
+	LowDiskSpaceActive(ctx context.Context) (bool, error)
 }
 
 var _ Settings = (*service.Service)(nil)
@@ -55,6 +58,7 @@ func (s *Server) UpdateSettings(ctx context.Context, req gen.UpdateSettingsReque
 		WatchFolder:          watchFolderPatch(patch.WatchFolder),
 
 		AutoRedownloadMissing: patch.AutoRedownloadMissing,
+		MinFreeSpaceBytes:     patch.MinFreeSpaceBytes,
 	})
 	if err != nil {
 		return nil, err
@@ -129,6 +133,7 @@ func settingsDTO(st service.Settings) gen.Settings {
 			ProcessedAction:     gen.ProcessedAction(st.WatchFolder.ProcessedAction),
 		},
 		AutoRedownloadMissing: st.AutoRedownloadMissing,
+		MinFreeSpaceBytes:     st.MinFreeSpaceBytes,
 	}
 }
 

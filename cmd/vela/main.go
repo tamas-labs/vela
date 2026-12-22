@@ -175,6 +175,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 			ProcessedAction:     service.ProcessedAction(cfg.WatchFolder.ProcessedAction),
 		},
 		AutoRedownloadMissing: cfg.AutoRedownloadMissing,
+		MinFreeSpaceBytes:     cfg.MinFreeSpaceBytes,
 		Logger:                logger.With("component", "service"),
 	})
 	if err != nil {

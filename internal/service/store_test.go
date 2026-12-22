@@ -48,6 +48,13 @@ func (f failingStore) SetPaused(ctx context.Context, hash engine.InfoHash, pause
 	return f.Store.SetPaused(ctx, hash, paused)
 }
 
+func (f failingStore) SetPauseReason(ctx context.Context, hash engine.InfoHash, reason string, seedLimitExempt bool) error {
+	if f.fails("SetPauseReason") {
+		return errInjected
+	}
+	return f.Store.SetPauseReason(ctx, hash, reason, seedLimitExempt)
+}
+
 func (f failingStore) SetCompleted(ctx context.Context, hash engine.InfoHash, at time.Time) error {
 	if f.fails("SetCompleted") {
 		return errInjected

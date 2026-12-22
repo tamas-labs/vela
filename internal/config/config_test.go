@@ -56,6 +56,7 @@ SeedTimeLimitMinutes: 1440
 WatchFolder:
   Enabled: true
   ProcessedAction: rename
+MinFreeSpaceBytes: 0
 `)
 	got, err := Load(path, env(map[string]string{
 		"VELA_LOG_LEVEL":                          "warn",
@@ -112,6 +113,7 @@ WatchFolder:
 			ProcessedAction:     "keep", // env over file
 		},
 		AutoRedownloadMissing: true, // env over default
+		MinFreeSpaceBytes:     0,    // file over default: 0 is off, not unset
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Load() =\n %+v, want\n %+v", got, want)
@@ -283,6 +285,11 @@ func TestLoadInvalid(t *testing.T) {
 			name:    "SeedTimeLimitMinutes negative",
 			file:    "SeedTimeLimitMinutes: -1\n",
 			wantErr: []string{"SeedTimeLimitMinutes -1 is invalid, want 0 (no limit) or more"},
+		},
+		{
+			name:    "MinFreeSpaceBytes negative",
+			env:     map[string]string{"VELA_MIN_FREE_SPACE_BYTES": "-1"},
+			wantErr: []string{"MinFreeSpaceBytes -1 is invalid, want 0 (off) or more"},
 		},
 		{
 			name:    "WatchFolder.RescanIntervalHours negative",

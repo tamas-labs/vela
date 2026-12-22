@@ -73,7 +73,13 @@ type Config struct {
 	// torrent again on its own, checking the files at startup and every
 	// hour.
 	AutoRedownloadMissing bool `yaml:"AutoRedownloadMissing"`
+	// MinFreeSpaceBytes pauses the downloads while the volume of
+	// DownloadDir has less free space than this, in bytes; 0 is off.
+	MinFreeSpaceBytes int64 `yaml:"MinFreeSpaceBytes"`
 }
+
+// DefaultMinFreeSpaceBytes is the default MinFreeSpaceBytes: 5 GiB.
+const DefaultMinFreeSpaceBytes int64 = 5 << 30
 
 // MinSeedRatioLimit is the lowest SeedRatioLimit but 0.
 const MinSeedRatioLimit = 0.1
@@ -151,6 +157,8 @@ func Defaults() Config {
 		TimeZone: "Europe/Budapest",
 
 		WatchFolder: WatchFolder{ProcessedAction: ProcessedKeep},
+
+		MinFreeSpaceBytes: DefaultMinFreeSpaceBytes,
 	}
 }
 
@@ -193,6 +201,7 @@ func envVars(c *Config) []envVar {
 		{"VELA_WATCH_FOLDER_RESCAN_INTERVAL_HOURS", &c.WatchFolder.RescanIntervalHours},
 		{"VELA_WATCH_FOLDER_PROCESSED_ACTION", &c.WatchFolder.ProcessedAction},
 		{"VELA_AUTO_REDOWNLOAD_MISSING", &c.AutoRedownloadMissing},
+		{"VELA_MIN_FREE_SPACE_BYTES", &c.MinFreeSpaceBytes},
 	}
 }
 
@@ -341,6 +350,9 @@ func (c Config) Validate() error {
 		errs = append(errs, fmt.Errorf("SeedTimeLimitMinutes %d is invalid, want 0 (no limit) or more", c.SeedTimeLimitMinutes))
 	}
 	errs = append(errs, c.WatchFolder.validate())
+	if c.MinFreeSpaceBytes < 0 {
+		errs = append(errs, fmt.Errorf("MinFreeSpaceBytes %d is invalid, want 0 (off) or more", c.MinFreeSpaceBytes))
+	}
 	return errors.Join(errs...)
 }
 
@@ -548,5 +560,6 @@ func (c Config) LogValue() slog.Value {
 			slog.String("ProcessedAction", c.WatchFolder.ProcessedAction),
 		),
 		slog.Bool("AutoRedownloadMissing", c.AutoRedownloadMissing),
+		slog.Int64("MinFreeSpaceBytes", c.MinFreeSpaceBytes),
 	)
 }

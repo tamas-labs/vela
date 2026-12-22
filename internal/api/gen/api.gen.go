@@ -91,13 +91,16 @@ func (e HealthStatus) Valid() bool {
 
 // Defines values for PauseReason.
 const (
-	PauseReasonSeedLimit PauseReason = "seedLimit"
-	PauseReasonUser      PauseReason = "user"
+	PauseReasonLowDiskSpace PauseReason = "lowDiskSpace"
+	PauseReasonSeedLimit    PauseReason = "seedLimit"
+	PauseReasonUser         PauseReason = "user"
 )
 
 // Valid indicates whether the value is a known member of the PauseReason enum.
 func (e PauseReason) Valid() bool {
 	switch e {
+	case PauseReasonLowDiskSpace:
+		return true
 	case PauseReasonSeedLimit:
 		return true
 	case PauseReasonUser:
@@ -375,6 +378,10 @@ type HealthStatus string
 //   - `seedLimit`: it reached a seed limit (`seedRatioLimit` or
 //     `seedTimeLimitMinutes` of the settings). Resuming it by hand lets
 //     it seed without the seed limits from then on.
+//   - `lowDiskSpace`: the free space guard paused the download, as the
+//     volume had less free space than `minFreeSpaceBytes` of the
+//     settings. It goes on through the queue once the free space is more
+//     than 1 GiB over that, also after a restart.
 type PauseReason string
 
 // ProcessedAction What happens to a processed .torrent file: `keep` leaves it as it
@@ -386,7 +393,7 @@ type ProcessedAction string
 
 // Settings The settings that can be changed at run time.
 //
-// Example: {"altSpeed":{"days":["mon","tue","wed","thu","fri"],"downloadRateLimit":1048576,"enabled":true,"from":"08:00","to":"23:00","uploadRateLimit":131072},"autoRedownloadMissing":false,"downloadRateLimit":0,"maxActiveDownloads":3,"seedRatioLimit":2,"seedTimeLimitMinutes":0,"uploadRateLimit":524288,"watchFolder":{"enabled":true,"processedAction":"keep","rescanIntervalHours":24}}
+// Example: {"altSpeed":{"days":["mon","tue","wed","thu","fri"],"downloadRateLimit":1048576,"enabled":true,"from":"08:00","to":"23:00","uploadRateLimit":131072},"autoRedownloadMissing":false,"downloadRateLimit":0,"maxActiveDownloads":3,"minFreeSpaceBytes":5368709120,"seedRatioLimit":2,"seedTimeLimitMinutes":0,"uploadRateLimit":524288,"watchFolder":{"enabled":true,"processedAction":"keep","rescanIntervalHours":24}}
 type Settings struct {
 	// AltSpeed The alternative rate limits: while they are enabled, on the days
 	// `days` from `from` up to `to`, they apply in place of
@@ -421,6 +428,18 @@ type Settings struct {
 	// at once; lowering it stops no running download, the queue starts
 	// no new one until fewer are downloading.
 	MaxActiveDownloads int `json:"maxActiveDownloads"`
+
+	// MinFreeSpaceBytes The free space guard, in bytes; 0 is off. The daemon reads the
+	// free space of the volume of the download root every 30 seconds,
+	// and at once when this changes. Below it, the downloads (`metadata`
+	// and `downloading`) are paused with `pauseReason` `lowDiskSpace`,
+	// and the queue starts none: a torrent added, resumed or downloaded
+	// again waits in the queue. Seeding goes on. Once the free space is
+	// more than 1 GiB over it, or it is set to 0, the paused downloads
+	// go on through the queue; one paused by the user stays paused. The
+	// guard holds after a restart. It works only where the daemon can
+	// tell the free space (Linux).
+	MinFreeSpaceBytes int64 `json:"minFreeSpaceBytes"`
 
 	// SeedRatioLimit A seeding torrent is paused once it has uploaded this many times
 	// its size (`uploadedBytes` / `sizeBytes`); 0 is no limit, otherwise
@@ -463,6 +482,7 @@ type SettingsPatch struct {
 	AutoRedownloadMissing *bool          `json:"autoRedownloadMissing,omitempty"`
 	DownloadRateLimit     *int64         `json:"downloadRateLimit,omitempty"`
 	MaxActiveDownloads    *int           `json:"maxActiveDownloads,omitempty"`
+	MinFreeSpaceBytes     *int64         `json:"minFreeSpaceBytes,omitempty"`
 	SeedRatioLimit        *float64       `json:"seedRatioLimit,omitempty"`
 	SeedTimeLimitMinutes  *int           `json:"seedTimeLimitMinutes,omitempty"`
 	UploadRateLimit       *int64         `json:"uploadRateLimit,omitempty"`
@@ -486,7 +506,7 @@ type StateCounts struct {
 
 // Stats The totals of the daemon.
 //
-// Example: {"altSpeedActive":false,"downRate":5242880,"freeBytes":1099511627776,"torrents":{"downloading":3,"error":0,"metadata":0,"paused":1,"queued":2,"seeding":10},"totalBytes":3998614552576,"upRate":131072,"uptimeSeconds":86400,"version":"v0.3.0"}
+// Example: {"altSpeedActive":false,"downRate":5242880,"freeBytes":1099511627776,"lowDiskSpaceActive":false,"torrents":{"downloading":3,"error":0,"metadata":0,"paused":1,"queued":2,"seeding":10},"totalBytes":3998614552576,"upRate":131072,"uptimeSeconds":86400,"version":"v0.3.0"}
 type Stats struct {
 	// AltSpeedActive Whether the alternative rate limits (`altSpeed` of the settings)
 	// apply now, in place of the global ones.
@@ -497,6 +517,11 @@ type Stats struct {
 
 	// FreeBytes The space on the volume of the download root that the daemon may still write; null where the daemon cannot tell (on any system but Linux).
 	FreeBytes *int64 `json:"freeBytes"`
+
+	// LowDiskSpaceActive Whether the free space guard (`minFreeSpaceBytes` of the
+	// settings) holds the downloads back now: they are paused with
+	// `pauseReason` `lowDiskSpace`, and new ones wait in the queue.
+	LowDiskSpaceActive bool `json:"lowDiskSpaceActive"`
 
 	// Torrents The number of torrents in each state.
 	//

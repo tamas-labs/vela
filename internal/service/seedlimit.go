@@ -22,6 +22,10 @@ const (
 	PauseUser PauseReason = "user"
 	// PauseSeedLimit: the torrent reached a seed limit while seeding.
 	PauseSeedLimit PauseReason = "seedLimit"
+	// PauseLowDiskSpace: the free space guard paused the download, as the
+	// volume of the download root had less free space than
+	// Settings.MinFreeSpaceBytes.
+	PauseLowDiskSpace PauseReason = "lowDiskSpace"
 )
 
 // pauseReasonIn returns the reason of the pause of a torrent in state: the
