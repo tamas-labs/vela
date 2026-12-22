@@ -171,6 +171,9 @@ func TestStatsEmpty(t *testing.T) {
 	if got["altSpeedActive"] != false {
 		t.Errorf("altSpeedActive = %v, want false", got["altSpeedActive"])
 	}
+	if got["lowDiskSpaceActive"] != false {
+		t.Errorf("lowDiskSpaceActive = %v, want false", got["lowDiskSpaceActive"])
+	}
 }
 
 // TestStatsAltSpeedActive checks that /stats reports the alternative rate
@@ -197,7 +200,8 @@ func TestStatsAltSpeedActive(t *testing.T) {
 	}
 }
 
-// stubSettings are the settings of svc, but AltSpeedActive fails with err.
+// stubSettings are the settings of svc, but AltSpeedActive and
+// LowDiskSpaceActive fail with err.
 type stubSettings struct {
 	svc Settings
 	err error
@@ -212,6 +216,10 @@ func (s stubSettings) UpdateSettings(ctx context.Context, p service.SettingsPatc
 }
 
 func (s stubSettings) AltSpeedActive(context.Context) (bool, error) {
+	return false, s.err
+}
+
+func (s stubSettings) LowDiskSpaceActive(context.Context) (bool, error) {
 	return false, s.err
 }
 
@@ -273,5 +281,81 @@ func TestDownloadRootErrors(t *testing.T) {
 		if v, ok := got[key]; !ok || v != nil {
 			t.Errorf("%s = %v (present %v), want null", key, v, ok)
 		}
+	}
+}
+
+// TestStatsLowDiskSpace sets the threshold of the free space guard over any
+// free space there can be: /stats reports the guard on, the download paused
+// for low disk space, and a resume queues it; 0 ends the guard. It needs a
+// system that can tell the free space.
+func TestStatsLowDiskSpace(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skipf("the free space guard does not work on %s", runtime.GOOS)
+	}
+	a := newTorrentAPI(t, 2)
+	id := a.add("a", "").String()
+	stats := func() bool {
+		t.Helper()
+		var got gen.Stats
+		decode(t, a.get("/api/v1/stats"), &got)
+		return got.LowDiskSpaceActive
+	}
+	torrent := func() gen.Torrent {
+		t.Helper()
+		var tr gen.Torrent
+		decode(t, a.get("/api/v1/torrents/"+id), &tr)
+		return tr
+	}
+	if stats() {
+		t.Error("lowDiskSpaceActive = true while the guard is off")
+	}
+
+	var st gen.Settings
+	decode(t, a.patchSettings(`{"minFreeSpaceBytes": 4611686018427387904}`), &st)
+	if st.MinFreeSpaceBytes != 1<<62 || a.settings().MinFreeSpaceBytes != 1<<62 {
+		t.Errorf("minFreeSpaceBytes = %d, GET %d; want %d", st.MinFreeSpaceBytes, a.settings().MinFreeSpaceBytes, int64(1)<<62)
+	}
+	if !stats() {
+		t.Error("lowDiskSpaceActive = false over the threshold")
+	}
+	if tr := torrent(); tr.State != gen.TorrentStatePaused || tr.PauseReason == nil || *tr.PauseReason != gen.PauseReasonLowDiskSpace {
+		t.Errorf("torrent = %s, pause reason %v; want paused, lowDiskSpace", tr.State, tr.PauseReason)
+	}
+	var tr gen.Torrent
+	decodeAs(t, a.send(http.MethodPost, "/api/v1/torrents/"+id+"/resume", "", nil), http.StatusOK, &tr)
+	if tr.State != gen.TorrentStateQueued || tr.PauseReason != nil {
+		t.Errorf("resumed under the guard: %s, pause reason %v; want queued, null", tr.State, tr.PauseReason)
+	}
+	for _, body := range []string{`{"minFreeSpaceBytes": -1}`, `{"minFreeSpaceBytes": null}`, `{"minFreeSpaceBytes": 1.5}`} {
+		wantError(t, a.patchSettings(body), http.StatusBadRequest, gen.ErrorCodeInvalidInput)
+	}
+
+	decode(t, a.patchSettings(`{"minFreeSpaceBytes": 0}`), &st)
+	if stats() {
+		t.Error("lowDiskSpaceActive = true with the guard off")
+	}
+	if tr := torrent(); tr.State != gen.TorrentStateMetadata {
+		t.Errorf("torrent after the guard = %s, want metadata", tr.State)
+	}
+}
+
+// lowSpaceFailing are the settings of stubSettings, whose AltSpeedActive
+// answers false, but LowDiskSpaceActive fails with err.
+type lowSpaceFailing struct {
+	stubSettings
+	err error
+}
+
+func (s lowSpaceFailing) LowDiskSpaceActive(context.Context) (bool, error) {
+	return false, s.err
+}
+
+func TestStatsLowDiskSpaceError(t *testing.T) {
+	a := newTorrentAPI(t, 1)
+	h := NewServer(Options{APIKey: testAPIKey, Torrents: a.svc, DownloadRoot: a.svc, Settings: lowSpaceFailing{stubSettings{svc: a.svc}, service.ErrShuttingDown}}).Handler()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/stats", nil)
+	req.Header.Set("X-API-Key", testAPIKey)
+	if rec := a.c.serve(t, h, req); rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("GET /stats = %d, want 503; body: %s", rec.Code, rec.Body)
 	}
 }

@@ -51,8 +51,8 @@ func (s *Server) ListFolders(ctx context.Context, req gen.ListFoldersRequestObje
 
 // GetStats returns the totals of the daemon. The rates and the counts come
 // from the torrent list, as ListTorrents reports it, so the two agree. The
-// space is null where the daemon cannot tell. altSpeedActive comes from the
-// settings.
+// space is null where the daemon cannot tell. altSpeedActive and
+// lowDiskSpaceActive come from the settings.
 func (s *Server) GetStats(ctx context.Context, _ gen.GetStatsRequestObject) (gen.GetStatsResponseObject, error) {
 	ts, err := s.torrents.List(ctx)
 	if err != nil {
@@ -68,6 +68,9 @@ func (s *Server) GetStats(ctx context.Context, _ gen.GetStatsRequestObject) (gen
 		}
 	}
 	if stats.AltSpeedActive, err = s.settings.AltSpeedActive(ctx); err != nil {
+		return nil, err
+	}
+	if stats.LowDiskSpaceActive, err = s.settings.LowDiskSpaceActive(ctx); err != nil {
 		return nil, err
 	}
 	sp, err := s.root.Space(ctx)

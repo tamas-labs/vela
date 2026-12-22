@@ -47,6 +47,7 @@ const (
 	settingWatchFolderRescanInterval = "WatchFolder.RescanIntervalHours"
 	settingWatchFolderAction         = "WatchFolder.ProcessedAction"
 	settingAutoRedownloadMissing     = "AutoRedownloadMissing"
+	settingMinFreeSpaceBytes         = "MinFreeSpaceBytes"
 )
 
 // Settings are the settings that can be changed at run time. The
@@ -75,6 +76,10 @@ type Settings struct {
 	// AutoRedownloadMissing downloads the missing files of a completed
 	// torrent again on its own; see Service.
 	AutoRedownloadMissing bool
+	// MinFreeSpaceBytes is the free space guard: below this many free bytes
+	// on the volume of the download root, the downloads are paused; see
+	// Service. 0 is off.
+	MinFreeSpaceBytes int64
 }
 
 // WatchFolder are the settings of the watch folder: while it is enabled,
@@ -136,6 +141,8 @@ type SettingsPatch struct {
 	WatchFolder          *WatchFolderPatch
 	// AutoRedownloadMissing turns the download of missing files on or off.
 	AutoRedownloadMissing *bool
+	// MinFreeSpaceBytes changes the threshold of the free space guard.
+	MinFreeSpaceBytes *int64
 }
 
 // WatchFolderPatch is a change of the settings of the watch folder: a nil
@@ -317,6 +324,23 @@ func checkProcessedAction(a ProcessedAction) error {
 	return nil
 }
 
+// checkMinFreeSpace returns a *SettingError if n is negative.
+func checkMinFreeSpace(n int64) error {
+	if n < 0 {
+		return &SettingError{Field: settingMinFreeSpaceBytes, Err: fmt.Errorf("%d is negative; 0 is off", n)}
+	}
+	return nil
+}
+
+// parseMinFreeSpace reads a saved MinFreeSpaceBytes.
+func parseMinFreeSpace(value string) (int64, error) {
+	n, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%q is not a whole number", value)
+	}
+	return n, checkMinFreeSpace(n)
+}
+
 // parseProcessedAction reads a saved WatchFolder.ProcessedAction.
 func parseProcessedAction(value string) (ProcessedAction, error) {
 	a := ProcessedAction(value)
@@ -338,6 +362,7 @@ func (s Settings) validate() error {
 		checkSeedTimeLimit(s.SeedTimeLimitMinutes),
 		checkRescanInterval(s.WatchFolder.RescanIntervalHours),
 		checkProcessedAction(s.WatchFolder.ProcessedAction),
+		checkMinFreeSpace(s.MinFreeSpaceBytes),
 	)
 }
 
@@ -413,6 +438,14 @@ func (p SettingsPatch) apply(cur Settings) (Settings, map[string]string, error) 
 	if p.AutoRedownloadMissing != nil {
 		next.AutoRedownloadMissing = *p.AutoRedownloadMissing
 		values[settingAutoRedownloadMissing] = strconv.FormatBool(*p.AutoRedownloadMissing)
+	}
+	if p.MinFreeSpaceBytes != nil {
+		n := *p.MinFreeSpaceBytes
+		if err := checkMinFreeSpace(n); err != nil {
+			return Settings{}, nil, err
+		}
+		next.MinFreeSpaceBytes = n
+		values[settingMinFreeSpaceBytes] = strconv.FormatInt(n, 10)
 	}
 	return next, values, nil
 }
@@ -508,6 +541,7 @@ func loadSettings(ctx context.Context, st store.Store, def Settings, logger *slo
 		loadSetting(ctx, st, settingWatchFolderRescanInterval, &s.WatchFolder.RescanIntervalHours, parseRescanInterval, logger),
 		loadSetting(ctx, st, settingWatchFolderAction, &s.WatchFolder.ProcessedAction, parseProcessedAction, logger),
 		loadSetting(ctx, st, settingAutoRedownloadMissing, &s.AutoRedownloadMissing, parseBool, logger),
+		loadSetting(ctx, st, settingMinFreeSpaceBytes, &s.MinFreeSpaceBytes, parseMinFreeSpace, logger),
 	); err != nil {
 		return Settings{}, err
 	}
@@ -565,6 +599,8 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 //     once; raised or turned off, they restart none that a limit paused;
 //   - turning AutoRedownloadMissing on checks the files of the completed
 //     torrents at once, in the background;
+//   - a changed MinFreeSpaceBytes checks the free space at once: the guard
+//     may pause the downloads, or end and resume them; 0 ends it;
 //   - the channel of SettingsChanged is closed, so the watch folder reads
 //     its settings again.
 func (s *Service) UpdateSettings(ctx context.Context, p SettingsPatch) (Settings, error) {
@@ -629,4 +665,8 @@ func (s *Service) settingsChangedLocked(ctx context.Context, prev Settings) {
 		s.logger.Info("download of missing files changed", "auto_redownload_missing", on)
 	}
 	s.autoRedownloadChangedLocked(prev.AutoRedownloadMissing)
+	if n := s.settings.MinFreeSpaceBytes; n != prev.MinFreeSpaceBytes {
+		s.logger.Info("free space guard changed", "min_free_space_bytes", n)
+		s.checkSpaceLocked(ctx)
+	}
 }

@@ -36,6 +36,7 @@ func (s *Service) restore(ctx context.Context) error {
 	}
 	s.lock()
 	defer s.unlock()
+	s.restoreSpaceLocked(ctx, rows)
 	active, restored, failed := 0, 0, 0
 	for _, row := range rows {
 		if row.Removing {
@@ -50,7 +51,7 @@ func (s *Service) restore(ctx context.Context) error {
 		restored++
 	}
 	s.logger.Info("torrents restored", "count", restored, "queued", len(s.queue), "failed", failed,
-		"removed", len(rows)-restored-failed)
+		"removed", len(rows)-restored-failed, "low_disk_space", s.lowSpace.Load())
 	return nil
 }
 
@@ -119,8 +120,8 @@ func (s *Service) deleteFilesLocked(ctx context.Context, row store.Torrent) erro
 // from its magnet link. A torrent paused by the user or by the service stays
 // paused and a completed one seeds, unless the engine finds its files
 // missing. The others take the free
-// download slots in their order and queue after that; active counts the
-// slots taken so far. The caller holds mu too.
+// download slots in their order and queue after that, all of them while the
+// free space guard is on; active counts the slots taken so far. The caller holds mu too.
 func (s *Service) restoreLocked(ctx context.Context, row store.Torrent, active *int) error {
 	// The directory is checked as in Add: it may have been replaced by a
 	// symbolic link or a file since.
@@ -178,7 +179,7 @@ func (s *Service) restoreLocked(ctx context.Context, row store.Torrent, active *
 	// The engine may have every piece although the completion was not saved
 	// yet: such a torrent seeds and takes no slot either.
 	takesSlot := !complete(st)
-	if takesSlot && *active >= s.settings.MaxActiveDownloads {
+	if takesSlot && (*active >= s.settings.MaxActiveDownloads || s.lowSpace.Load()) {
 		s.queueLocked(row.InfoHash, st.Name)
 		return nil
 	}

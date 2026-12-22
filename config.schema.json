@@ -172,6 +172,12 @@
       "description": "Downloads the missing files of a completed torrent again on its own. The selected files of the completed torrents are checked at startup and every hour, whether each is there with its full size; a torrent with a missing file is downloaded again through the queue. If the download root is missing or cannot be read, or files are missing from more than half of at least 3 checked torrents, nothing is downloaded again and a warning is logged: it is likely a volume that is not mounted. Off, a completed torrent whose files are missing at startup stays in error. A value changed at run time through the API (PATCH /api/v1/settings) is saved in the database and overrides this. Env: VELA_AUTO_REDOWNLOAD_MISSING.",
       "type": "boolean",
       "default": false
+    },
+    "MinFreeSpaceBytes": {
+      "description": "The free space guard, in bytes; 0 is off. The free space of the volume of DownloadDir is read every 30 seconds. Below this, the downloads are paused with the reason lowDiskSpace, also after a restart, and the queue starts none; seeding goes on. Once the free space is more than 1 GiB over this, the paused downloads go on through the queue; one paused by the user stays paused. It works only on Linux. A value changed at run time through the API (PATCH /api/v1/settings) is saved in the database and overrides this. Env: VELA_MIN_FREE_SPACE_BYTES.",
+      "type": "integer",
+      "minimum": 0,
+      "default": 5368709120
     }
   }
 }

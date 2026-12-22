@@ -107,3 +107,13 @@ WatchFolder:
 # the API (PATCH /api/v1/settings) is saved in the database and overrides this.
 # Env: VELA_AUTO_REDOWNLOAD_MISSING
 AutoRedownloadMissing: false
+
+# The free space guard, in bytes (default 5 GiB); 0 is off. The free space of
+# the volume of DownloadDir is read every 30 seconds. Below this, the downloads
+# are paused (pauseReason lowDiskSpace), also after a restart, and the queue
+# starts none; seeding goes on. Once the free space is more than 1 GiB over
+# this, the paused downloads go on through the queue; one paused by the user
+# stays paused. Works only on Linux. A value changed at run time through the
+# API (PATCH /api/v1/settings) is saved in the database and overrides this.
+# Env: VELA_MIN_FREE_SPACE_BYTES
+MinFreeSpaceBytes: 5368709120

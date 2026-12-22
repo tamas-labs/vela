@@ -63,6 +63,10 @@ type Options struct {
 	// torrent again on its own; see Service. A value saved in the store by
 	// UpdateSettings overrides it.
 	AutoRedownloadMissing bool
+	// MinFreeSpaceBytes is the threshold of the free space guard, in bytes;
+	// see Service. 0 is off. A value saved in the store by UpdateSettings
+	// overrides it.
+	MinFreeSpaceBytes int64
 	// PollInterval is how often the service looks for what the engine does
 	// not announce: downloads that finished or failed, to start the next one,
 	// and the metadata of magnet links, to save it. Each round also checks
@@ -70,6 +74,10 @@ type Options struct {
 	PollInterval time.Duration
 	// Logger receives the service's events. Nil discards them.
 	Logger *slog.Logger
+
+	// freeSpace returns the space on the volume of a directory, for the
+	// tests; nil is statfs.
+	freeSpace func(dir string) (Space, error)
 }
 
 // Service is the business logic on top of an engine.Engine. It is safe for
@@ -104,6 +112,20 @@ type Options struct {
 // nothing is downloaded again, and a warning is logged. One check runs at a
 // time, in a goroutine of its own, without holding the locks during its file
 // system calls; Close stops it.
+//
+// The free space guard keeps the downloads from filling the volume of the
+// download root. With MinFreeSpaceBytes set, the poll loop reads the free
+// space every 30 seconds, and UpdateSettings at once when it changes the
+// threshold. Below the threshold the guard turns on: the torrents in
+// StateMetadata or StateDownloading are paused with PauseLowDiskSpace, which
+// is saved, so they stay paused after a restart; the queue starts none, and
+// a torrent added, resumed or downloaded again waits in the queue. Seeding
+// goes on, as it does not write. Once the free space is more than 1 GiB over
+// the threshold, or the threshold is 0, the guard turns off and the torrents
+// it paused go into the queue, which starts them in their order. One the
+// user paused stays paused. If the free space cannot be read, the guard
+// stays as it is; where the system cannot tell (anything but Linux), it is
+// off.
 type Service struct {
 	eng    engine.Engine
 	store  store.Store
@@ -164,6 +186,14 @@ type Service struct {
 	autoRedownload atomic.Bool
 	// checkNow asks that loop for a check at once; it holds one request.
 	checkNow chan struct{}
+
+	// freeSpace reads the space on the volume of a directory.
+	freeSpace func(dir string) (Space, error)
+	// lowSpace is whether the free space guard is on, set under opMu and mu;
+	// LowDiskSpaceActive reads it without a lock.
+	lowSpace atomic.Bool
+	// spaceErr is the last error of freeSpace that was logged, under opMu.
+	spaceErr string
 }
 
 // lock takes opMu and mu, for an operation that changes torrents; unlock
@@ -284,6 +314,7 @@ func New(ctx context.Context, eng engine.Engine, st store.Store, opts Options) (
 		WatchFolder:          opts.WatchFolder,
 
 		AutoRedownloadMissing: opts.AutoRedownloadMissing,
+		MinFreeSpaceBytes:     opts.MinFreeSpaceBytes,
 	}
 	if err := def.validate(); err != nil {
 		return nil, fmt.Errorf("options: %w", err)
@@ -296,6 +327,9 @@ func New(ctx context.Context, eng engine.Engine, st store.Store, opts Options) (
 	}
 	if opts.Location == nil {
 		opts.Location = time.UTC
+	}
+	if opts.freeSpace == nil {
+		opts.freeSpace = statfs
 	}
 	settings, err := loadSettings(ctx, st, def, opts.Logger)
 	if err != nil {
@@ -326,6 +360,7 @@ func New(ctx context.Context, eng engine.Engine, st store.Store, opts Options) (
 
 		missingDone: make(chan struct{}),
 		checkNow:    make(chan struct{}, 1),
+		freeSpace:   opts.freeSpace,
 	}
 	// Close cancels abort; ctx only bounds New.
 	s.abort, s.cancelAbort = context.WithCancel(context.Background())
@@ -354,7 +389,8 @@ func (s *Service) closeRoot() error {
 // paused the torrent is added paused by the user, as if Pause had been
 // called at once, so its files can be selected before anything is
 // downloaded. Otherwise, if MaxActiveDownloads torrents are already
-// downloading, the torrent is queued. The torrent is saved in the store; if
+// downloading, or while the free space guard is on, the torrent is queued.
+// The torrent is saved in the store; if
 // that fails, it is taken out of the engine again and Add returns the error.
 //
 // It returns an error matching ErrInvalidPath if dir is not inside the root,
@@ -381,7 +417,7 @@ func (s *Service) Add(ctx context.Context, src Source, dir string, paused bool) 
 		if err != nil {
 			return Torrent{}, err
 		}
-		queue = active >= s.settings.MaxActiveDownloads
+		queue = active >= s.settings.MaxActiveDownloads || s.lowSpace.Load()
 	}
 	st, err := s.eng.Add(ctx, engine.AddRequest{
 		Magnet:   src.Magnet,

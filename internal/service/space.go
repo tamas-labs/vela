@@ -25,7 +25,7 @@ func (s *Service) Space(ctx context.Context) (Space, error) {
 	if err := ctx.Err(); err != nil {
 		return Space{}, err
 	}
-	sp, err := statfs(s.dir)
+	sp, err := s.freeSpace(s.dir)
 	if err != nil {
 		return Space{}, fmt.Errorf("space of the download root: %w", err)
 	}

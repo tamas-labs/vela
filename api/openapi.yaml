@@ -123,7 +123,8 @@ paths:
         .torrent file (`multipart/form-data`) and saves it under `path`. The
         folder is created if it does not exist; a `path` outside the download
         root is refused before anything is created. The torrent waits in the
-        queue when every download slot is taken. With `paused` true it is
+        queue when every download slot is taken, or while the free space
+        guard is on (`lowDiskSpaceActive` of `/api/v1/stats`). With `paused` true it is
         added paused, as if the user paused it at once, so that its files
         can be chosen (`PUT /api/v1/torrents/{id}/files`) before anything is
         downloaded; resuming it starts it.
@@ -394,7 +395,10 @@ paths:
       summary: Resume a torrent
       description: |
         Resuming a torrent that is not paused is not an error. A torrent in the
-        `error` state tries again. A resumed torrent may wait in the queue.
+        `error` state tries again. A resumed torrent may wait in the queue:
+        while the free space guard is on (`lowDiskSpaceActive` of
+        `/api/v1/stats`), every one with data to download does, also one the
+        guard paused, until the guard turns off.
       tags: [torrents]
       responses:
         "200":
@@ -430,7 +434,8 @@ paths:
         comes at once, with the torrent as it is then. While the check runs,
         the torrent is `downloading` (or `queued`, `paused`), and
         `completedAt` is null until the download completes again. A paused
-        torrent stays paused.
+        torrent stays paused. While the free space guard is on, the download
+        waits in the queue.
       tags: [torrents]
       responses:
         "202":
@@ -880,8 +885,12 @@ components:
         - `seedLimit`: it reached a seed limit (`seedRatioLimit` or
           `seedTimeLimitMinutes` of the settings). Resuming it by hand lets
           it seed without the seed limits from then on.
-      enum: [user, seedLimit]
-      x-enum-varnames: [PauseReasonUser, PauseReasonSeedLimit]
+        - `lowDiskSpace`: the free space guard paused the download, as the
+          volume had less free space than `minFreeSpaceBytes` of the
+          settings. It goes on through the queue once the free space is more
+          than 1 GiB over that, also after a restart.
+      enum: [user, seedLimit, lowDiskSpace]
+      x-enum-varnames: [PauseReasonUser, PauseReasonSeedLimit, PauseReasonLowDiskSpace]
 
     TorrentFile:
       type: object
@@ -1009,7 +1018,7 @@ components:
     Stats:
       type: object
       description: The totals of the daemon.
-      required: [downRate, upRate, torrents, freeBytes, totalBytes, altSpeedActive, version, uptimeSeconds]
+      required: [downRate, upRate, torrents, freeBytes, totalBytes, altSpeedActive, lowDiskSpaceActive, version, uptimeSeconds]
       properties:
         downRate:
           type: integer
@@ -1038,6 +1047,12 @@ components:
           description: |
             Whether the alternative rate limits (`altSpeed` of the settings)
             apply now, in place of the global ones.
+        lowDiskSpaceActive:
+          type: boolean
+          description: |
+            Whether the free space guard (`minFreeSpaceBytes` of the
+            settings) holds the downloads back now: they are paused with
+            `pauseReason` `lowDiskSpace`, and new ones wait in the queue.
         version:
           type: string
           description: The version of the daemon.
@@ -1059,13 +1074,14 @@ components:
         freeBytes: 1099511627776
         totalBytes: 3998614552576
         altSpeedActive: false
+        lowDiskSpaceActive: false
         version: v0.3.0
         uptimeSeconds: 86400
 
     Settings:
       type: object
       description: The settings that can be changed at run time.
-      required: [maxActiveDownloads, downloadRateLimit, uploadRateLimit, altSpeed, seedRatioLimit, seedTimeLimitMinutes, watchFolder, autoRedownloadMissing]
+      required: [maxActiveDownloads, downloadRateLimit, uploadRateLimit, altSpeed, seedRatioLimit, seedTimeLimitMinutes, watchFolder, autoRedownloadMissing, minFreeSpaceBytes]
       properties:
         maxActiveDownloads:
           type: integer
@@ -1127,6 +1143,21 @@ components:
             nothing is downloaded again, the daemon logs a warning, and the
             next check decides anew. While it is off, a completed torrent
             whose files are missing at startup stays in `error`.
+        minFreeSpaceBytes:
+          type: integer
+          format: int64
+          minimum: 0
+          description: |
+            The free space guard, in bytes; 0 is off. The daemon reads the
+            free space of the volume of the download root every 30 seconds,
+            and at once when this changes. Below it, the downloads (`metadata`
+            and `downloading`) are paused with `pauseReason` `lowDiskSpace`,
+            and the queue starts none: a torrent added, resumed or downloaded
+            again waits in the queue. Seeding goes on. Once the free space is
+            more than 1 GiB over it, or it is set to 0, the paused downloads
+            go on through the queue; one paused by the user stays paused. The
+            guard holds after a restart. It works only where the daemon can
+            tell the free space (Linux).
       example:
         maxActiveDownloads: 3
         downloadRateLimit: 0
@@ -1145,6 +1176,7 @@ components:
           rescanIntervalHours: 24
           processedAction: keep
         autoRedownloadMissing: false
+        minFreeSpaceBytes: 5368709120
 
     WatchFolder:
       type: object
@@ -1358,6 +1390,10 @@ components:
           $ref: "#/components/schemas/WatchFolderPatch"
         autoRedownloadMissing:
           type: boolean
+        minFreeSpaceBytes:
+          type: integer
+          format: int64
+          minimum: 0
       example:
         downloadRateLimit: 1048576
         altSpeed:
