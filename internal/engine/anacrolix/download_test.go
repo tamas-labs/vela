@@ -266,8 +266,8 @@ func TestDownload(t *testing.T) {
 			// Every file is complete, also for the magnet link, whose files
 			// come with the metadata.
 			wantFiles := []engine.File{
-				{Path: "Album/a.bin", Size: 6<<20 + 123, BytesCompleted: 6<<20 + 123},
-				{Path: "Album/sub/b.bin", Size: 4 << 20, BytesCompleted: 4 << 20},
+				{Path: "Album/a.bin", Size: 6<<20 + 123, BytesCompleted: 6<<20 + 123, Selected: true},
+				{Path: "Album/sub/b.bin", Size: 4 << 20, BytesCompleted: 4 << 20, Selected: true},
 			}
 			if files, err := leecher.Files(t.Context(), hash); err != nil || !slices.Equal(files, wantFiles) {
 				t.Errorf("Files() after the download = %+v, %v; want %+v", files, err, wantFiles)
@@ -306,6 +306,66 @@ func TestDownload(t *testing.T) {
 		})
 	}
 	t.Logf("downloaded twice in %v", downloadTimeout-time.Until(deadline))
+}
+
+// TestDownloadSelectedFiles downloads a torrent from a seeder with its second
+// file skipped: the torrent seeds once the first is complete, and of the
+// second only the piece it shares with the first gets on the disk. Selected
+// again, the second file is downloaded too.
+func TestDownloadSelectedFiles(t *testing.T) {
+	t.Parallel()
+	deadline := time.Now().Add(downloadTimeout)
+	tt := seedTestTorrent(t, 0)
+	const sizeA, sizeB, pieceLength = 6<<20 + 123, 4 << 20, 256 << 10
+
+	leecher := newTestEngine(t)
+	savePath := t.TempDir()
+	if _, err := leecher.Add(t.Context(), engine.AddRequest{Torrent: tt.data, SavePath: savePath, SkipFiles: []int{1}}); err != nil {
+		t.Fatalf("Add() error = %v", err)
+	}
+	tt.connect(t, leecher)
+	st := waitState(t, leecher, tt.hash, engine.StateSeeding, deadline)
+	if st.Size != sizeA || st.BytesCompleted != sizeA || st.Progress != 1 {
+		t.Errorf("status with b.bin skipped = %+v, want %d of %d bytes, progress 1", st, sizeA, sizeA)
+	}
+	files, err := leecher.Files(t.Context(), tt.hash)
+	if err != nil || len(files) != 2 {
+		t.Fatalf("Files() = %+v, %v; want two files", files, err)
+	}
+	if a := files[0]; a.BytesCompleted != sizeA || !a.Selected {
+		t.Errorf("a.bin = %+v, want complete and selected", a)
+	}
+	// The last piece of a.bin holds the start of b.bin; no other of its
+	// pieces is wanted.
+	if b := files[1]; b.Selected || b.BytesCompleted > pieceLength {
+		t.Errorf("b.bin = %+v, want skipped, with at most the piece it shares with a.bin", b)
+	}
+	// A part file is renamed once complete, so allow that a moment.
+	a, b := filepath.Join("Album", "a.bin"), filepath.Join("Album", "sub", "b.bin")
+	got := tree(t, savePath)
+	for ; got[a] != tt.files[a]; got = tree(t, savePath) {
+		if time.Now().After(deadline) {
+			t.Fatalf("files under the save path = %v, want a.bin with the seeder's content", got)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got[b] == tt.files[b] {
+		t.Error("b.bin is on the disk complete, want it skipped")
+	}
+
+	if err := leecher.SetFileSelection(t.Context(), tt.hash, nil); err != nil {
+		t.Fatalf("SetFileSelection(nil) error = %v", err)
+	}
+	st = waitState(t, leecher, tt.hash, engine.StateSeeding, deadline)
+	if st.Size != sizeA+sizeB || st.BytesCompleted != st.Size {
+		t.Errorf("status with every file selected = %+v, want %d bytes complete", st, sizeA+sizeB)
+	}
+	for got := tree(t, savePath); !maps.Equal(got, tt.files); got = tree(t, savePath) {
+		if time.Now().After(deadline) {
+			t.Fatalf("files under the save path = %v, want %v", got, tt.files)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // TestStorageError downloads into a read-only save path: the first write

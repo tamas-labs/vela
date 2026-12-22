@@ -70,8 +70,9 @@ type Options struct {
 // It keeps a download queue: at most MaxActiveDownloads torrents are in
 // StateMetadata or StateDownloading at once. A torrent over the limit is added
 // to the engine paused and reported as StateQueued; when a download finishes,
-// fails, is paused or is removed, the queue starts the next one, first in
-// first out. Torrents paused by the user stay paused.
+// fails, is paused or is removed, the queue starts the next one: the one
+// with the lowest QueuePos, which Move changes. Torrents paused by the user
+// stay paused.
 //
 // Every change the user makes, and the metadata, completion and errors the
 // engine reports, are saved in the store at once, so a sudden stop loses
@@ -183,6 +184,9 @@ type entry struct {
 	// seedExempt is set, as saved, when the seed limits skip the torrent:
 	// the user resumed it after a seed limit paused it.
 	seedExempt bool
+	// skipFiles are the skipped files, as saved; nil if every file is
+	// selected.
+	skipFiles []int
 
 	// broken is set for a saved torrent that could not be restored, or
 	// whose removal has not finished: it is not in the engine, and this is
@@ -210,7 +214,8 @@ type Torrent struct {
 	// slashes; "" is the root itself.
 	Dir string
 	// QueuePos is the torrent's place in the order of the torrents, from 1:
-	// the queue starts the lowest first. A removal leaves a gap.
+	// the queue starts the lowest first. A removal leaves a gap, which the
+	// next Move closes.
 	QueuePos int64
 	// Paused is set when the user paused the torrent; it can be set in
 	// StateError too.
@@ -302,14 +307,16 @@ func (s *Service) closeRoot() error {
 }
 
 // Add adds a torrent that saves its files under dir, a directory relative to
-// the download root ("" is the root). Missing directories are created. If
-// MaxActiveDownloads torrents are already downloading, the torrent is queued.
-// The torrent is saved in the store; if that fails, it is taken out of the
-// engine again and Add returns the error.
+// the download root ("" is the root). Missing directories are created. With
+// paused the torrent is added paused by the user, as if Pause had been
+// called at once, so its files can be selected before anything is
+// downloaded. Otherwise, if MaxActiveDownloads torrents are already
+// downloading, the torrent is queued. The torrent is saved in the store; if
+// that fails, it is taken out of the engine again and Add returns the error.
 //
 // It returns an error matching ErrInvalidPath if dir is not inside the root,
 // and passes on the errors of engine.Engine.Add.
-func (s *Service) Add(ctx context.Context, src Source, dir string) (Torrent, error) {
+func (s *Service) Add(ctx context.Context, src Source, dir string, paused bool) (Torrent, error) {
 	ctx, end, err := s.begin(ctx)
 	if err != nil {
 		return Torrent{}, err
@@ -325,16 +332,19 @@ func (s *Service) Add(ctx context.Context, src Source, dir string) (Torrent, err
 
 	s.lock()
 	defer s.unlock()
-	active, err := s.activeLocked(ctx)
-	if err != nil {
-		return Torrent{}, err
+	queue := false
+	if !paused {
+		active, err := s.activeLocked(ctx)
+		if err != nil {
+			return Torrent{}, err
+		}
+		queue = active >= s.settings.MaxActiveDownloads
 	}
-	queue := active >= s.settings.MaxActiveDownloads
 	st, err := s.eng.Add(ctx, engine.AddRequest{
 		Magnet:   src.Magnet,
 		Torrent:  src.Torrent,
 		SavePath: filepath.Join(s.dir, rel),
-		Paused:   queue,
+		Paused:   paused || queue,
 	})
 	if err != nil {
 		return Torrent{}, fmt.Errorf("add torrent: %w", err)
@@ -346,6 +356,7 @@ func (s *Service) Add(ctx context.Context, src Source, dir string) (Torrent, err
 		Magnet:   src.Magnet,
 		MetaInfo: src.Torrent,
 		SavePath: slashDir(rel),
+		Paused:   paused,
 		AddedAt:  st.AddedAt,
 	})
 	if err != nil {
@@ -363,6 +374,7 @@ func (s *Service) Add(ctx context.Context, src Source, dir string) (Torrent, err
 	ent := &entry{
 		dir:         slashDir(rel),
 		queuePos:    saved.QueuePos,
+		paused:      paused,
 		hasMeta:     saved.HasMetaInfo,
 		downloading: isDownloading(st.State),
 		// The engine's first reading is the base of the count.
@@ -437,7 +449,8 @@ func (s *Service) List(ctx context.Context) ([]Torrent, error) {
 	return ts, nil
 }
 
-// Files returns the files of a torrent; see engine.Engine.Files. A torrent
+// Files returns the files of a torrent, with which are selected; see
+// engine.Engine.Files and SetFileSelection. A torrent
 // that could not be restored, or whose removal has not finished, is not in
 // the engine and has none. It returns an error matching engine.ErrNotFound
 // for an unknown torrent.

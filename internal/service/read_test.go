@@ -33,7 +33,7 @@ func TestReportedFields(t *testing.T) {
 		a := add(t, svc, "a")
 		b := add(t, svc, "b")
 		data, c := enginetest.Torrent("c.bin", 1000)
-		if _, err := svc.Add(t.Context(), service.Source{Torrent: data}, ""); err != nil {
+		if _, err := svc.Add(t.Context(), service.Source{Torrent: data}, "", false); err != nil {
 			t.Fatal(err)
 		}
 		for i, hash := range []engine.InfoHash{a, b, c} {
@@ -157,15 +157,15 @@ func TestFiles(t *testing.T) {
 		enginetest.TorrentFile{Path: "a.txt", Size: 300},
 		enginetest.TorrentFile{Path: "sub/b.txt", Size: 700},
 	)
-	if _, err := svc.Add(t.Context(), service.Source{Torrent: data}, "Music"); err != nil {
+	if _, err := svc.Add(t.Context(), service.Source{Torrent: data}, "Music", false); err != nil {
 		t.Fatal(err)
 	}
 	if err := eng.Update(hash, func(st *engine.Status) { st.BytesCompleted = 500 }); err != nil {
 		t.Fatal(err)
 	}
 	want := []engine.File{
-		{Path: "dir/a.txt", Size: 300, BytesCompleted: 300},
-		{Path: "dir/sub/b.txt", Size: 700, BytesCompleted: 200},
+		{Path: "dir/a.txt", Size: 300, BytesCompleted: 300, Selected: true},
+		{Path: "dir/sub/b.txt", Size: 700, BytesCompleted: 200, Selected: true},
 	}
 	if got := files(t, hash); !slices.Equal(got, want) {
 		t.Errorf("Files() = %+v, want %+v", got, want)

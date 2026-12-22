@@ -31,6 +31,17 @@ type torrent struct {
 	// a torrent in StateError keeps it, so Verify knows to stay paused.
 	paused   bool
 	verifies int // the calls of Verify
+
+	// fullSize is the size of the metadata, padding included.
+	fullSize int64
+	// skip marks the skipped files, by their index in Files; nil if none
+	// is. kept is what was downloaded of each skipped file when it was
+	// skipped: the fake fills BytesCompleted into the selected files only.
+	skip []bool
+	kept []int64
+	// pendingSkip is the AddRequest.SkipFiles of a magnet link, applied
+	// once the metadata is there.
+	pendingSkip []int
 }
 
 var _ engine.Engine = (*Engine)(nil)
@@ -63,6 +74,7 @@ func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status,
 			return engine.Status{}, err
 		}
 		t.status.InfoHash, t.status.Name = hash, name
+		t.pendingSkip = slices.Clone(req.SkipFiles)
 	} else {
 		meta, err := parseTorrent(req.Torrent)
 		if err != nil {
@@ -71,7 +83,10 @@ func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status,
 		t.status.InfoHash, t.status.Name, t.status.Size = meta.hash, meta.name, meta.size
 		t.hasMetadata = true
 		t.metainfo = bytes.Clone(req.Torrent)
-		t.files = meta.files
+		t.files, t.fullSize = meta.files, meta.size
+		if err := t.setSkip(req.SkipFiles); err != nil {
+			return engine.Status{}, err
+		}
 	}
 	t.status.State = t.runningState()
 	if req.Paused {
@@ -98,10 +113,11 @@ func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status,
 	return t.status, nil
 }
 
-// checkFiles checks the files of a completed torrent: if they are all there,
-// so is every byte; if not, the torrent goes to StateError.
+// checkFiles checks the selected files of a completed torrent: if they are
+// all there, so is every byte of them; if not, the torrent goes to
+// StateError.
 func (t *torrent) checkFiles() {
-	if err := missingFiles(t.status.SavePath, t.files); err != nil {
+	if err := missingFiles(t.status.SavePath, t.selectedFiles()); err != nil {
 		t.status.State = engine.StateError
 		t.status.Error = err.Error()
 		return
@@ -124,6 +140,131 @@ func (t *torrent) runningState() engine.State {
 		return engine.StateSeeding
 	default:
 		return engine.StateDownloading
+	}
+}
+
+// listed calls fn with each file that Files lists, the padding left out, and
+// its index in Files.
+func (t *torrent) listed(fn func(i int, f file)) {
+	i := 0
+	for _, f := range t.files {
+		if f.padding {
+			continue
+		}
+		fn(i, f)
+		i++
+	}
+}
+
+// skipped reports whether the file at index i of Files is skipped.
+func (t *torrent) skipped(i int) bool {
+	return t.skip != nil && t.skip[i]
+}
+
+// selectedFiles returns the files that are not skipped, the padding
+// included.
+func (t *torrent) selectedFiles() []file {
+	if t.skip == nil {
+		return t.files
+	}
+	var files []file
+	t.listed(func(i int, f file) {
+		if !t.skip[i] {
+			files = append(files, f)
+		}
+	})
+	return files
+}
+
+// fileDone returns how much of each file of Files is downloaded: the bytes
+// of Status.BytesCompleted fill the selected files from the first on, and a
+// skipped file keeps what it had when it was skipped. With no file skipped
+// the padding takes its share too, as Size counts it.
+func (t *torrent) fileDone() []int64 {
+	var done []int64
+	left := t.status.BytesCompleted
+	i := 0
+	for _, f := range t.files {
+		switch {
+		case f.padding:
+			if t.skip == nil {
+				left -= f.length
+			}
+			continue
+		case t.skipped(i):
+			done = append(done, t.kept[i])
+		default:
+			done = append(done, min(f.length, max(left, 0)))
+			left -= f.length
+		}
+		i++
+	}
+	return done
+}
+
+// setSkip skips the files of Files at the indexes of skip and selects the
+// others, as Engine.SetFileSelection does: Size becomes the total of the
+// selected files, and BytesCompleted what is downloaded of them.
+func (t *torrent) setSkip(skip []int) error {
+	n := 0
+	t.listed(func(int, file) { n++ })
+	marks := make([]bool, n)
+	for _, i := range skip {
+		if i < 0 || i >= n {
+			return fmt.Errorf("%w: file index %d is out of range: the torrent has %d files", engine.ErrInvalidInput, i, n)
+		}
+		marks[i] = true
+	}
+	if n > 0 && len(skip) > 0 && !slices.Contains(marks, false) {
+		return fmt.Errorf("%w: every file is skipped", engine.ErrInvalidInput)
+	}
+
+	done := t.fileDone()
+	kept := make([]int64, n)
+	var size, completed, padding int64
+	allDone := true
+	t.listed(func(i int, f file) {
+		if marks[i] {
+			kept[i] = done[i]
+			return
+		}
+		size += f.length
+		completed += done[i]
+		allDone = allDone && done[i] >= f.length
+	})
+	for _, f := range t.files {
+		if f.padding {
+			padding += f.length
+		}
+	}
+	if len(skip) == 0 {
+		t.skip, t.kept = nil, nil
+		t.status.Size = t.fullSize
+		if allDone {
+			completed += padding
+		}
+	} else {
+		t.skip, t.kept = marks, kept
+		t.status.Size = size
+	}
+	t.status.BytesCompleted = completed
+	t.status.Progress = 0
+	if t.status.Size > 0 {
+		t.status.Progress = float64(completed) / float64(t.status.Size)
+	}
+	return nil
+}
+
+// applyPendingSkip skips the files of AddRequest.SkipFiles of a magnet link,
+// now that the metadata is there; an index out of range is ignored.
+func (t *torrent) applyPendingSkip() {
+	n := 0
+	t.listed(func(int, file) { n++ })
+	skip := slices.DeleteFunc(t.pendingSkip, func(i int) bool { return i < 0 || i >= n })
+	t.pendingSkip = nil
+	if err := t.setSkip(skip); err != nil {
+		// Every file skipped: they are all downloaded instead.
+		_ = t.setSkip(nil)
 	}
 }
 
@@ -268,7 +409,8 @@ func (e *Engine) MetaInfo(ctx context.Context, hash engine.InfoHash) ([]byte, er
 
 // Files returns the files of the torrent's metadata, without padding files;
 // an empty list until the metadata is there. The fake downloads in order:
-// the bytes of Status.BytesCompleted fill the files from the first on.
+// the bytes of Status.BytesCompleted fill the selected files from the first
+// on, and a skipped file keeps what it had when it was skipped.
 func (e *Engine) Files(ctx context.Context, hash engine.InfoHash) ([]engine.File, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -277,23 +419,67 @@ func (e *Engine) Files(ctx context.Context, hash engine.InfoHash) ([]engine.File
 		return nil, err
 	}
 	list := make([]engine.File, 0, len(t.files))
-	left := t.status.BytesCompleted
-	for _, f := range t.files {
-		done := min(f.length, max(left, 0))
-		left -= f.length
-		if f.padding {
-			continue
-		}
-		list = append(list, engine.File{Path: strings.Join(f.path, "/"), Size: f.length, BytesCompleted: done})
-	}
+	done := t.fileDone()
+	t.listed(func(i int, f file) {
+		list = append(list, engine.File{
+			Path:           strings.Join(f.path, "/"),
+			Size:           f.length,
+			BytesCompleted: done[i],
+			Selected:       !t.skipped(i),
+		})
+	})
 	return list, nil
+}
+
+// SetFileSelection skips the files at the indexes of skip and selects the
+// others. Size becomes the total of the selected files and BytesCompleted
+// what is downloaded of them, and a running torrent goes to the state of
+// its progress: StateSeeding if the selected files are complete, otherwise
+// StateDownloading.
+func (e *Engine) SetFileSelection(ctx context.Context, hash engine.InfoHash, skip []int) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	t, err := e.lookup(ctx, hash)
+	if err != nil {
+		return err
+	}
+	if !t.hasMetadata {
+		return fmt.Errorf("select the files of %s: %w", hash, engine.ErrMetadataPending)
+	}
+	if err := t.setSkip(skip); err != nil {
+		return err
+	}
+	if s := t.status.State; s == engine.StateDownloading || s == engine.StateSeeding {
+		t.status.State = t.runningState()
+	}
+	return nil
+}
+
+// Skipped returns the indexes of the skipped files of the torrent, in
+// order; nil if none is, or for an unknown torrent.
+func (e *Engine) Skipped(hash engine.InfoHash) []int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	t, ok := e.torrents[hash]
+	if !ok {
+		return nil
+	}
+	var skip []int
+	for i, s := range t.skip {
+		if s {
+			skip = append(skip, i)
+		}
+	}
+	return skip
 }
 
 // GotMetadata lets a test deliver the metadata of a magnet link, as a peer
 // would: data is a .torrent file with the torrent's info hash (see
 // enginetest.Torrent). The torrent takes its name and size, MetaInfo returns
-// data, and a torrent in StateMetadata goes on to StateDownloading. The files
-// of a torrent added with AddRequest.Completed are checked, as in Add.
+// data, and a torrent in StateMetadata goes on to StateDownloading. The
+// AddRequest.SkipFiles of the torrent are skipped, those out of range
+// ignored, and the files of a torrent added with AddRequest.Completed are
+// checked, as in Add.
 func (e *Engine) GotMetadata(hash engine.InfoHash, data []byte) error {
 	meta, err := parseTorrent(data)
 	if err != nil {
@@ -310,8 +496,9 @@ func (e *Engine) GotMetadata(hash engine.InfoHash, data []byte) error {
 	}
 	t.hasMetadata = true
 	t.metainfo = bytes.Clone(data)
-	t.files = meta.files
+	t.files, t.fullSize = meta.files, meta.size
 	t.status.Name, t.status.Size = meta.name, meta.size
+	t.applyPendingSkip()
 	if t.status.State == engine.StateMetadata {
 		t.status.State = t.runningState()
 	}

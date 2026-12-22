@@ -27,8 +27,8 @@ func TestSpecValid(t *testing.T) {
 	if !doc.IsOpenAPI31OrLater() {
 		t.Errorf("openapi = %q, want 3.1", doc.OpenAPI)
 	}
-	if n := len(operations(t)); n != 14 {
-		t.Errorf("the spec has %d operations, want the 12 of phase 3 and the 2 of the settings", n)
+	if n := len(operations(t)); n != 16 {
+		t.Errorf("the spec has %d operations, want the 12 of phase 3, the 2 of the settings and the 2 of the queue and the files", n)
 	}
 	// Only /health is open without the API key.
 	for path, item := range doc.Paths.Map() {
@@ -75,7 +75,9 @@ func TestStubNotImplemented(t *testing.T) {
 		"GET /api/v1/torrents",
 		"GET /api/v1/torrents/" + testHash,
 		"GET /api/v1/torrents/" + testHash + "/files",
+		"PUT /api/v1/torrents/" + testHash + "/files",
 		"POST /api/v1/torrents",
+		"PATCH /api/v1/torrents/" + testHash,
 		"DELETE /api/v1/torrents/" + testHash,
 		"POST /api/v1/torrents/" + testHash + "/pause",
 		"POST /api/v1/torrents/" + testHash + "/resume",
@@ -196,6 +198,9 @@ func TestContractAdd(t *testing.T) {
 	if err := mw.WriteField("path", "Linux/Debian"); err != nil {
 		t.Fatal(err)
 	}
+	if err := mw.WriteField("paused", "true"); err != nil {
+		t.Fatal(err)
+	}
 	fw, err := mw.CreateFormFile("file", "debian.torrent")
 	if err != nil {
 		t.Fatal(err)
@@ -212,7 +217,8 @@ func TestContractAdd(t *testing.T) {
 		location          bool
 		wantErr           bool
 	}{
-		{"json", "application/json", `{"magnet":"magnet:?xt=urn:btih:` + testHash + `","path":"Linux/Debian"}`, true, false},
+		{"json", "application/json", `{"magnet":"magnet:?xt=urn:btih:` + testHash + `","path":"Linux/Debian","paused":true}`, true, false},
+		{"json with paused of the wrong type", "application/json", `{"magnet":"magnet:?xt=urn:btih:` + testHash + `","paused":"yes"}`, true, true},
 		{"multipart", mw.FormDataContentType(), form.String(), true, false},
 		{"json without magnet", "application/json", `{"path":"Linux/Debian"}`, true, true},
 		{"no Location header", "application/json", `{"magnet":"magnet:?xt=urn:btih:` + testHash + `"}`, false, true},

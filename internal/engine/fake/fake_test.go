@@ -113,6 +113,111 @@ func TestFilesFillInOrder(t *testing.T) {
 	}
 }
 
+// TestFilesFillSelected skips files: BytesCompleted fills the selected ones,
+// and a skipped file keeps what it had.
+func TestFilesFillSelected(t *testing.T) {
+	ctx := t.Context()
+	data, hash := enginetest.MultiFileTorrent("dir",
+		enginetest.TorrentFile{Path: "a", Size: 100},
+		enginetest.TorrentFile{Path: ".pad/50", Size: 50, Padding: true},
+		enginetest.TorrentFile{Path: "b", Size: 200},
+		enginetest.TorrentFile{Path: "c", Size: 300},
+	)
+	e := fake.New()
+	if _, err := e.Add(ctx, engine.AddRequest{Torrent: data, SavePath: "/dl", SkipFiles: []int{1}}); err != nil {
+		t.Fatal(err)
+	}
+	done := func() []int64 {
+		t.Helper()
+		files, err := e.Files(ctx, hash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := make([]int64, len(files))
+		for i, f := range files {
+			got[i] = f.BytesCompleted
+		}
+		return got
+	}
+	want := func(state engine.State, size, completed int64, files ...int64) {
+		t.Helper()
+		st, err := e.Get(ctx, hash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.State != state || st.Size != size || st.BytesCompleted != completed {
+			t.Errorf("State, Size, BytesCompleted = %s, %d, %d; want %s, %d, %d", st.State, st.Size, st.BytesCompleted, state, size, completed)
+		}
+		if got := done(); !slices.Equal(got, files) {
+			t.Errorf("files have %v, want %v", got, files)
+		}
+	}
+	if got := e.Skipped(hash); !slices.Equal(got, []int{1}) {
+		t.Errorf("Skipped() = %v, want [1]", got)
+	}
+	want(engine.StateDownloading, 400, 0, 0, 0, 0)
+
+	if err := e.Update(hash, func(st *engine.Status) { st.BytesCompleted, st.State = 400, engine.StateSeeding }); err != nil {
+		t.Fatal(err)
+	}
+	want(engine.StateSeeding, 400, 400, 100, 0, 300)
+
+	// Skipping c keeps its bytes; selecting b leaves the torrent to download.
+	if err := e.SetFileSelection(ctx, hash, []int{2}); err != nil {
+		t.Fatal(err)
+	}
+	want(engine.StateDownloading, 300, 100, 100, 0, 300)
+	if got := e.Skipped(hash); !slices.Equal(got, []int{2}) {
+		t.Errorf("Skipped() = %v, want [2]", got)
+	}
+
+	// Every file selected again: the padding counts in Size again.
+	if err := e.SetFileSelection(ctx, hash, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.Skipped(hash); got != nil {
+		t.Errorf("Skipped() = %v, want nil", got)
+	}
+	if st, _ := e.Get(ctx, hash); st.Size != 650 || st.State != engine.StateDownloading {
+		t.Errorf("State, Size with every file selected = %s, %d; want downloading, 650", st.State, st.Size)
+	}
+}
+
+// TestGotMetadataSkipFiles applies the SkipFiles of a magnet link once the
+// metadata is there, ignoring an index out of range.
+func TestGotMetadataSkipFiles(t *testing.T) {
+	ctx := t.Context()
+	data, hash := enginetest.MultiFileTorrent("dir",
+		enginetest.TorrentFile{Path: "a", Size: 100},
+		enginetest.TorrentFile{Path: "b", Size: 200},
+	)
+	for _, tt := range []struct {
+		name string
+		skip []int
+		want []int
+	}{
+		{"in range", []int{1, 5}, []int{1}},
+		// Skipping every file would leave nothing: all are selected.
+		{"all", []int{0, 1}, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := fake.New()
+			if _, err := e.Add(ctx, engine.AddRequest{Magnet: enginetest.Magnet(hash, ""), SavePath: "/dl", SkipFiles: tt.skip}); err != nil {
+				t.Fatal(err)
+			}
+			if got := e.Skipped(hash); got != nil {
+				t.Errorf("Skipped() before the metadata = %v, want nil", got)
+			}
+			if err := e.GotMetadata(hash, data); err != nil {
+				t.Fatal(err)
+			}
+			if got := e.Skipped(hash); !slices.Equal(got, tt.want) {
+				t.Errorf("Skipped() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestAddInvalidTorrent(t *testing.T) {
 	pieces := "6:pieces20:" + strings.Repeat("\x00", 20)
 	for name, data := range map[string]string{

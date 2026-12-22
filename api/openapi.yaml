@@ -6,8 +6,9 @@ info:
   description: |
     Vela is a torrent daemon for a Synology NAS. This API controls it from the
     local network or a VPN: adding, listing, pausing, resuming, removing and
-    re-downloading torrents, choosing the folder they are saved in, and
-    changing the settings of the daemon at run time.
+    re-downloading torrents, ordering the download queue, choosing the files
+    of a torrent to download and the folder they are saved in, and changing
+    the settings of the daemon at run time.
 
     Conventions:
 
@@ -118,12 +119,16 @@ paths:
         .torrent file (`multipart/form-data`) and saves it under `path`. The
         folder is created if it does not exist; a `path` outside the download
         root is refused before anything is created. The torrent waits in the
-        queue when every download slot is taken.
+        queue when every download slot is taken. With `paused` true it is
+        added paused, as if the user paused it at once, so that its files
+        can be chosen (`PUT /api/v1/torrents/{id}/files`) before anything is
+        downloaded; resuming it starts it.
 
         The JSON body may be at most 64 KiB, the multipart body at most 10 MiB.
-        The form has a `file` field and an optional `path` field of at most
-        4 KiB, each at most once, and no other field. A body of any other
-        content type is a 400.
+        The form has a `file` field, an optional `path` field of at most
+        4 KiB and an optional `paused` field of `true` or `false`, each at
+        most once, and no other field. A body of any other content type is a
+        400.
       tags: [torrents]
       requestBody:
         required: true
@@ -184,6 +189,54 @@ paths:
           $ref: "#/components/responses/Internal"
         "503":
           $ref: "#/components/responses/ShuttingDown"
+    patch:
+      operationId: updateTorrent
+      summary: Move a torrent in the queue
+      description: |
+        Changes what the body has and leaves the rest. `queuePosition` puts
+        the torrent at that place of the queue, from 1; the torrents from
+        there on move one place down, and every place is numbered again
+        without gaps. A place past the last puts the torrent last. A running
+        download is not stopped: the order decides which queued torrent
+        starts at the next free slot.
+
+        An unknown field, a `null` or a value of the wrong type is a 400. An
+        empty object changes nothing. The body may be at most 64 KiB.
+      tags: [torrents]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              # The handler gets the body as it is sent and checks it itself:
+              # the generated binding would let unknown fields and nulls
+              # through.
+              allOf:
+                - $ref: "#/components/schemas/TorrentPatch"
+              x-go-type: json.RawMessage
+              x-go-type-import:
+                path: encoding/json
+      responses:
+        "200":
+          description: The torrent after the change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Torrent"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/RequestTooLarge"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/ShuttingDown"
     delete:
       operationId: deleteTorrent
       summary: Remove a torrent
@@ -240,6 +293,62 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/ShuttingDown"
+    put:
+      operationId: selectTorrentFiles
+      summary: Choose the files of a torrent to download
+      description: |
+        Downloads the files whose `index` is in `selected` and skips the
+        others; the choice is saved and holds after a restart. The size and
+        progress of the torrent count the selected files only, and it is
+        `seeding` once they are complete. A skipped file keeps what is
+        downloaded of it. A piece is shared by the files it spans, so a
+        little of a skipped file next to a selected one may still be
+        downloaded.
+
+        Selecting a file that is not complete in a completed torrent
+        downloads it through the queue, and `completedAt` is null until the
+        download completes again. A paused torrent stays paused.
+
+        `selected` must have at least one index, each once, and only indexes
+        of the torrent's files; otherwise the answer is a 400. Before the
+        metadata of a magnet link arrives the files are not known: the
+        answer is a 409 with `metadata_pending`. An unknown field or a
+        `null` is a 400. The body may be at most 64 KiB.
+      tags: [torrents]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              # The handler checks the body itself, as for updateTorrent.
+              allOf:
+                - $ref: "#/components/schemas/FileSelection"
+              x-go-type: json.RawMessage
+              x-go-type-import:
+                path: encoding/json
+      responses:
+        "200":
+          description: The files after the change.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/TorrentFile"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/RequestTooLarge"
         "500":
           $ref: "#/components/responses/Internal"
         "503":
@@ -523,8 +632,9 @@ components:
       description: |
         The request conflicts with the state of the torrent: it is already
         there (`already_exists`), it could not be restored at startup and can
-        only be removed (`not_restored`), or its removal is not finished yet
-        (`remove_pending`).
+        only be removed (`not_restored`), its removal is not finished yet
+        (`remove_pending`), or the metadata of its magnet link has not
+        arrived yet (`metadata_pending`).
       content:
         application/json:
           schema:
@@ -573,7 +683,7 @@ components:
         - `metadata`: the metadata of a magnet link is being fetched
         - `queued`: waiting for a free download slot
         - `downloading`: data is missing and being downloaded
-        - `seeding`: every piece is complete; the torrent only uploads
+        - `seeding`: every piece of the selected files is complete; the torrent only uploads
         - `paused`: paused by the user or by a seed limit, see `pauseReason`
         - `error`: stopped because of an error, see `error`
       enum: [metadata, queued, downloading, seeding, paused, error]
@@ -617,12 +727,14 @@ components:
           type: integer
           format: int64
           minimum: 0
-          description: The total size; 0 until the metadata arrives.
+          description: |
+            The total size of the selected files (see
+            `PUT /api/v1/torrents/{id}/files`); 0 until the metadata arrives.
         doneBytes:
           type: integer
           format: int64
           minimum: 0
-          description: The bytes downloaded and verified.
+          description: The bytes of the selected files downloaded and verified.
         progress:
           type: number
           format: double
@@ -646,7 +758,10 @@ components:
         queuePosition:
           type: integer
           minimum: 1
-          description: The place of the torrent in the queue, from 1. There may be gaps after a removal.
+          description: |
+            The place of the torrent in the queue, from 1; the queue starts
+            the lowest first. There may be gaps after a removal, until the
+            next `PATCH /api/v1/torrents/{id}` numbers the places again.
         paused:
           type: boolean
           description: Whether the user paused the torrent. Can be true in the `error` state too.
@@ -707,8 +822,14 @@ components:
     TorrentFile:
       type: object
       description: A file of a torrent.
-      required: [path, sizeBytes, doneBytes, progress]
+      required: [index, path, sizeBytes, doneBytes, progress, selected]
       properties:
+        index:
+          type: integer
+          minimum: 0
+          description: |
+            The place of the file in the list, from 0; `PUT
+            /api/v1/torrents/{id}/files` selects files by it.
         path:
           type: string
           description: |
@@ -731,11 +852,45 @@ components:
           minimum: 0
           maximum: 1
           description: doneBytes / sizeBytes, from 0 to 1; 1 for an empty file.
+        selected:
+          type: boolean
+          description: Whether the file is downloaded.
       example:
+        index: 0
         path: debian-13.2.0-amd64-netinst.iso
         sizeBytes: 754974720
         doneBytes: 301989888
         progress: 0.4
+        selected: true
+
+    TorrentPatch:
+      type: object
+      description: A change of a torrent; the fields left out stay as they are.
+      additionalProperties: false
+      properties:
+        queuePosition:
+          type: integer
+          minimum: 1
+          description: The new place of the torrent in the queue, from 1; past the last place is the last.
+      example:
+        queuePosition: 1
+
+    FileSelection:
+      type: object
+      description: The files of a torrent to download.
+      required: [selected]
+      additionalProperties: false
+      properties:
+        selected:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: integer
+            minimum: 0
+          description: The `index` of each file to download; the others are skipped.
+      example:
+        selected: [0, 2]
 
     Folder:
       type: object
@@ -1067,6 +1222,10 @@ components:
         path:
           type: string
           description: The save path, relative to the download root. Empty or missing is the root.
+        paused:
+          type: boolean
+          default: false
+          description: Add the torrent paused, as if the user paused it.
       example:
         magnet: magnet:?xt=urn:btih:c9e15763f722f23e98a29decdfae341b98d53056
         path: Linux/Debian
@@ -1083,6 +1242,10 @@ components:
         path:
           type: string
           description: The save path, relative to the download root. Empty or missing is the root.
+        paused:
+          type: boolean
+          default: false
+          description: Add the torrent paused, as if the user paused it; `true` or `false`.
 
     ErrorCode:
       type: string
@@ -1097,6 +1260,7 @@ components:
         - `already_exists`: the torrent is already there (409)
         - `not_restored`: the torrent could not be restored at startup; only removing it works (409)
         - `remove_pending`: the removal of the torrent is not finished; only removing it again works (409)
+        - `metadata_pending`: the metadata of the magnet link has not arrived yet, so its files are not known (409)
         - `request_too_large`: the request body is too large (413)
         - `not_implemented`: the endpoint is not implemented yet (501)
         - `shutting_down`: the daemon is shutting down (503)
@@ -1110,6 +1274,7 @@ components:
         - already_exists
         - not_restored
         - remove_pending
+        - metadata_pending
         - request_too_large
         - not_implemented
         - shutting_down

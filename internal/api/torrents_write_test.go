@@ -329,7 +329,7 @@ func TestRedownloadTorrent(t *testing.T) {
 	broken := brokenRow()
 	a := newTorrentAPI(t, 1, broken)
 	data, hash := enginetest.Torrent("debian.iso", 1000)
-	if _, err := a.svc.Add(t.Context(), service.Source{Torrent: data}, ""); err != nil {
+	if _, err := a.svc.Add(t.Context(), service.Source{Torrent: data}, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.eng.Update(hash, func(st *engine.Status) { st.State, st.Error = engine.StateError, "files are missing: debian.iso" }); err != nil {
@@ -380,4 +380,118 @@ func TestDeleteTorrent(t *testing.T) {
 	wantError(t, del("/api/v1/torrents/"+removed.String()), http.StatusNotFound, gen.ErrorCodeNotFound)
 	wantError(t, del("/api/v1/torrents/abc"), http.StatusBadRequest, gen.ErrorCodeInvalidInput)
 	wantError(t, del("/api/v1/torrents/"+kept.String()+"?deleteFiles=yes"), http.StatusBadRequest, gen.ErrorCodeInvalidInput)
+}
+
+func TestAddTorrentPaused(t *testing.T) {
+	a := newTorrentAPI(t, 1)
+	data, _ := enginetest.Torrent("paused.iso", 1000)
+	for name, rec := range map[string]*httptest.ResponseRecorder{
+		"json":      a.addJSON(`{"magnet":"` + enginetest.Magnet(enginetest.Hash("paused"), "") + `","paused":true}`),
+		"multipart": a.addForm(field{name: "file", filename: "paused.torrent", data: data}, field{name: "paused", data: []byte("true")}),
+	} {
+		tr := wantCreated(t, rec)
+		if tr.State != gen.TorrentStatePaused || !tr.Paused || tr.PauseReason == nil || *tr.PauseReason != gen.PauseReasonUser {
+			t.Errorf("%s: added %s, paused %v, reason %v; want paused by the user", name, tr.State, tr.Paused, tr.PauseReason)
+		}
+	}
+	// Not paused: it takes the free slot.
+	tr := wantCreated(t, a.addJSON(`{"magnet":"`+enginetest.Magnet(enginetest.Hash("running"), "")+`","paused":false}`))
+	if tr.State != gen.TorrentStateMetadata || tr.Paused {
+		t.Errorf("added %s, paused %v; want metadata, not paused", tr.State, tr.Paused)
+	}
+
+	other, _ := enginetest.Torrent("other.iso", 1000)
+	file := field{name: "file", filename: "other.torrent", data: other}
+	for _, paused := range []string{"yes", "1", "", "TRUE"} {
+		wantError(t, a.addForm(file, field{name: "paused", data: []byte(paused)}), http.StatusBadRequest, gen.ErrorCodeInvalidInput)
+	}
+	wantError(t, a.addForm(file, field{name: "paused", data: []byte("true")}, field{name: "paused", data: []byte("true")}),
+		http.StatusBadRequest, gen.ErrorCodeInvalidInput)
+	wantError(t, a.addJSON(`{"magnet":"`+enginetest.Magnet(enginetest.Hash("x"), "")+`","paused":"yes"}`), http.StatusBadRequest, gen.ErrorCodeInvalidInput)
+}
+
+func TestUpdateTorrent(t *testing.T) {
+	broken := brokenRow()
+	a := newTorrentAPI(t, 1, broken)
+	first := a.add("first", "")
+	second := a.add("second", "")
+	third := a.add("third", "")
+	patch := func(id, body string) *httptest.ResponseRecorder {
+		return a.send(http.MethodPatch, "/api/v1/torrents/"+id, "application/json", []byte(body))
+	}
+
+	var tr gen.Torrent
+	decode(t, patch(third.String(), `{"queuePosition":1}`), &tr)
+	if tr.Id != third.String() || tr.QueuePosition != 1 || tr.State != gen.TorrentStateQueued {
+		t.Errorf("PATCH = %s at %d, %s; want %s at 1, queued", tr.Id, tr.QueuePosition, tr.State, third)
+	}
+	// The broken torrent was first; it is renumbered with the others.
+	if got, want := a.list(), []string{third.String(), broken.InfoHash.String(), first.String(), second.String()}; !slices.Equal(got, want) {
+		t.Errorf("order = %v, want %v", got, want)
+	}
+	// Past the end is the end; an empty object changes nothing.
+	decode(t, patch(third.String(), `{"queuePosition":99}`), &tr)
+	if tr.QueuePosition != 4 {
+		t.Errorf("queuePosition after a move past the end = %d, want 4", tr.QueuePosition)
+	}
+	decode(t, patch(third.String(), `{}`), &tr)
+	if tr.QueuePosition != 4 {
+		t.Errorf("queuePosition after an empty PATCH = %d, want 4", tr.QueuePosition)
+	}
+
+	for _, body := range []string{`{"queuePosition":0}`, `{"queuePosition":null}`, `{"queuePosition":"1"}`, `{"queuePosition":1.5}`, `{"name":"x"}`, `[]`, `nope`} {
+		wantError(t, patch(first.String(), body), http.StatusBadRequest, gen.ErrorCodeInvalidInput)
+	}
+	wantError(t, patch(enginetest.Hash("unknown").String(), `{"queuePosition":1}`), http.StatusNotFound, gen.ErrorCodeNotFound)
+	wantError(t, patch("abc", `{"queuePosition":1}`), http.StatusBadRequest, gen.ErrorCodeInvalidInput)
+	wantError(t, patch(broken.InfoHash.String(), `{"queuePosition":1}`), http.StatusConflict, gen.ErrorCodeNotRestored)
+}
+
+func TestSelectTorrentFiles(t *testing.T) {
+	broken := brokenRow()
+	a := newTorrentAPI(t, 10, broken)
+	data, hash := enginetest.MultiFileTorrent("album",
+		enginetest.TorrentFile{Path: "cover.jpg", Size: 1000},
+		enginetest.TorrentFile{Path: "disc 1/01.flac", Size: 4000},
+		enginetest.TorrentFile{Path: "empty.txt", Size: 0},
+	)
+	tr := wantCreated(t, a.addForm(field{name: "file", filename: "album.torrent", data: data}, field{name: "paused", data: []byte("true")}))
+	put := func(id, body string) *httptest.ResponseRecorder {
+		return a.send(http.MethodPut, "/api/v1/torrents/"+id+"/files", "application/json", []byte(body))
+	}
+
+	var files []gen.TorrentFile
+	decode(t, put(tr.Id, `{"selected":[2,0]}`), &files)
+	want := []gen.TorrentFile{
+		{Index: 0, Path: "album/cover.jpg", SizeBytes: 1000, Progress: 0, Selected: true},
+		{Index: 1, Path: "album/disc 1/01.flac", SizeBytes: 4000, Progress: 0, Selected: false},
+		{Index: 2, Path: "album/empty.txt", SizeBytes: 0, Progress: 1, Selected: true},
+	}
+	if !slices.Equal(files, want) {
+		t.Errorf("PUT /files =\n%+v\nwant\n%+v", files, want)
+	}
+	decode(t, a.get("/api/v1/torrents/"+tr.Id+"/files"), &files)
+	if !slices.Equal(files, want) {
+		t.Errorf("GET /files after the PUT =\n%+v\nwant\n%+v", files, want)
+	}
+	var got gen.Torrent
+	decode(t, a.get("/api/v1/torrents/"+tr.Id), &got)
+	if got.SizeBytes != 1000 {
+		t.Errorf("sizeBytes = %d, want 1000: only the selected files count", got.SizeBytes)
+	}
+
+	for _, body := range []string{
+		`{"selected":[]}`, `{"selected":[3]}`, `{"selected":[-1]}`, `{"selected":[0,0]}`, `{}`,
+		`{"selected":null}`, `{"selected":[0],"all":true}`, `{"selected":["0"]}`,
+	} {
+		wantError(t, put(tr.Id, body), http.StatusBadRequest, gen.ErrorCodeInvalidInput)
+	}
+	// The refused bodies changed nothing.
+	if got := a.eng.Skipped(hash); !slices.Equal(got, []int{1}) {
+		t.Errorf("engine skips %v, want [1]", got)
+	}
+	wantError(t, put(a.add("magnet", "").String(), `{"selected":[0]}`), http.StatusConflict, gen.ErrorCodeMetadataPending)
+	wantError(t, put(broken.InfoHash.String(), `{"selected":[0]}`), http.StatusConflict, gen.ErrorCodeNotRestored)
+	wantError(t, put(enginetest.Hash("unknown").String(), `{"selected":[0]}`), http.StatusNotFound, gen.ErrorCodeNotFound)
+	wantError(t, put("abc", `{"selected":[0]}`), http.StatusBadRequest, gen.ErrorCodeInvalidInput)
 }

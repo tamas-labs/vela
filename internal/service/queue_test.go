@@ -47,7 +47,7 @@ func queueService(t *testing.T, limit int, poll time.Duration) (*service.Service
 // add adds a magnet link derived from seed to the root and returns its hash.
 func add(t testing.TB, svc *service.Service, seed string) engine.InfoHash {
 	t.Helper()
-	tr, err := svc.Add(t.Context(), magnet(seed), "")
+	tr, err := svc.Add(t.Context(), magnet(seed), "", false)
 	if err != nil {
 		t.Fatalf("Add(%s) error = %v", seed, err)
 	}
@@ -375,7 +375,7 @@ func TestConcurrentAdds(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range n {
 		wg.Go(func() {
-			if _, err := svc.Add(t.Context(), magnet(fmt.Sprint("concurrent ", i)), ""); err != nil {
+			if _, err := svc.Add(t.Context(), magnet(fmt.Sprint("concurrent ", i)), "", false); err != nil {
 				t.Errorf("Add() error = %v", err)
 			}
 		})

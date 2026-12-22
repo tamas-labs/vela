@@ -62,6 +62,8 @@ func classify(err error) apiError {
 		return apiError{http.StatusConflict, gen.ErrorCodeNotRestored, err.Error()}
 	case errors.Is(err, service.ErrRemovePending):
 		return apiError{http.StatusConflict, gen.ErrorCodeRemovePending, err.Error()}
+	case errors.Is(err, engine.ErrMetadataPending):
+		return apiError{http.StatusConflict, gen.ErrorCodeMetadataPending, err.Error()}
 	case errors.Is(err, service.ErrShuttingDown):
 		return apiError{http.StatusServiceUnavailable, gen.ErrorCodeShuttingDown, "the daemon is shutting down"}
 	default:

@@ -141,7 +141,7 @@ func TestAddSaveDir(t *testing.T) {
 	}
 	for _, tt := range accepted {
 		t.Run("accept "+tt.dir, func(t *testing.T) {
-			got, err := svc.Add(t.Context(), magnet("accept "+tt.dir), tt.dir)
+			got, err := svc.Add(t.Context(), magnet("accept "+tt.dir), tt.dir, false)
 			if err != nil {
 				t.Fatalf("Add(%q) error = %v", tt.dir, err)
 			}
@@ -181,7 +181,7 @@ func TestAddSaveDir(t *testing.T) {
 	before := len(torrents)
 	for _, tt := range rejected {
 		t.Run("reject "+tt.dir, func(t *testing.T) {
-			_, err := svc.Add(t.Context(), magnet("reject "+tt.dir), tt.dir)
+			_, err := svc.Add(t.Context(), magnet("reject "+tt.dir), tt.dir, false)
 			if !errors.Is(err, service.ErrInvalidPath) {
 				t.Fatalf("Add(%q) error = %v, want ErrInvalidPath", tt.dir, err)
 			}
@@ -212,7 +212,7 @@ func TestAddSaveDir(t *testing.T) {
 func TestAddCreatesMissingDirs(t *testing.T) {
 	svc, _, root := newService(t)
 
-	if _, err := svc.Add(t.Context(), magnet("deep"), "Sorozatok/Valami/S01"); err != nil {
+	if _, err := svc.Add(t.Context(), magnet("deep"), "Sorozatok/Valami/S01", false); err != nil {
 		t.Fatalf("Add() error = %v", err)
 	}
 	for _, dir := range []string{"Sorozatok", "Sorozatok/Valami", "Sorozatok/Valami/S01"} {
@@ -228,7 +228,7 @@ func TestAddCreatesMissingDirs(t *testing.T) {
 	}
 
 	// An existing directory is used as it is.
-	if _, err := svc.Add(t.Context(), magnet("second"), "Sorozatok/Valami/S01"); err != nil {
+	if _, err := svc.Add(t.Context(), magnet("second"), "Sorozatok/Valami/S01", false); err != nil {
 		t.Fatalf("Add() to an existing directory error = %v", err)
 	}
 }
@@ -237,13 +237,13 @@ func TestAddKeepsRelativeDir(t *testing.T) {
 	svc, _, root := newService(t)
 	ctx := t.Context()
 
-	first, err := svc.Add(ctx, magnet("one"), "Filmek")
+	first, err := svc.Add(ctx, magnet("one"), "Filmek", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	src := service.Source{}
 	src.Torrent, _ = enginetest.Torrent("two.iso", 1<<20)
-	second, err := svc.Add(ctx, src, "")
+	second, err := svc.Add(ctx, src, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +270,7 @@ func TestAddKeepsRelativeDir(t *testing.T) {
 	}
 
 	// Adding the same torrent again fails and keeps its directory.
-	if _, err := svc.Add(ctx, magnet("one"), "Máshova"); !errors.Is(err, engine.ErrAlreadyExists) {
+	if _, err := svc.Add(ctx, magnet("one"), "Máshova", false); !errors.Is(err, engine.ErrAlreadyExists) {
 		t.Fatalf("Add() of a duplicate error = %v, want ErrAlreadyExists", err)
 	}
 	if got, err := svc.Get(ctx, first.InfoHash); err != nil || got.Dir != "Filmek" {
@@ -282,10 +282,10 @@ func TestEngineErrors(t *testing.T) {
 	svc, _, _ := newService(t)
 	ctx := t.Context()
 
-	if _, err := svc.Add(ctx, service.Source{Magnet: "magnet:?xt=urn:btih:nope"}, "Filmek"); !errors.Is(err, engine.ErrInvalidInput) {
+	if _, err := svc.Add(ctx, service.Source{Magnet: "magnet:?xt=urn:btih:nope"}, "Filmek", false); !errors.Is(err, engine.ErrInvalidInput) {
 		t.Errorf("Add() of a bad magnet error = %v, want ErrInvalidInput", err)
 	}
-	if _, err := svc.Add(ctx, service.Source{}, "Filmek"); !errors.Is(err, engine.ErrInvalidInput) {
+	if _, err := svc.Add(ctx, service.Source{}, "Filmek", false); !errors.Is(err, engine.ErrInvalidInput) {
 		t.Errorf("Add() with no source error = %v, want ErrInvalidInput", err)
 	}
 	if _, err := svc.Get(ctx, enginetest.Hash("missing")); !errors.Is(err, engine.ErrNotFound) {
@@ -425,7 +425,7 @@ func TestRelativeRoot(t *testing.T) {
 	}
 	defer func() { _ = svc.Close(context.Background()) }()
 
-	got, err := svc.Add(t.Context(), magnet("relative"), "Filmek")
+	got, err := svc.Add(t.Context(), magnet("relative"), "Filmek", false)
 	if err != nil {
 		t.Fatalf("Add() error = %v", err)
 	}
@@ -443,7 +443,7 @@ func TestRemoveRechecksSaveDir(t *testing.T) {
 		t.Run(dir, func(t *testing.T) {
 			svc, eng, root := newService(t)
 			ctx := t.Context()
-			tr, err := svc.Add(ctx, magnet("a"), dir)
+			tr, err := svc.Add(ctx, magnet("a"), dir, false)
 			if err != nil {
 				t.Fatalf("Add() error = %v", err)
 			}
@@ -487,7 +487,7 @@ func TestRemoveRechecksSaveDir(t *testing.T) {
 func TestRemoveMissingSaveDir(t *testing.T) {
 	svc, eng, root := newService(t)
 	ctx := t.Context()
-	tr, err := svc.Add(ctx, magnet("a"), "Filmek/Teszt")
+	tr, err := svc.Add(ctx, magnet("a"), "Filmek/Teszt", false)
 	if err != nil {
 		t.Fatalf("Add() error = %v", err)
 	}

@@ -1,10 +1,13 @@
 package service
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 
 	"github.com/tamas-labs/vela/internal/engine"
 	"github.com/tamas-labs/vela/internal/store"
@@ -138,6 +141,9 @@ func (s *Service) restoreLocked(ctx context.Context, row store.Torrent, active *
 		Paused:    stopped || !completed,
 		AddedAt:   row.AddedAt,
 		Completed: completed,
+		// Skipped before anything starts; the check of a completed torrent
+		// looks only at the selected files.
+		SkipFiles: row.SkipFiles,
 	}
 	if row.HasMetaInfo {
 		// ListTorrents leaves the metainfo out, so only one is in memory at
@@ -191,7 +197,8 @@ func (s *Service) restoreLocked(ctx context.Context, row store.Torrent, active *
 
 // savedEntry returns the entry of a saved torrent with what the store keeps
 // of it: the place in the order, the pause and its reason, the completion,
-// the last error, the uploaded bytes and the exemption from the seed limits.
+// the last error, the uploaded bytes, the exemption from the seed limits and
+// the skipped files.
 func savedEntry(row store.Torrent) *entry {
 	return &entry{
 		dir:         row.SavePath,
@@ -203,15 +210,23 @@ func savedEntry(row store.Torrent) *entry {
 		uploadSaved: row.UploadedBytes,
 		pauseReason: PauseReason(row.PauseReason),
 		seedExempt:  row.SeedLimitExempt,
+		skipFiles:   row.SkipFiles,
 	}
 }
 
-// queueLocked puts a torrent that is paused in the engine at the end of the
-// queue. The caller holds mu too.
+// queueLocked puts a torrent that is paused in the engine in the queue, at
+// its place by QueuePos. The caller holds mu too.
 func (s *Service) queueLocked(hash engine.InfoHash, name string) {
 	s.torrents[hash].queued = true
-	s.queue = append(s.queue, hash)
-	s.logger.Info("torrent queued", "hash", hash, "name", name, "position", len(s.queue))
+	at, _ := slices.BinarySearchFunc(s.queue, hash, s.compareQueuePos)
+	s.queue = slices.Insert(s.queue, at, hash)
+	s.logger.Info("torrent queued", "hash", hash, "name", name, "position", at+1, "waiting", len(s.queue))
+}
+
+// compareQueuePos orders torrents by QueuePos, and those with the same one,
+// after a removal, by info hash, as List does.
+func (s *Service) compareQueuePos(a, b engine.InfoHash) int {
+	return cmp.Or(cmp.Compare(s.torrents[a].queuePos, s.torrents[b].queuePos), bytes.Compare(a[:], b[:]))
 }
 
 // notRestoredLocked keeps a saved torrent that could not be restored: the

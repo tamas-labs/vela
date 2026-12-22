@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -336,6 +337,7 @@ func updates() []update {
 		{"SetPauseReason", func(ctx context.Context, db *DB, h engine.InfoHash) error {
 			return db.SetPauseReason(ctx, h, "seedLimit", true)
 		}},
+		{"SetSkipFiles", func(ctx context.Context, db *DB, h engine.InfoHash) error { return db.SetSkipFiles(ctx, h, []int{1}) }},
 		{"DeleteTorrent", func(ctx context.Context, db *DB, h engine.InfoHash) error { return db.DeleteTorrent(ctx, h) }},
 	}
 }
@@ -597,8 +599,8 @@ func TestMigrateSeedLimits(t *testing.T) {
 	}
 
 	db := openPath(t, path)
-	if got := userVersion(t, db); got != 4 {
-		t.Errorf("schema version = %d, want 4", got)
+	if got := userVersion(t, db); got != len(migrations(t)) {
+		t.Errorf("schema version = %d, want %d", got, len(migrations(t)))
 	}
 	wantTorrent(t, get(t, db, want.InfoHash), want)
 	if err := db.SetPauseReason(ctx, want.InfoHash, "seedLimit", false); err != nil {
@@ -607,6 +609,181 @@ func TestMigrateSeedLimits(t *testing.T) {
 	if err := db.SetUploaded(ctx, map[engine.InfoHash]int64{want.InfoHash: 42}); err != nil {
 		t.Errorf("SetUploaded() on the migrated torrent error = %v", err)
 	}
+}
+
+// migrations returns the names of the embedded migrations.
+func migrations(t *testing.T) []string {
+	t.Helper()
+	entries, err := embedded.ReadDir("migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, len(entries))
+	for i, e := range entries {
+		names[i] = e.Name()
+	}
+	return names
+}
+
+// TestMigrateFileSelection opens a database of schema version 4, before the
+// file selection, with a torrent in it: the migration keeps the torrent,
+// with every file selected.
+func TestMigrateFileSelection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	old := fstest.MapFS{}
+	for _, name := range migrations(t)[:4] {
+		data, err := embedded.ReadFile("migrations/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old[name] = &fstest.MapFile{Data: data}
+	}
+	ctx := t.Context()
+	first, err := open(ctx, path, old, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := create(t, first, fileTorrent(1))
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db := openPath(t, path)
+	if got := userVersion(t, db); got != 5 {
+		t.Errorf("schema version = %d, want 5", got)
+	}
+	wantTorrent(t, get(t, db, want.InfoHash), want)
+	if err := db.SetSkipFiles(ctx, want.InfoHash, []int{0}); err != nil {
+		t.Errorf("SetSkipFiles() on the migrated torrent error = %v", err)
+	}
+}
+
+func TestSetSkipFiles(t *testing.T) {
+	db := newDB(t)
+	ctx := t.Context()
+	h := create(t, db, magnetTorrent(1)).InfoHash
+	for _, tc := range []struct {
+		skip, want []int
+	}{
+		{[]int{2, 0}, []int{0, 2}},
+		{[]int{3, 3, 1}, []int{1, 3}},
+		{nil, nil},
+		{[]int{5}, []int{5}},
+		{[]int{}, nil},
+	} {
+		if err := db.SetSkipFiles(ctx, h, tc.skip); err != nil {
+			t.Fatalf("SetSkipFiles(%v) error = %v", tc.skip, err)
+		}
+		if got := get(t, db, h).SkipFiles; !slices.Equal(got, tc.want) || (got == nil) != (tc.want == nil) {
+			t.Errorf("after SetSkipFiles(%v): SkipFiles = %#v, want %#v", tc.skip, got, tc.want)
+		}
+	}
+	if err := db.SetSkipFiles(ctx, h, []int{1, -1}); !errors.Is(err, store.ErrInvalid) {
+		t.Errorf("SetSkipFiles with a negative index error = %v, want ErrInvalid", err)
+	}
+	// ListTorrents reads the column too.
+	if err := db.SetSkipFiles(ctx, h, []int{4}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := db.ListTorrents(ctx)
+	if err != nil || len(list) != 1 || !slices.Equal(list[0].SkipFiles, []int{4}) {
+		t.Errorf("ListTorrents() = %+v, %v; want the torrent with SkipFiles [4]", list, err)
+	}
+}
+
+func TestMoveTorrent(t *testing.T) {
+	ctx := t.Context()
+	// order returns the hashes by QueuePos, which must run from 1 without
+	// gaps.
+	order := func(t *testing.T, db *DB) []engine.InfoHash {
+		t.Helper()
+		list, err := db.ListTorrents(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hashes := make([]engine.InfoHash, len(list))
+		for i, tr := range list {
+			if tr.QueuePos != int64(i+1) {
+				t.Errorf("torrent %s at place %d has QueuePos %d", tr.InfoHash, i+1, tr.QueuePos)
+			}
+			hashes[i] = tr.InfoHash
+		}
+		return hashes
+	}
+	h := func(bs ...byte) []engine.InfoHash {
+		out := make([]engine.InfoHash, len(bs))
+		for i, b := range bs {
+			out[i] = hash(b)
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name string
+		move byte
+		pos  int64
+		want []engine.InfoHash
+	}{
+		{"to the front", 4, 1, h(4, 1, 2, 3)},
+		{"forward", 3, 2, h(1, 3, 2, 4)},
+		{"back", 1, 3, h(2, 3, 1, 4)},
+		{"to the end", 2, 4, h(1, 3, 4, 2)},
+		{"past the end", 1, 99, h(2, 3, 4, 1)},
+		{"in place", 2, 2, h(1, 2, 3, 4)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newDB(t)
+			for b := byte(1); b <= 4; b++ {
+				create(t, db, magnetTorrent(b))
+			}
+			got, err := db.MoveTorrent(ctx, hash(tc.move), tc.pos)
+			if err != nil {
+				t.Fatalf("MoveTorrent() error = %v", err)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("MoveTorrent() = %v, want %v", got, tc.want)
+			}
+			if got := order(t, db); !slices.Equal(got, tc.want) {
+				t.Errorf("order after the move = %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("closes gaps", func(t *testing.T) {
+		db := newDB(t)
+		for b := byte(1); b <= 4; b++ {
+			create(t, db, magnetTorrent(b))
+		}
+		if err := db.DeleteTorrent(ctx, hash(2)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.MoveTorrent(ctx, hash(4), 2); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := order(t, db), h(1, 4, 3); !slices.Equal(got, want) {
+			t.Errorf("order = %v, want %v", got, want)
+		}
+		// A new torrent comes after the last, still without a gap.
+		if got := create(t, db, magnetTorrent(5)).QueuePos; got != 4 {
+			t.Errorf("QueuePos of a new torrent = %d, want 4", got)
+		}
+	})
+
+	t.Run("errors", func(t *testing.T) {
+		db := newDB(t)
+		create(t, db, magnetTorrent(1))
+		create(t, db, magnetTorrent(2))
+		if _, err := db.MoveTorrent(ctx, hash(3), 1); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("MoveTorrent() of an unknown torrent error = %v, want ErrNotFound", err)
+		}
+		for _, pos := range []int64{0, -1} {
+			if _, err := db.MoveTorrent(ctx, hash(2), pos); !errors.Is(err, store.ErrInvalid) {
+				t.Errorf("MoveTorrent(%d) error = %v, want ErrInvalid", pos, err)
+			}
+		}
+		if got, want := order(t, db), h(1, 2); !slices.Equal(got, want) {
+			t.Errorf("order after the failed moves = %v, want %v", got, want)
+		}
+	})
 }
 
 func TestDeleteTorrent(t *testing.T) {

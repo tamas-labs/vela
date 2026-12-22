@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -31,6 +32,12 @@ type entry struct {
 	// start over once it ends.
 	verifying   bool
 	verifyAgain bool
+	// skip marks the skipped files, by their index in Files; nil if none
+	// is. The slice is replaced, never changed, so a snapshot can keep it.
+	skip []bool
+	// pendingSkip is the AddRequest.SkipFiles of a magnet link, until the
+	// metadata is there.
+	pendingSkip []int
 }
 
 // saveDirs maps info hashes to save paths for the file storage. It has its
@@ -73,9 +80,10 @@ func (d *saveDirs) dir(baseDir string, _ *metainfo.Info, hash metainfo.Hash) str
 // the download starts after that. Files are saved under req.SavePath. With
 // req.Paused the torrent is added as if Pause had been called right away.
 //
-// With req.Completed the files are checked once the metadata is there: for a
-// .torrent file before Add returns. If one is missing, the torrent is stopped
-// by an error that only Resume clears, and nothing is downloaded until then.
+// With req.Completed the selected files (see req.SkipFiles) are checked once
+// the metadata is there: for a .torrent file before Add returns. If one is
+// missing, the torrent is stopped by an error that only Resume clears, and
+// nothing is downloaded until then.
 // A complete torrent seeds at once: the piece completion database says which
 // pieces are there, so nothing is hashed again.
 func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status, error) {
@@ -97,9 +105,15 @@ func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status,
 	}
 	// The files of a .torrent file are checked now, outside the lock; those
 	// of a magnet link once the metadata is there.
+	var skip []bool
 	var missing error
-	if req.Completed && info != nil {
-		missing = missingFiles(savePath, info)
+	if info != nil {
+		if skip, err = skipMarks(countListed(info), req.SkipFiles); err != nil {
+			return engine.Status{}, err
+		}
+		if req.Completed {
+			missing = missingFiles(savePath, info, skip)
+		}
 	}
 
 	e.mu.Lock()
@@ -138,6 +152,10 @@ func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status,
 		addedAt:     addedAt,
 		displayName: spec.DisplayName,
 		paused:      req.Paused,
+		skip:        skip,
+	}
+	if info == nil {
+		ent.pendingSkip = slices.Clone(req.SkipFiles)
 	}
 	if missing != nil {
 		ent.err = missing.Error()
@@ -156,22 +174,60 @@ func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status,
 	return ent.status(ent.snapshot()), nil
 }
 
-// downloadWhenReady starts the download once the metadata is there; with
-// checkFiles it first checks that the files of a completed torrent are all
-// there, and stops the torrent if not. Until DownloadAll no piece is wanted,
-// so nothing is downloaded before the check. It returns when the torrent is
-// closed, at the latest when the client closes.
+// downloadWhenReady starts the download of the selected files once the
+// metadata is there, first skipping the AddRequest.SkipFiles of a magnet
+// link; with checkFiles it first checks that the selected files of a
+// completed torrent are all there, and stops the torrent if not. Until the
+// files get their priorities no piece is wanted, so nothing is downloaded
+// before the check. It returns when the torrent is closed, at the latest
+// when the client closes.
 func (e *Engine) downloadWhenReady(ent *entry, checkFiles bool) {
 	select {
 	case <-ent.t.GotInfo():
-		if checkFiles {
-			if err := missingFiles(ent.savePath, ent.t.Info()); err != nil {
-				e.setError(ent, err)
-			}
-		}
-		ent.t.DownloadAll()
 	case <-ent.t.Closed():
+		return
 	}
+	files := listedFiles(ent.t)
+	e.mu.Lock()
+	if ent.pendingSkip != nil {
+		ent.skip = pendingMarks(len(files), ent.pendingSkip)
+		ent.pendingSkip = nil
+	}
+	skip := ent.skip
+	e.mu.Unlock()
+	if checkFiles {
+		if err := missingFiles(ent.savePath, ent.t.Info(), skip); err != nil {
+			e.setError(ent, err)
+		}
+	}
+	// What SetFileSelection set meanwhile counts.
+	e.mu.Lock()
+	setPriorities(files, ent.skip)
+	e.mu.Unlock()
+}
+
+// pendingMarks returns the marks of skipMarks for the AddRequest.SkipFiles of
+// a magnet link once its n files are known: an index out of range is
+// ignored, and if every file would be skipped, none is.
+func pendingMarks(n int, skip []int) []bool {
+	skip = slices.DeleteFunc(slices.Clone(skip), func(i int) bool { return i < 0 || i >= n })
+	marks, err := skipMarks(n, skip)
+	if err != nil {
+		return nil
+	}
+	return marks
+}
+
+// countListed returns how many files of info Files lists: all but the
+// padding.
+func countListed(info *metainfo.Info) int {
+	n := 0
+	for _, f := range info.UpvertedFiles() {
+		if !isPadding(f) {
+			n++
+		}
+	}
+	return n
 }
 
 // name is the torrent's name from the metadata, or until then from the

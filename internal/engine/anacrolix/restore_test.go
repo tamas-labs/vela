@@ -126,7 +126,7 @@ func TestRestore(t *testing.T) {
 	opts := testOptions(t)
 	d := newDaemon(t, opts)
 	d.start()
-	tr, err := d.svc.Add(t.Context(), service.Source{Magnet: enginetest.Magnet(tt.hash, "")}, "Music")
+	tr, err := d.svc.Add(t.Context(), service.Source{Magnet: enginetest.Magnet(tt.hash, "")}, "Music", false)
 	if err != nil {
 		t.Fatalf("Add() error = %v", err)
 	}
@@ -134,7 +134,7 @@ func TestRestore(t *testing.T) {
 		t.Fatalf("state after Add() = %s, want %s", tr.State, engine.StateMetadata)
 	}
 	// Another torrent that never finds a peer: it waits for its metadata.
-	other, err := d.svc.Add(t.Context(), service.Source{Magnet: enginetest.Magnet(enginetest.Hash(t.Name()), "other")}, "")
+	other, err := d.svc.Add(t.Context(), service.Source{Magnet: enginetest.Magnet(enginetest.Hash(t.Name()), "other")}, "", false)
 	if err != nil {
 		t.Fatalf("Add() of the other torrent error = %v", err)
 	}
@@ -253,7 +253,7 @@ func TestRestoreDamagedCompletion(t *testing.T) {
 	opts.Logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	d := newDaemon(t, opts)
 	d.start()
-	if _, err := d.svc.Add(t.Context(), service.Source{Torrent: tt.data}, "Music"); err != nil {
+	if _, err := d.svc.Add(t.Context(), service.Source{Torrent: tt.data}, "Music", false); err != nil {
 		t.Fatalf("Add() error = %v", err)
 	}
 	tt.connect(t, d.eng)

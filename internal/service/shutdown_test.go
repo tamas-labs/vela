@@ -113,7 +113,7 @@ func TestCloseRefusesNewOperations(t *testing.T) {
 		t.Fatalf("Close() error = %v", err)
 	}
 
-	_, addErr := svc.Add(ctx, magnet("b"), "")
+	_, addErr := svc.Add(ctx, magnet("b"), "", false)
 	_, getErr := svc.Get(ctx, hash)
 	_, listErr := svc.List(ctx)
 	_, foldersErr := svc.ListFolders(ctx, "")

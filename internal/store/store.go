@@ -46,7 +46,9 @@ type Torrent struct {
 	// Paused is set when the user paused the torrent.
 	Paused bool
 	// QueuePos is the torrent's place in the order of the torrents, from 1:
-	// the download queue starts the lowest first. CreateTorrent assigns it.
+	// the download queue starts the lowest first. CreateTorrent assigns it,
+	// MoveTorrent changes it. A removal leaves a gap, which the next move
+	// closes.
 	QueuePos int64
 	// AddedAt is when the torrent was added, in UTC.
 	AddedAt time.Time
@@ -70,6 +72,10 @@ type Torrent struct {
 	PauseReason string
 	// SeedLimitExempt is set when the seed limits skip the torrent.
 	SeedLimitExempt bool
+	// SkipFiles are the files of the torrent that are not downloaded, by
+	// their index in engine.Engine.Files, in ascending order; nil if every
+	// file is selected.
+	SkipFiles []int
 }
 
 // Store keeps the daemon's own state: the torrents and the settings.
@@ -80,7 +86,8 @@ type Store interface {
 	// QueuePos is one more than the largest so far. Of t it takes InfoHash,
 	// Name, Magnet, MetaInfo, SavePath, Paused, AddedAt and LastError, and
 	// it returns the stored torrent. A new torrent is never Removing, has
-	// uploaded nothing, has no PauseReason and is not SeedLimitExempt.
+	// uploaded nothing, has no PauseReason, is not SeedLimitExempt and has
+	// every file selected.
 	//
 	// It returns ErrInvalid if t has no info hash, no AddedAt, or neither a
 	// magnet link nor metainfo, and ErrAlreadyExists if a torrent with the
@@ -122,6 +129,18 @@ type Store interface {
 	// SetPauseReason records why the service paused the torrent on its own
 	// ("" clears it), and whether the seed limits skip it.
 	SetPauseReason(ctx context.Context, hash engine.InfoHash, reason string, seedLimitExempt bool) error
+
+	// SetSkipFiles records the files of the torrent that are not
+	// downloaded; nil or empty selects every file. The indexes are stored
+	// in ascending order, each once; a negative one is ErrInvalid.
+	SetSkipFiles(ctx context.Context, hash engine.InfoHash, skip []int) error
+
+	// MoveTorrent puts the torrent at place pos of the order, in one
+	// transaction: the torrents from pos on move one place down, and every
+	// torrent is numbered again from 1, without gaps. A pos past the last
+	// place puts the torrent last. It returns the torrents in their new
+	// order, the first at place 1, and ErrInvalid if pos is less than 1.
+	MoveTorrent(ctx context.Context, hash engine.InfoHash, pos int64) ([]engine.InfoHash, error)
 
 	// DeleteTorrent removes the torrent from the store.
 	DeleteTorrent(ctx context.Context, hash engine.InfoHash) error

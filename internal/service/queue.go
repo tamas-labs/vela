@@ -142,6 +142,45 @@ func (s *Service) Resume(ctx context.Context, hash engine.InfoHash) error {
 	return nil
 }
 
+// Move puts a torrent at place pos of the order of the torrents (QueuePos),
+// from 1: the others from pos on move one place down, and every torrent is
+// numbered again without gaps; a pos past the last place puts it last. The
+// queue starts the torrents in this order, so a queued torrent moved to the
+// front starts at the next free slot. A running download is not stopped.
+// It returns an error matching engine.ErrInvalidInput for a pos less than
+// 1, engine.ErrNotFound for an unknown torrent, and one matching
+// ErrNotRestored for a torrent that could not be restored.
+func (s *Service) Move(ctx context.Context, hash engine.InfoHash, pos int64) error {
+	ctx, end, err := s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer end()
+	if pos < 1 {
+		return fmt.Errorf("%w: queue position %d is less than 1", engine.ErrInvalidInput, pos)
+	}
+	s.lock()
+	defer s.unlock()
+	if _, err := s.runningLocked(hash); err != nil {
+		return err
+	}
+	order, err := s.store.MoveTorrent(ctx, hash, pos)
+	if errors.Is(err, store.ErrNotFound) {
+		err = fmt.Errorf("%w: %w", engine.ErrNotFound, err)
+	}
+	if err != nil {
+		return fmt.Errorf("move torrent: %w", err)
+	}
+	for i, h := range order {
+		if ent, ok := s.torrents[h]; ok {
+			ent.queuePos = int64(i + 1)
+		}
+	}
+	slices.SortFunc(s.queue, s.compareQueuePos)
+	s.logger.Info("torrent moved", "hash", hash, "position", s.torrents[hash].queuePos)
+	return nil
+}
+
 // Redownload checks every piece of a torrent on the disk again and
 // downloads the missing and damaged ones, e.g. after files of a completed
 // torrent were deleted; see engine.Engine.Verify. It works on a torrent in
@@ -460,7 +499,7 @@ func isDownloading(state engine.State) bool {
 	return state == engine.StateMetadata || state == engine.StateDownloading
 }
 
-// startQueuedLocked starts queued torrents, oldest first, while there are
+// startQueuedLocked starts queued torrents, lowest QueuePos first, while there are
 // free slots. A failure is logged, not returned: the call that freed the slot
 // has succeeded, and the next poll tries again. The caller holds mu too.
 func (s *Service) startQueuedLocked(ctx context.Context) {

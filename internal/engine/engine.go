@@ -71,6 +71,22 @@ type Engine interface {
 	// for the network, and keeps nothing of the list after it returns.
 	Files(ctx context.Context, hash InfoHash) ([]File, error)
 
+	// SetFileSelection sets which files of the torrent are downloaded: the
+	// files at the indexes of skip, in the order of Files, are not, and the
+	// others are. A nil or empty skip selects every file. A skipped file
+	// keeps what is already downloaded of it, and the pieces it shares
+	// with a selected file are still downloaded, so a little of it may get
+	// on the disk. Size, BytesCompleted and Progress of the Status count
+	// the selected files only, and the torrent is in StateSeeding once they
+	// are complete; selecting a file that is not complete takes a seeding
+	// torrent back to StateDownloading. It takes effect at once, also on a
+	// paused torrent.
+	//
+	// It returns ErrMetadataPending while a magnet link waits for its
+	// metadata, and ErrInvalidInput for an index out of range, or if skip
+	// has every file.
+	SetFileSelection(ctx context.Context, hash InfoHash, skip []int) error
+
 	// SetRateLimits limits the download and upload rates of all the
 	// torrents together; see RateLimits. It can be called at any time, and
 	// takes effect at once, on the running transfers too. It returns
@@ -96,6 +112,9 @@ var (
 	// AddRequest.Completed stops: some of its files are gone from the disk.
 	// Status.Error starts with its text.
 	ErrFilesMissing = errors.New("files are missing")
+	// ErrMetadataPending means the torrent has no metadata yet, so it has
+	// no files to select.
+	ErrMetadataPending = errors.New("the metadata of the torrent is not there yet")
 	// ErrClosed means the engine was closed.
 	ErrClosed = errors.New("torrent engine is closed")
 )
@@ -114,7 +133,8 @@ const (
 	// StateDownloading: the metadata is there and data is missing, or Verify
 	// is checking the data.
 	StateDownloading State = "downloading"
-	// StateSeeding: every piece is complete; the torrent uploads only.
+	// StateSeeding: every piece of the selected files is complete; the
+	// torrent uploads only.
 	StateSeeding State = "seeding"
 	// StatePaused: stopped by Pause or added with AddRequest.Paused.
 	StatePaused State = "paused"
@@ -138,10 +158,17 @@ type AddRequest struct {
 	AddedAt time.Time
 	// Completed says the torrent's download finished before, for a torrent
 	// restored after a restart. Once the engine has the metadata, it checks
-	// that every file is on the disk with its full length. If one is not,
-	// the engine downloads nothing until Resume: the torrent goes to
-	// StateError, with an Error that starts with the text of ErrFilesMissing.
+	// that every selected file (see SkipFiles) is on the disk with its full
+	// length. If one is not, the engine downloads nothing until Resume: the
+	// torrent goes to StateError, with an Error that starts with the text of
+	// ErrFilesMissing.
 	Completed bool
+	// SkipFiles are the files not to download, for a torrent restored after
+	// a restart, as for Engine.SetFileSelection; they are skipped from the
+	// start. For a .torrent file an index out of range is ErrInvalidInput;
+	// for a magnet link, whose files are not known yet, it is ignored once
+	// the metadata is there.
+	SkipFiles []int
 }
 
 // Validate checks the parts of the request that need no parsing: exactly one
@@ -192,6 +219,9 @@ type File struct {
 	// BytesCompleted is the number of bytes of the file downloaded, from 0
 	// to Size.
 	BytesCompleted int64
+	// Selected reports whether the file is downloaded; see
+	// Engine.SetFileSelection.
+	Selected bool
 }
 
 // Status is a snapshot of one torrent.
@@ -204,9 +234,11 @@ type Status struct {
 	// State is the lifecycle state.
 	State State
 	// Size is the total size of the torrent's files in bytes; 0 until the
-	// metadata is there.
+	// metadata is there. With files skipped (see Engine.SetFileSelection)
+	// it is the total of the selected files.
 	Size int64
-	// BytesCompleted is the number of bytes downloaded and verified.
+	// BytesCompleted is the number of bytes downloaded and verified; with
+	// files skipped, of the selected files.
 	BytesCompleted int64
 	// Progress is BytesCompleted / Size, from 0 to 1; 0 while Size is 0.
 	Progress float64

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -87,13 +88,14 @@ func (d *DB) CreateTorrent(ctx context.Context, t store.Torrent) (store.Torrent,
 	t.CompletedAt = time.Time{}
 	t.Removing, t.DeleteFiles = false, false
 	t.UploadedBytes, t.PauseReason, t.SeedLimitExempt = 0, "", false
+	t.SkipFiles = nil
 	return t, nil
 }
 
 // torrentColumns are the columns scanTorrent reads, after the metainfo
 // column the query chooses.
 const torrentColumns = `info_hash, name, magnet, metainfo IS NOT NULL, save_path, paused, queue_pos, added_at, completed_at, last_error, removing, delete_files,
-	uploaded_bytes, pause_reason, seed_limit_exempt`
+	uploaded_bytes, pause_reason, seed_limit_exempt, skip_files`
 
 // scanner is a *sql.Row or *sql.Rows.
 type scanner interface {
@@ -104,14 +106,14 @@ type scanner interface {
 // torrentColumns.
 func scanTorrent(row scanner) (store.Torrent, error) {
 	var (
-		t                              store.Torrent
-		hash                           string
-		magnet, lastError, pauseReason sql.NullString
-		addedAt, completedAt           sql.NullString
+		t                               store.Torrent
+		hash                            string
+		magnet, lastError, pauseReason  sql.NullString
+		addedAt, completedAt, skipFiles sql.NullString
 	)
 	err := row.Scan(&t.MetaInfo, &hash, &t.Name, &magnet, &t.HasMetaInfo, &t.SavePath, &t.Paused,
 		&t.QueuePos, &addedAt, &completedAt, &lastError, &t.Removing, &t.DeleteFiles,
-		&t.UploadedBytes, &pauseReason, &t.SeedLimitExempt)
+		&t.UploadedBytes, &pauseReason, &t.SeedLimitExempt, &skipFiles)
 	if err != nil {
 		return store.Torrent{}, err
 	}
@@ -123,6 +125,11 @@ func scanTorrent(row scanner) (store.Torrent, error) {
 	}
 	if t.CompletedAt, err = parseTime(completedAt); err != nil {
 		return store.Torrent{}, fmt.Errorf("torrent %s: completed_at: %w", hash, err)
+	}
+	if skipFiles.Valid {
+		if err := json.Unmarshal([]byte(skipFiles.String), &t.SkipFiles); err != nil {
+			return store.Torrent{}, fmt.Errorf("torrent %s: skip_files: %w", hash, err)
+		}
 	}
 	t.Magnet = magnet.String
 	t.LastError = lastError.String
@@ -249,6 +256,99 @@ func (d *DB) SetUploaded(ctx context.Context, uploaded map[engine.InfoHash]int64
 func (d *DB) SetPauseReason(ctx context.Context, hash engine.InfoHash, reason string, seedLimitExempt bool) error {
 	return d.update(ctx, "set pause reason", hash, `UPDATE torrents SET pause_reason = ?, seed_limit_exempt = ? WHERE info_hash = ?`,
 		nullString(reason), seedLimitExempt)
+}
+
+// SetSkipFiles implements store.Store.
+func (d *DB) SetSkipFiles(ctx context.Context, hash engine.InfoHash, skip []int) error {
+	var value sql.NullString
+	if len(skip) > 0 {
+		sorted := slices.Compact(slices.Sorted(slices.Values(skip)))
+		if sorted[0] < 0 {
+			return fmt.Errorf("set skip files %s: %w: file index %d is negative", hash, store.ErrInvalid, sorted[0])
+		}
+		data, err := json.Marshal(sorted)
+		if err != nil {
+			return fmt.Errorf("set skip files %s: %w", hash, err)
+		}
+		value = sql.NullString{String: string(data), Valid: true}
+	}
+	return d.update(ctx, "set skip files", hash, `UPDATE torrents SET skip_files = ? WHERE info_hash = ?`, value)
+}
+
+// MoveTorrent implements store.Store.
+func (d *DB) MoveTorrent(ctx context.Context, hash engine.InfoHash, pos int64) (order []engine.InfoHash, err error) {
+	if pos < 1 {
+		return nil, fmt.Errorf("move torrent %s: %w: place %d is less than 1", hash, store.ErrInvalid, pos)
+	}
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("move torrent %s: %w", hash, err)
+	}
+	defer func() {
+		if err != nil {
+			if rbErr := tx.Rollback(); rbErr != nil {
+				err = errors.Join(err, fmt.Errorf("roll back: %w", rbErr))
+			}
+		}
+	}()
+
+	type place struct {
+		hash engine.InfoHash
+		pos  int64
+	}
+	var places []place
+	found := false
+	rows, err := tx.QueryContext(ctx, `SELECT info_hash, queue_pos FROM torrents ORDER BY queue_pos, info_hash`)
+	if err != nil {
+		return nil, fmt.Errorf("move torrent %s: %w", hash, err)
+	}
+	for rows.Next() {
+		var p place
+		var h string
+		if err := rows.Scan(&h, &p.pos); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("move torrent %s: %w", hash, err)
+		}
+		if p.hash, err = engine.ParseInfoHash(h); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("move torrent %s: torrent %q: %w", hash, h, err)
+		}
+		if p.hash == hash {
+			found = true
+			continue
+		}
+		places = append(places, p)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, fmt.Errorf("move torrent %s: %w", hash, err)
+	}
+	if !found {
+		return nil, fmt.Errorf("move torrent %s: %w", hash, store.ErrNotFound)
+	}
+
+	at := int(min(pos, int64(len(places))+1)) - 1
+	// The moved torrent's old place is not known any more; -1 always
+	// differs, so it is written.
+	places = slices.Insert(places, at, place{hash: hash, pos: -1})
+	stmt, err := tx.PrepareContext(ctx, `UPDATE torrents SET queue_pos = ? WHERE info_hash = ?`)
+	if err != nil {
+		return nil, fmt.Errorf("move torrent %s: %w", hash, err)
+	}
+	defer stmt.Close() //nolint:errcheck // the commit reports the errors that matter
+	order = make([]engine.InfoHash, len(places))
+	for i, p := range places {
+		order[i] = p.hash
+		if p.pos == int64(i+1) {
+			continue
+		}
+		if _, err := stmt.ExecContext(ctx, i+1, p.hash.String()); err != nil {
+			return nil, fmt.Errorf("move torrent %s: renumber %s: %w", hash, p.hash, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("move torrent %s: %w", hash, err)
+	}
+	return order, nil
 }
 
 // DeleteTorrent implements store.Store.

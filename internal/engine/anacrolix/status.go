@@ -159,12 +159,13 @@ type snapshot struct {
 	err       string
 	paused    bool
 	verifying bool
+	skip      []bool
 }
 
 // snapshot copies the guarded fields; the caller holds Engine.mu. A paused
 // torrent moves no data, so its rates are zero.
 func (ent *entry) snapshot() snapshot {
-	snap := snapshot{err: ent.err, paused: ent.paused, verifying: ent.verifying}
+	snap := snapshot{err: ent.err, paused: ent.paused, verifying: ent.verifying, skip: ent.skip}
 	if !ent.paused {
 		snap.down, snap.up = ent.meter.rates()
 	}
@@ -172,7 +173,9 @@ func (ent *entry) snapshot() snapshot {
 }
 
 // status combines snap with what the client knows of the torrent. It does
-// not wait for the network.
+// not wait for the network. With files skipped the size, the progress and
+// the completion are those of the selected files: anacrolix counts every
+// file.
 func (ent *entry) status(snap snapshot) engine.Status {
 	stats := ent.t.Stats()
 	st := engine.Status{
@@ -187,9 +190,16 @@ func (ent *entry) status(snap snapshot) engine.Status {
 		Error:         snap.err,
 	}
 	info := ent.t.Info()
+	complete := false
 	if info != nil {
-		st.Size = ent.t.Length()
-		st.BytesCompleted = ent.t.BytesCompleted()
+		if snap.skip != nil {
+			st.Size, st.BytesCompleted = selectedProgress(ent.t, snap.skip)
+			complete = st.BytesCompleted >= st.Size
+		} else {
+			st.Size = ent.t.Length()
+			st.BytesCompleted = ent.t.BytesCompleted()
+			complete = ent.t.Complete().Bool()
+		}
 		if st.Size > 0 {
 			st.Progress = float64(st.BytesCompleted) / float64(st.Size)
 		}
@@ -201,7 +211,7 @@ func (ent *entry) status(snap snapshot) engine.Status {
 		st.State = engine.StatePaused
 	case info == nil:
 		st.State = engine.StateMetadata
-	case ent.t.Complete().Bool() && !snap.verifying:
+	case complete && !snap.verifying:
 		// Between two pieces of a check anacrolix reports the torrent
 		// complete; it is not known to be until the check ends.
 		st.State = engine.StateSeeding

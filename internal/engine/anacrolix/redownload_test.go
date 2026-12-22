@@ -21,7 +21,7 @@ import (
 // the files are all there. It returns the save path.
 func completeDownload(t *testing.T, d *daemon, tt testTorrent, deadline time.Time) string {
 	t.Helper()
-	if _, err := d.svc.Add(t.Context(), service.Source{Torrent: tt.data}, "Music"); err != nil {
+	if _, err := d.svc.Add(t.Context(), service.Source{Torrent: tt.data}, "Music", false); err != nil {
 		t.Fatalf("Add() error = %v", err)
 	}
 	tt.connect(t, d.eng)

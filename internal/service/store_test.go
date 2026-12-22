@@ -69,6 +69,20 @@ func (f failingStore) DeleteTorrent(ctx context.Context, hash engine.InfoHash) e
 	return f.Store.DeleteTorrent(ctx, hash)
 }
 
+func (f failingStore) SetSkipFiles(ctx context.Context, hash engine.InfoHash, skip []int) error {
+	if f.fails("SetSkipFiles") {
+		return errInjected
+	}
+	return f.Store.SetSkipFiles(ctx, hash, skip)
+}
+
+func (f failingStore) MoveTorrent(ctx context.Context, hash engine.InfoHash, pos int64) ([]engine.InfoHash, error) {
+	if f.fails("MoveTorrent") {
+		return nil, errInjected
+	}
+	return f.Store.MoveTorrent(ctx, hash, pos)
+}
+
 func (f failingStore) SetSetting(ctx context.Context, key, value string) error {
 	if f.fails("SetSetting") {
 		return errInjected
@@ -83,14 +97,22 @@ func (f failingStore) SetSettings(ctx context.Context, values map[string]string)
 	return f.Store.SetSettings(ctx, values)
 }
 
-// failingEngine is the fake engine with failing Pause, Resume, Verify and
-// Remove, when set. With failRemove, Remove fails and keeps the torrent; with
-// failRemoveAfter, it takes the torrent out and then fails, as the real
-// engine does when it cannot delete a file.
+// failingEngine is the fake engine with failing Pause, Resume, Verify,
+// SetFileSelection and Remove, when set. With failRemove, Remove fails and
+// keeps the torrent; with failRemoveAfter, it takes the torrent out and then
+// fails, as the real engine does when it cannot delete a file.
 type failingEngine struct {
 	*fake.Engine
 	failPause, failResume, failVerify bool
 	failRemove, failRemoveAfter       bool
+	failSelect                        bool
+}
+
+func (f *failingEngine) SetFileSelection(ctx context.Context, hash engine.InfoHash, skip []int) error {
+	if f.failSelect {
+		return errInjected
+	}
+	return f.Engine.SetFileSelection(ctx, hash, skip)
 }
 
 func (f *failingEngine) Verify(ctx context.Context, hash engine.InfoHash) error {
@@ -161,7 +183,7 @@ func savedCount(t *testing.T, db store.Store) int {
 func TestAddSavesMagnet(t *testing.T) {
 	svc, _, db := persistentService(t, 10)
 	src := magnet("saved")
-	tr, err := svc.Add(t.Context(), src, "Filmek/2026")
+	tr, err := svc.Add(t.Context(), src, "Filmek/2026", false)
 	if err != nil {
 		t.Fatalf("Add() error = %v", err)
 	}
@@ -183,7 +205,7 @@ func TestAddSavesMagnet(t *testing.T) {
 func TestAddSavesTorrentFile(t *testing.T) {
 	svc, _, db := persistentService(t, 10)
 	data, hash := enginetest.Torrent("file.bin", 1000)
-	if _, err := svc.Add(t.Context(), service.Source{Torrent: data}, ""); err != nil {
+	if _, err := svc.Add(t.Context(), service.Source{Torrent: data}, "", false); err != nil {
 		t.Fatalf("Add() error = %v", err)
 	}
 	got := saved(t, db, hash)
@@ -212,10 +234,10 @@ func TestAddQueuePositions(t *testing.T) {
 func TestAddRejectedLeavesNoRow(t *testing.T) {
 	svc, _, db := persistentService(t, 10)
 	add(t, svc, "kept")
-	if _, err := svc.Add(t.Context(), service.Source{Magnet: "magnet:?dn=no-hash"}, ""); !errors.Is(err, engine.ErrInvalidInput) {
+	if _, err := svc.Add(t.Context(), service.Source{Magnet: "magnet:?dn=no-hash"}, "", false); !errors.Is(err, engine.ErrInvalidInput) {
 		t.Errorf("Add() of an invalid magnet error = %v, want ErrInvalidInput", err)
 	}
-	if _, err := svc.Add(t.Context(), magnet("kept"), ""); !errors.Is(err, engine.ErrAlreadyExists) {
+	if _, err := svc.Add(t.Context(), magnet("kept"), "", false); !errors.Is(err, engine.ErrAlreadyExists) {
 		t.Errorf("Add() of a duplicate error = %v, want ErrAlreadyExists", err)
 	}
 	if got := savedCount(t, db); got != 1 {
@@ -228,7 +250,7 @@ func TestAddStoreFailureUndoes(t *testing.T) {
 	t.Cleanup(func() { _ = eng.Close() })
 	svc, _ := newServiceWith(t, eng, failingStore{Store: newStore(t), fail: "CreateTorrent"}, service.Options{MaxActiveDownloads: 10})
 
-	if _, err := svc.Add(t.Context(), magnet("lost"), ""); !errors.Is(err, errInjected) {
+	if _, err := svc.Add(t.Context(), magnet("lost"), "", false); !errors.Is(err, errInjected) {
 		t.Fatalf("Add() error = %v, want the store's error", err)
 	}
 	if list, err := eng.List(t.Context()); err != nil || len(list) != 0 {
@@ -253,7 +275,7 @@ func TestAddAlreadySaved(t *testing.T) {
 	}
 	svc, _ := newServiceWith(t, eng, db, service.Options{MaxActiveDownloads: 10})
 
-	if _, err := svc.Add(t.Context(), src, ""); !errors.Is(err, engine.ErrAlreadyExists) {
+	if _, err := svc.Add(t.Context(), src, "", false); !errors.Is(err, engine.ErrAlreadyExists) {
 		t.Fatalf("Add() of a saved torrent error = %v, want ErrAlreadyExists", err)
 	}
 	if _, err := eng.Get(t.Context(), hash); !errors.Is(err, engine.ErrNotFound) {
@@ -361,7 +383,7 @@ func TestMetadataSaved(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc, eng, db := persistentService(t, 10)
 		data, hash := enginetest.Torrent("Debian.iso", 4096)
-		if _, err := svc.Add(t.Context(), service.Source{Magnet: enginetest.Magnet(hash, "")}, ""); err != nil {
+		if _, err := svc.Add(t.Context(), service.Source{Magnet: enginetest.Magnet(hash, "")}, "", false); err != nil {
 			t.Fatal(err)
 		}
 		nextPoll()

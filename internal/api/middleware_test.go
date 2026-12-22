@@ -121,7 +121,7 @@ func TestUnknownRouteIsJSON(t *testing.T) {
 		{http.MethodGet, "/", http.StatusNotFound, gen.ErrorCodeNotFound, ""},
 		{http.MethodGet, "/api/v1/torrents/" + testHash + "/nothing", http.StatusNotFound, gen.ErrorCodeNotFound, ""},
 		{http.MethodPost, "/api/v1/health", http.StatusMethodNotAllowed, gen.ErrorCodeMethodNotAllowed, "GET, HEAD"},
-		{http.MethodPut, "/api/v1/torrents/" + testHash, http.StatusMethodNotAllowed, gen.ErrorCodeMethodNotAllowed, "DELETE, GET, HEAD"},
+		{http.MethodPut, "/api/v1/torrents/" + testHash, http.StatusMethodNotAllowed, gen.ErrorCodeMethodNotAllowed, "DELETE, GET, HEAD, PATCH"},
 	} {
 		t.Run(tc.method+" "+tc.target, func(t *testing.T) {
 			req := httptest.NewRequest(tc.method, tc.target, nil)
