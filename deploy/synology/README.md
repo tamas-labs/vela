@@ -220,7 +220,7 @@ sudo -u vela mkdir -p /volume1/downloads/Teszt/Jog
 sudo -u vela sh -c 'echo test > /volume1/downloads/Teszt/Jog/vela.txt'
 ```
 
-On your computer, over SMB, open `downloads\Teszt\Jog\vela.txt`, delete it, and copy a file named `pc.txt` to the same folder. Then on the NAS:
+The next step is not a command on the NAS. On your computer, open the shared folder in the file manager (on Windows `\\nas.local\downloads\Teszt\Jog` in the address bar of Explorer), open `vela.txt`, delete it, and copy a file named `pc.txt` there. Then on the NAS:
 
 ```sh
 cd /volume1/downloads/Teszt/Jog
