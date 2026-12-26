@@ -45,6 +45,7 @@ func TestLoadPrecedence(t *testing.T) {
 ListenAddr: "127.0.0.1:9000"
 LogLevel: debug
 LogFormat: json
+LogFile: /srv/logs/vela.log
 MaxConnsPerTorrent: 40
 DownloadRateLimit: 2000
 AltSpeed:
@@ -89,6 +90,7 @@ MinFreeSpaceBytes: 0
 		DownloadDir: "/srv/downloads",     // env over default
 		LogLevel:    "warn",               // env over file
 		LogFormat:   "json",               // empty env leaves the file value
+		LogFile:     "/srv/logs/vela.log", // file over default
 
 		PeerPort:           6881,    // env over default
 		MaxConnsPerTorrent: 10,      // env over file

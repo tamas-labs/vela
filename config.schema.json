@@ -41,6 +41,12 @@
       "enum": ["text", "json"],
       "default": "text"
     },
+    "LogFile": {
+      "description": "File the daemon logs to; its directory must exist. At 10 MB a new file is started, and the last 5 are kept, compressed. Empty: the log goes to stderr. Env: VELA_LOG_FILE.",
+      "type": "string",
+      "default": "",
+      "examples": ["/volume1/apps/vela/logs/vela.log"]
+    },
     "PeerPort": {
       "description": "TCP and UDP port of the BitTorrent protocol. Forward it on the router so that peers can connect. Env: VELA_PEER_PORT.",
       "type": "integer",

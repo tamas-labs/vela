@@ -38,6 +38,9 @@ type Config struct {
 	LogLevel string `yaml:"LogLevel"`
 	// LogFormat is text or json.
 	LogFormat string `yaml:"LogFormat"`
+	// LogFile is the file the daemon logs to, rotated by size; its directory
+	// must exist. Empty means stderr.
+	LogFile string `yaml:"LogFile"`
 	// PeerPort is the TCP and UDP port of the BitTorrent protocol; forward
 	// it on the router.
 	PeerPort int `yaml:"PeerPort"`
@@ -182,6 +185,7 @@ func envVars(c *Config) []envVar {
 		{"VELA_DOWNLOAD_DIR", &c.DownloadDir},
 		{"VELA_LOG_LEVEL", &c.LogLevel},
 		{"VELA_LOG_FORMAT", &c.LogFormat},
+		{"VELA_LOG_FILE", &c.LogFile},
 		{"VELA_PEER_PORT", &c.PeerPort},
 		{"VELA_MAX_CONNS_PER_TORRENT", &c.MaxConnsPerTorrent},
 		{"VELA_DHT", &c.DHT},
@@ -537,6 +541,7 @@ func (c Config) LogValue() slog.Value {
 		slog.String("DownloadDir", c.DownloadDir),
 		slog.String("LogLevel", c.LogLevel),
 		slog.String("LogFormat", c.LogFormat),
+		slog.String("LogFile", c.LogFile),
 		slog.Int("PeerPort", c.PeerPort),
 		slog.Int("MaxConnsPerTorrent", c.MaxConnsPerTorrent),
 		slog.Bool("DHT", c.DHT),

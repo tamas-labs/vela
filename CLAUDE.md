@@ -29,6 +29,7 @@ cmd/vela            entry point: config, logging, signal handling, wiring
 internal/api        HTTP handlers, middleware, DTOs (net/http, no framework)
 internal/service    business logic: add, pause, resume, remove, limits
 internal/watch      the watch folder: adds the .torrent files copied under the download root, through the service
+internal/logfile    the log file of the daemon, rotated by size; imports nothing of ours
 internal/schedule   a weekly time window (days and hh:mm), used by config and service
 internal/engine     anacrolix/torrent wrapper behind the Engine interface
 internal/store      own state (SQLite via modernc.org/sqlite)
@@ -51,7 +52,7 @@ make vuln         # govulncheck (pinned in tools/go.mod)
 make tidy-check   # go mod tidy -diff, for both modules
 ```
 
-`make lint` and `make fmt` need golangci-lint at the version pinned in `.golangci-lint-version` (see README). `make vuln` runs govulncheck, pinned in `tools/go.mod`, a module of its own so that it does not move the daemon's dependencies. `make tidy-check` fails if `go.mod` or `go.sum` of either module is not tidy. CI (`.github/workflows/ci.yml`) runs `make tidy-check`, `make gen` (failing if the generated code changes), `go vet`, golangci-lint, `make test`, `make vuln`, shellcheck, the tests of `scripts/deploy.sh`, `scripts/nas-check.sh` and `scripts/smoke.sh` (`bash scripts/deploy_test.sh`, `bash scripts/nas_check_test.sh`, `bash scripts/smoke_test.sh`) and `make build-arm64` on every PR and on `main`, and uploads both NAS binaries as artifacts. A vulnerability published since the last change also fails CI: fix it with a version bump in a PR of its own.
+`make lint` and `make fmt` need golangci-lint at the version pinned in `.golangci-lint-version` (see README). `make vuln` runs govulncheck, pinned in `tools/go.mod`, a module of its own so that it does not move the daemon's dependencies. `make tidy-check` fails if `go.mod` or `go.sum` of either module is not tidy. CI (`.github/workflows/ci.yml`) runs `make tidy-check`, `make gen` (failing if the generated code changes), `go vet`, golangci-lint, `make test`, `make vuln`, shellcheck, the tests of `scripts/deploy.sh`, `scripts/nas-check.sh`, `scripts/logs.sh` and `scripts/smoke.sh` (`bash scripts/deploy_test.sh`, `bash scripts/nas_check_test.sh`, `bash scripts/logs_test.sh`, `bash scripts/smoke_test.sh`) and `make build-arm64` on every PR and on `main`, and uploads both NAS binaries as artifacts. A vulnerability published since the last change also fails CI: fix it with a version bump in a PR of its own.
 
 ## Rules
 
