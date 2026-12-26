@@ -23,8 +23,9 @@ type Options struct {
 	// DownloadDir is the base directory of the default storage. Each torrent
 	// gets its own save path later; this is only the fallback.
 	DownloadDir string
-	// PeerPort is the TCP and UDP port of the BitTorrent protocol. 0 picks a
-	// free port (tests); Port reports the one in use.
+	// PeerPort is the TCP port of the peer connections and, with DHT, the UDP
+	// port of the hash table. 0 picks a free port (tests); Port reports the
+	// one in use.
 	PeerPort int
 	// ListenHost is the address to listen on; empty means every interface.
 	// An IPv4 address turns IPv6 off, so tests can stay on 127.0.0.1.
@@ -188,6 +189,12 @@ func clientConfig(opts Options, store storage.ClientImpl, logger *slog.Logger) *
 	cfg.HalfOpenConnsPerTorrent = min(cfg.HalfOpenConnsPerTorrent, opts.MaxConnsPerTorrent)
 
 	cfg.NoDHT = !opts.DHT
+
+	// Peers connect over TCP only. In the pure Go uTP of anacrolix
+	// (go-utp, v0.1.0 included) a transfer stops for good once the receiver
+	// falls behind by its 1 MiB buffer: under a download limit, or on a slow
+	// disk. A torrent whose peers are on such connections would stall.
+	cfg.DisableUTP = true
 
 	// The rate limiters exist from the start, without a limit: anacrolix
 	// takes no download limiter later. See downloadBurst and SetRateLimits.

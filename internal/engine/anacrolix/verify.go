@@ -26,7 +26,7 @@ func (e *Engine) Verify(ctx context.Context, hash engine.InfoHash) error {
 	if ent.err != "" {
 		// As in Resume, but the pause stays: a paused torrent downloads only
 		// after Resume.
-		ent.err = ""
+		e.clearErrorLocked(ent)
 		if !ent.paused {
 			ent.t.AllowDataDownload()
 		}

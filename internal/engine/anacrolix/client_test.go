@@ -105,10 +105,12 @@ func TestStartAndClose(t *testing.T) {
 	if port == 0 {
 		t.Fatal("Port() = 0, want the port the client listens on")
 	}
-	for _, network := range []string{"tcp4", "udp4"} {
-		if !portInUse(t, network, port) {
-			t.Errorf("the client does not listen on %s port %d", network, port)
-		}
+	if !portInUse(t, "tcp4", port) {
+		t.Errorf("the client does not listen on tcp4 port %d", port)
+	}
+	// Only the DHT, off here, uses UDP: uTP is turned off.
+	if portInUse(t, "udp4", port) {
+		t.Errorf("the client listens on udp4 port %d without DHT", port)
 	}
 	if _, err := os.Stat(filepath.Join(opts.DataDir, ".torrent.bolt.db")); err != nil {
 		t.Errorf("piece completion database is missing from DataDir: %v", err)
@@ -125,13 +127,11 @@ func TestStartAndClose(t *testing.T) {
 	// its listeners in the background, so allow it a moment.
 	goleak.VerifyNone(t)
 	deadline := time.Now().Add(2 * time.Second)
-	for _, network := range []string{"tcp4", "udp4"} {
-		for portInUse(t, network, port) {
-			if time.Now().After(deadline) {
-				t.Fatalf("%s port %d is still in use after Close", network, port)
-			}
-			time.Sleep(10 * time.Millisecond)
+	for portInUse(t, "tcp4", port) {
+		if time.Now().After(deadline) {
+			t.Fatalf("tcp4 port %d is still in use after Close", port)
 		}
+		time.Sleep(10 * time.Millisecond)
 	}
 
 	// The piece completion database was closed: a new client can open it.

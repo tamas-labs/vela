@@ -196,8 +196,8 @@ func (l *loop) read(rel string) ([]byte, error) {
 }
 
 // finish records the result of rel: in the store, so the file is not
-// processed again, in the events and in the log. Then, with
-// ProcessedRename, it renames the file.
+// processed again, and in the log. With ProcessedRename it renames the file.
+// The event comes last.
 func (l *loop) finish(ctx context.Context, rel string, fi fs.FileInfo, hash engine.InfoHash, result Result, cause error) {
 	now := time.Now().UTC()
 	msg := ""
@@ -211,7 +211,6 @@ func (l *loop) finish(ctx context.Context, rel string, fi fs.FileInfo, hash engi
 			"path", rel, "err", err)
 	}
 	l.recorded++
-	l.w.record(Event{Path: rel, InfoHash: hash, Result: result, Error: msg, Time: now})
 	attrs := []any{"path", rel, "result", string(result)}
 	if !hash.IsZero() {
 		attrs = append(attrs, "info_hash", hash.String())
@@ -229,6 +228,8 @@ func (l *loop) finish(ctx context.Context, rel string, fi fs.FileInfo, hash engi
 	if l.set.ProcessedAction == service.ProcessedRename && result != ResultSkipped {
 		l.rename(rel, result)
 	}
+	// Last, so that whoever sees the event finds the file under its new name.
+	l.w.record(Event{Path: rel, InfoHash: hash, Result: result, Error: msg, Time: now})
 }
 
 // rename gives the processed file rel the extension of its result. A file

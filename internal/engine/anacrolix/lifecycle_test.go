@@ -309,6 +309,30 @@ func TestResumeClearsError(t *testing.T) {
 	waitState(t, leecher, tt.hash, engine.StateSeeding, deadline)
 }
 
+// TestLateWriteError reports a failed write only after Resume has cleared
+// the error, as the client can: it does so in a goroutine of its own. The
+// torrent goes on.
+func TestLateWriteError(t *testing.T) {
+	deadline := time.Now().Add(downloadTimeout)
+	tt := seedTestTorrent(t, 0)
+	leecher := newTestEngine(t)
+	if _, err := leecher.Add(t.Context(), engine.AddRequest{Torrent: tt.data, SavePath: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	ent := leecher.lookup(t, tt.hash)
+	round := ent.writeRound
+	leecher.writeFailed(ent, round, errors.New("disk full"))
+	if st, _ := leecher.Get(t.Context(), tt.hash); st.State != engine.StateError || st.Error != "disk full" {
+		t.Fatalf("status after a failed write = %+v, want its error", st)
+	}
+	if err := leecher.Resume(t.Context(), tt.hash); err != nil {
+		t.Fatalf("Resume() error = %v", err)
+	}
+	leecher.writeFailed(ent, round, errors.New("disk full"))
+	tt.connect(t, leecher)
+	waitState(t, leecher, tt.hash, engine.StateSeeding, deadline)
+}
+
 // TestRemoveFiles downloads the torrent next to files that are not its own,
 // then removes it with its files: only the torrent's files and its emptied
 // directories go.

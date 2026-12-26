@@ -73,8 +73,10 @@ func every(interval time.Duration, stop <-chan struct{}, f func(now time.Time)) 
 }
 
 // sample reads the byte counters of every torrent. The client is queried
-// without holding e.mu.
-func (e *Engine) sample(now time.Time) {
+// without holding e.mu. Each sample has the time of its reading: on a busy
+// machine that is later than the tick, and with the time of the tick the
+// bytes received in between would make the rate too high.
+func (e *Engine) sample(time.Time) {
 	e.mu.Lock()
 	entries := slices.Clone(e.order)
 	e.mu.Unlock()
@@ -82,7 +84,7 @@ func (e *Engine) sample(now time.Time) {
 	samples := make([]sample, len(entries))
 	for i, ent := range entries {
 		stats := ent.t.Stats()
-		samples[i] = sample{at: now, down: stats.BytesReadData.Int64(), up: stats.BytesWrittenData.Int64()}
+		samples[i] = sample{at: time.Now(), down: stats.BytesReadData.Int64(), up: stats.BytesWrittenData.Int64()}
 	}
 
 	e.mu.Lock()
@@ -92,20 +94,60 @@ func (e *Engine) sample(now time.Time) {
 	}
 }
 
-// setError puts the torrent in the error state, keeping the first error,
-// and stops its download. The client calls it on a failed write, and
-// downloadWhenReady when the files of a completed torrent are missing.
+// setError is setErrorLocked for a caller that does not hold e.mu.
 func (e *Engine) setError(ent *entry, err error) {
 	e.mu.Lock()
-	first := ent.err == ""
-	if first {
+	defer e.mu.Unlock()
+	e.setErrorLocked(ent, err)
+}
+
+// setErrorLocked puts the torrent in the error state, keeping the first
+// error, and stops its download. The caller holds e.mu until the download is
+// stopped: otherwise a Resume in between would clear the error and allow the
+// download, only for it to be stopped after all, with no error to show.
+func (e *Engine) setErrorLocked(ent *entry, err error) {
+	if ent.err == "" {
 		ent.err = err.Error()
-	}
-	e.mu.Unlock()
-	if first {
 		e.logger.Error("torrent stopped", "hash", ent.hash, "err", err)
 	}
 	ent.t.DisallowDataDownload()
+}
+
+// clearErrorLocked clears the error of the torrent; the caller holds e.mu
+// and then allows the download, unless the torrent is paused.
+//
+// It drops the connections, for the torrent to make new ones. On one where
+// the peer has not yet answered the requests cancelled by the error,
+// anacrolix makes no new requests when the download is allowed again, nor
+// when the answers come: it would stay connected and idle for good.
+func (e *Engine) clearErrorLocked(ent *entry) {
+	ent.err = ""
+	e.watchWrites(ent)
+	ent.t.SetMaxEstablishedConns(0)
+	if !ent.paused {
+		ent.t.SetMaxEstablishedConns(e.maxConns)
+	}
+}
+
+// watchWrites makes a failed write from now on stop the torrent, in place of
+// the client's default, which only logs it and stops the download. The
+// client reports each failed write in a goroutine of its own, so one from
+// before the error was cleared can arrive after it: each call starts a new
+// round, and the reports of the earlier ones are ignored. The caller holds
+// e.mu.
+func (e *Engine) watchWrites(ent *entry) {
+	ent.writeRound++
+	round := ent.writeRound
+	ent.t.SetOnWriteChunkError(func(err error) { e.writeFailed(ent, round, err) })
+}
+
+// writeFailed handles a failed write reported in a round of watchWrites.
+func (e *Engine) writeFailed(ent *entry, round int, err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if round == ent.writeRound {
+		e.setErrorLocked(ent, err)
+	}
 }
 
 // Get returns the status of one torrent.

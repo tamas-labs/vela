@@ -126,12 +126,14 @@ type observation struct {
 	states       []engine.State // in order, without repeats
 	maxDownRate  int64          // highest DownloadRate while downloading
 	maxPeers     int            // highest Peers while downloading
+	maxUpRate    int64          // highest UploadRate of the seeder until the end
 	final        engine.Status
 	progressDrop string // set if the progress ever went down
 }
 
-// watchDownload polls Get until the torrent is seeding.
-func watchDownload(t *testing.T, e *Engine, first engine.Status, deadline time.Time) observation {
+// watchDownload polls Get of e and of its seeder until the torrent is seeding
+// in e.
+func watchDownload(t *testing.T, e, seeder *Engine, first engine.Status, deadline time.Time) observation {
 	t.Helper()
 	obs := observation{states: []engine.State{first.State}}
 	last := first
@@ -155,6 +157,10 @@ func watchDownload(t *testing.T, e *Engine, first engine.Status, deadline time.T
 			obs.maxPeers = max(obs.maxPeers, st.Peers)
 		}
 		last = st
+		if st, err = seeder.Get(t.Context(), first.InfoHash); err != nil {
+			t.Fatalf("seeder Get() error = %v", err)
+		}
+		obs.maxUpRate = max(obs.maxUpRate, st.UploadRate)
 	}
 	obs.final = last
 	return obs
@@ -241,7 +247,7 @@ func TestDownload(t *testing.T) {
 			}
 
 			leecher.lookup(t, hash).t.AddPeers([]torrent.PeerInfo{{Addr: seederAddr, Source: torrent.PeerSourceDirect, Trusted: true}})
-			obs := watchDownload(t, leecher, st, deadline)
+			obs := watchDownload(t, leecher, seeder, st, deadline)
 
 			if !slices.Equal(obs.states, tt.wantStates) {
 				t.Errorf("states = %v, want %v", obs.states, tt.wantStates)
@@ -283,10 +289,13 @@ func TestDownload(t *testing.T) {
 				t.Errorf("MetaInfo() = %d bytes, %v; want a .torrent file of %s", len(mi), err, hash)
 			}
 
-			// The seeder reports its upload: its rate, and every byte of the
-			// torrent in its counter, which the subtests add up.
-			if st, err := seeder.Get(t.Context(), hash); err != nil || st.UploadRate <= 0 || st.BytesUploaded < size {
-				t.Errorf("seeder Get() = %+v, %v; want an upload rate above zero and at least %d bytes uploaded", st, err, size)
+			// The seeder reports its upload: its rate while it lasts, and every
+			// byte of the torrent in its counter, which the subtests add up.
+			if obs.maxUpRate <= 0 {
+				t.Error("the seeder's UploadRate was never above zero")
+			}
+			if st, err := seeder.Get(t.Context(), hash); err != nil || st.BytesUploaded < size {
+				t.Errorf("seeder Get() = %+v, %v; want at least %d bytes uploaded", st, err, size)
 			}
 
 			// The files are under the save path and nowhere else. Part files
@@ -415,8 +424,16 @@ func TestStorageError(t *testing.T) {
 			if !strings.Contains(st.Error, readOnly) {
 				t.Errorf("Error = %q, want it to name the save path %s", st.Error, readOnly)
 			}
-			if st.BytesCompleted != 0 {
-				t.Errorf("BytesCompleted = %d, want 0", st.BytesCompleted)
+			// The client counts a chunk as downloaded while it writes it, so
+			// the ones in flight at the first error take a moment to fail.
+			for st.BytesCompleted != 0 {
+				if time.Now().After(deadline) {
+					t.Fatalf("BytesCompleted = %d, want 0", st.BytesCompleted)
+				}
+				time.Sleep(10 * time.Millisecond)
+				if st, err = leecher.Get(t.Context(), hash); err != nil {
+					t.Fatalf("Get() error = %v", err)
+				}
 			}
 			// The state stays error.
 			time.Sleep(200 * time.Millisecond)
