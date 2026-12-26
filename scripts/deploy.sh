@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds the NAS binaries and copies them to the NAS over SSH.
+# Builds the NAS binaries and copies them to the NAS over SSH, with the files
+# for its deploy/ directory: nas-check.sh and the example configuration.
 #
 #   NAS_HOST=nas.local NAS_USER=admin scripts/deploy.sh
 #
@@ -23,6 +24,8 @@ NAS_PORT="${NAS_PORT:-22}"
 NAS_DIR="${NAS_DIR:-/volume1/apps/vela}"
 
 BINARIES=(vela vela-dev)
+# Copied to $NAS_DIR/deploy under their own names.
+FILES=(scripts/nas-check.sh config.example.yaml)
 
 cd "$(dirname "$0")/.."
 
@@ -81,4 +84,12 @@ remote sh -c '
 	./vela --version
 ' sh "$NAS_DIR" "${BINARIES[@]}"
 
-echo "==> done: ${BINARIES[*]} in $NAS_HOST:$NAS_DIR"
+echo "==> copying the files of deploy/"
+remote mkdir -p "$NAS_DIR/deploy"
+remote chmod 755 "$NAS_DIR/deploy"
+for file in "${FILES[@]}"; do
+	# shellcheck disable=SC2016 # $1 is for the remote sh
+	remote sh -c 'cat > "$1.new" && chmod 644 "$1.new" && mv -f "$1.new" "$1"' sh "$NAS_DIR/deploy/${file##*/}" <"$file"
+done
+
+echo "==> done: ${BINARIES[*]} and deploy/ in $NAS_HOST:$NAS_DIR"
