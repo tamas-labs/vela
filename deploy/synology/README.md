@@ -8,8 +8,10 @@ The layout on the NAS:
 /volume1/apps/vela/        # owned by your admin user; vela cannot change the binaries
 ├── vela                   # the daemon
 ├── vela-dev               # the developer CLI (engine without the API)
-├── config.yaml            # optional: the defaults are the NAS paths
-└── data/                  # owned by vela: piece completion, later the database
+├── config.yaml            # vela reads it but cannot change it, other users cannot read it
+├── deploy/                # nas-check.sh and config.example.yaml, copied by deploy.sh
+├── data/                  # owned by vela: the database, piece completion
+└── logs/                  # owned by vela: the log files
 /volume1/downloads/        # the "downloads" shared folder, the download root
 ```
 
@@ -38,6 +40,8 @@ vela does not create this folder and does not start without it. If the volume is
 - **Shared folder permissions:** read/write on `downloads`, no access to the others.
 - **Applications:** deny all (File Station, SMB, etc.).
 
+Then **Control Panel → User & Group → Group → Create**: a group named `vela`, with the `vela` user as its only member and no permissions of its own. It lets `vela` read `config.yaml`, which may hold passwords, while other users cannot.
+
 ## 4. The install directory
 
 Over SSH, as the administrator:
@@ -48,6 +52,9 @@ sudo chown "$(id -un)" /volume1/apps/vela      # you deploy the binaries
 sudo chmod 755 /volume1/apps/vela
 sudo chown vela /volume1/apps/vela/data        # vela writes its state here
 sudo chmod 750 /volume1/apps/vela/data
+sudo mkdir -p /volume1/apps/vela/logs
+sudo chown vela:administrators /volume1/apps/vela/logs   # administrators read the logs without sudo
+sudo chmod 2750 /volume1/apps/vela/logs                  # new files get the group of the folder
 uname -m                                       # expected: aarch64
 ```
 
@@ -63,6 +70,7 @@ The script:
 
 - builds `dist/vela-linux-arm64` and `dist/vela-dev-linux-arm64`;
 - uploads them to `/volume1/apps/vela` as `vela` and `vela-dev`;
+- copies `nas-check.sh` and `config.example.yaml` to `/volume1/apps/vela/deploy`; it never touches `config.yaml`;
 - prints the NAS's architecture and `vela --version`.
 
 `NAS_PORT` (default 22) and `NAS_DIR` (default `/volume1/apps/vela`) change the target.
@@ -102,7 +110,7 @@ sudo -u vela ./vela apikey show
 
 If it stops at once with `listen tcp4 :51413: bind: address already in use`, another program holds the peer port, usually another torrent client such as Download Station. `sudo netstat -tulpn | grep 51413` shows which one. Stop it, or give vela another `PeerPort` in `config.yaml`.
 
-To change a setting, copy `config.example.yaml` to `/volume1/apps/vela/config.yaml`, edit it, and run `sudo -u vela ./vela --config config.yaml`.
+To change a setting, create `/volume1/apps/vela/config.yaml` as in section 10, edit it, and run `sudo -u vela ./vela --config config.yaml`.
 
 ## 7. Idle memory (RSS)
 
@@ -181,3 +189,44 @@ grep -E '^VmHWM' "/proc/$pid/status"   # peak
 ```
 
 The RSS must not grow steadily and must stay under 150 MB. Record the eleven values and the peak in `docs/3. fázis – REST API.md`, in section 3.7, then `rm ~/.vela-key`.
+
+## 10. Permissions and `nas-check.sh`
+
+After a deploy, create `config.yaml` once and set its permissions. On the NAS, as the administrator:
+
+```sh
+cd /volume1/apps/vela
+[ -e config.yaml ] || cp deploy/config.example.yaml config.yaml
+sudo chown "$(id -un)":vela config.yaml && sudo chmod 640 config.yaml
+sudo sh deploy/nas-check.sh; echo "exit code: $?"   # no FAIL line, 0
+```
+
+`nas-check.sh` changes nothing. It checks:
+
+- the architecture, and prints the versions of DSM and systemd and the inotify limit of the watch folder;
+- that `vela` exists and is not an administrator;
+- that `vela` can write `downloads`, `data/` and `logs/`, but not the install directory, the binaries, `deploy/`, `config.yaml` and the systemd units;
+- that no other user can read `config.yaml`;
+- that the ports 8090 and 51413 are free, or held by `vela` or `qbittorrent-nox`.
+
+A `FAIL` line says what is wrong. Run the script again after editing `config.yaml`: some editors replace the file, and its owner and mode with it.
+
+### Files over SMB
+
+The downloads must be usable with your own user, and the watch folder needs `vela` to read and rename the files you copy. On the NAS:
+
+```sh
+sudo -u vela mkdir -p /volume1/downloads/Teszt/Jog
+sudo -u vela sh -c 'echo test > /volume1/downloads/Teszt/Jog/vela.txt'
+```
+
+On your computer, over SMB, open `downloads\Teszt\Jog\vela.txt`, delete it, and copy a file named `pc.txt` to the same folder. Then on the NAS:
+
+```sh
+cd /volume1/downloads/Teszt/Jog
+sudo -u vela cat pc.txt
+sudo -u vela mv pc.txt pc2.txt
+cd /volume1/downloads && sudo -u vela rm -r Teszt/Jog
+```
+
+If a step is denied, `synoacltool -get /volume1/downloads/Teszt/Jog` shows the permissions of the folder. Usually it helps to apply the permissions of `downloads` to its subfolders and files in File Station, under **Properties → Permission**.
