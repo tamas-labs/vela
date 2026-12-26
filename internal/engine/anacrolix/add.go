@@ -25,9 +25,12 @@ type entry struct {
 	displayName string
 
 	// Guarded by Engine.mu.
-	meter  rateMeter
-	err    string // the storage error that stopped the torrent
-	paused bool
+	meter rateMeter
+	err   string // the storage error that stopped the torrent
+	// writeRound is the round of the write errors that still count; see
+	// watchWrites.
+	writeRound int
+	paused     bool
 	// verifying is set while Verify's check runs; verifyAgain asks it to
 	// start over once it ends.
 	verifying   bool
@@ -166,8 +169,7 @@ func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status,
 	}
 	e.torrents[hash] = ent
 	e.order = append(e.order, ent)
-	// Replaces the client's default, which only logs and stops the download.
-	t.SetOnWriteChunkError(func(err error) { e.setError(ent, err) })
+	e.watchWrites(ent)
 	checkLater := req.Completed && info == nil
 	e.wg.Go(func() { e.downloadWhenReady(ent, checkLater) })
 	e.logger.Info("torrent added", "hash", hash, "name", ent.name(), "save_path", savePath)

@@ -61,8 +61,8 @@ func (e *Engine) Pause(ctx context.Context, hash engine.InfoHash) error {
 }
 
 // Resume restarts downloading and uploading. It also clears a storage error,
-// so a torrent stopped by one tries again. Resuming a running torrent does
-// nothing.
+// so a torrent stopped by one tries again, over new connections. Resuming a
+// running torrent does nothing.
 func (e *Engine) Resume(ctx context.Context, hash engine.InfoHash) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -77,9 +77,8 @@ func (e *Engine) Resume(ctx context.Context, hash engine.InfoHash) error {
 		return nil
 	}
 	ent.paused = false
-	ent.err = ""
+	e.clearErrorLocked(ent)
 	ent.meter = rateMeter{}
-	ent.t.SetMaxEstablishedConns(e.maxConns)
 	ent.t.AllowDataUpload()
 	ent.t.AllowDataDownload()
 	e.logger.Info("torrent resumed", "hash", hash)
