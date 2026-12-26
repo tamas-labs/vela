@@ -1,6 +1,6 @@
 # Running vela on the Synology NAS
 
-Manual steps for the first run on the DS218play (DSM 7.4). They put the binaries on the NAS and run them by hand. Starting vela at boot as a service comes later, in phase 4.
+Manual steps for the DS218play (DSM 7.4). They put the binaries on the NAS, try them by hand (sections 5–9), then install vela as a service that starts at boot (section 12).
 
 The layout on the NAS:
 
@@ -9,7 +9,7 @@ The layout on the NAS:
 ├── vela                   # the daemon
 ├── vela-dev               # the developer CLI (engine without the API)
 ├── config.yaml            # vela reads it but cannot change it, other users cannot read it
-├── deploy/                # nas-check.sh and config.example.yaml, copied by deploy.sh
+├── deploy/                # copied by deploy.sh: nas-check.sh, install.sh, the systemd unit, config.example.yaml
 ├── data/                  # owned by vela: the database, piece completion
 └── logs/                  # owned by vela: the log files
 /volume1/downloads/        # the "downloads" shared folder, the download root
@@ -70,18 +70,20 @@ The script:
 
 - builds `dist/vela-linux-arm64` and `dist/vela-dev-linux-arm64`;
 - uploads them to `/volume1/apps/vela` as `vela` and `vela-dev`;
-- copies `nas-check.sh` and `config.example.yaml` to `/volume1/apps/vela/deploy`; it never touches `config.yaml`;
+- copies `nas-check.sh`, `install.sh`, the systemd unit and `config.example.yaml` to `/volume1/apps/vela/deploy`; it never touches `config.yaml` or the installed service;
 - prints the NAS's architecture and `vela --version`.
 
 `NAS_PORT` (default 22) and `NAS_DIR` (default `/volume1/apps/vela`) change the target.
 
-The script uses one SSH connection, so the password is asked for once. It can be run again at any time. A running vela keeps its old binary until it restarts.
+The script uses one SSH connection, so the password is asked for once. It can be run again at any time. A running vela keeps its old binary until it restarts (with the service: `sudo systemctl restart pkg-vela`).
 
 The upload goes through `ssh … cat`, not `scp`, so the SFTP service of DSM can stay off.
 
 With an SSH key, no password is asked at all. The key goes in `~/.ssh/authorized_keys` of the admin user, which needs **Control Panel → User & Group → Advanced → Enable user home service**.
 
 ## 6. First run
+
+This runs vela by hand. Once the service of section 12 is installed, stop it before (`sudo systemctl stop pkg-vela`) and start it after: two of them cannot run on the same data and ports.
 
 On the NAS:
 
@@ -106,7 +108,7 @@ The mobile app needs the API key. Print it as the `vela` user, so that the files
 sudo -u vela ./vela apikey show
 ```
 
-`sudo -u vela ./vela apikey rotate` replaces it; restart the daemon after it, as it reads the key only at startup.
+`sudo -u vela ./vela apikey rotate` replaces it; restart the daemon after it (`sudo systemctl restart pkg-vela`, if it is a service), as it reads the key only at startup.
 
 If it stops at once with `listen tcp4 :51413: bind: address already in use`, another program holds the peer port, usually another torrent client such as Download Station. `sudo netstat -tulpn | grep 51413` shows which one. Stop it, or give vela another `PeerPort` in `config.yaml`.
 
@@ -114,7 +116,7 @@ To change a setting, create `/volume1/apps/vela/config.yaml` as in section 10, e
 
 ## 7. Idle memory (RSS)
 
-This is the baseline that later measurements are compared with. Measure the idle daemon with the default settings (DHT on) after a minute:
+This is the baseline that later measurements are compared with. Measure the idle daemon with the default settings (DHT on) after a minute. If the service is installed, stop it first, as in section 6:
 
 ```sh
 cd /volume1/apps/vela
@@ -136,11 +138,17 @@ pid="$(for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2>/dev/null)" = vela ] && ec
 
 `$!` would not do for the PID: it is the PID of `sudo`, not of `vela`. It does for `wait`, as `sudo` exits with the exit code of `vela`. A bare `wait` would not: it always returns 0.
 
+The service can be measured without stopping it, with its own configuration and torrents:
+
+```sh
+pid="$(pidof vela)"; grep -E '^(VmRSS|VmHWM)' "/proc/$pid/status"
+```
+
 Record the two values in `docs/0. fázis – Projekt alapok.md`, in the table of section 0.7.
 
 ## 8. Trying downloads (`vela-dev`)
 
-Stop `vela` first: `vela-dev` uses the same `DataDir` and peer port. For example, with a Debian installer image:
+Stop `vela` first (`sudo systemctl stop pkg-vela`, if it is a service): `vela-dev` uses the same `DataDir` and peer port. For example, with a Debian installer image:
 
 ```sh
 cd /volume1/apps/vela
@@ -159,7 +167,7 @@ See the README of the repository for its flags.
 
 ## 9. Trying the API (`smoke.sh`)
 
-Start `vela` on the NAS as in section 7, and leave it running. On the development machine, with curl and jq, read the key without it reaching the shell history, then run the smoke test:
+`vela` must run on the NAS: as the service of section 12, or started by hand as in section 7 and left running. On the development machine, with curl and jq, read the key without it reaching the shell history, then run the smoke test:
 
 ```sh
 read -rs VELA_API_KEY && export VELA_API_KEY   # paste the output of: sudo -u vela ./vela apikey show
@@ -258,3 +266,62 @@ NAS_HOST=nas.local NAS_USER=admin scripts/logs.sh 500
 To see more, set `LogLevel: debug` in `config.yaml` and restart the daemon; set it back to `info` after, as debug has a line for every API request.
 
 An error that stops the daemon is the last line of the log (`exiting with an error`). If the log has nothing about a failed start, `config.yaml` is invalid or the log file cannot be opened: start the daemon by hand, and it prints the reason.
+
+## 12. The service
+
+`install.sh` makes vela a systemd service, `pkg-vela`: it starts at boot, stops cleanly at shutdown, and starts again 5 seconds after a crash. It needs `config.yaml` (section 10). Set `LogFile` in it too (section 11), so that the log survives a restart of the NAS.
+
+Stop a vela started by hand (Ctrl+C, or `sudo kill -INT "$(pidof vela)"`), then on the NAS:
+
+```sh
+sudo sh /volume1/apps/vela/deploy/install.sh
+systemctl is-enabled pkg-vela     # enabled
+systemctl is-active pkg-vela      # active
+```
+
+It copies the unit to `/usr/local/lib/systemd/system`, enables and restarts the service, and waits until the API answers. If something is missing, or a vela runs outside the service, it says so and changes nothing. It can be run again at any time. Run it again when:
+
+- a deploy brought a new `pkg-vela.service`;
+- `pkg-vela-qbt`, the qBittorrent service, was installed or removed: with it, vela starts after qBittorrent and stops before it.
+
+Day to day:
+
+```sh
+sudo systemctl status pkg-vela
+sudo systemctl restart pkg-vela            # after a deploy or a change of config.yaml
+sudo systemctl stop pkg-vela               # until the next boot or start
+sudo systemctl start pkg-vela
+sudo journalctl -u pkg-vela -n 50          # what vela prints outside its log file
+```
+
+If vela cannot start, for example because of a mistake in `config.yaml`, systemd tries again every 5 seconds until it succeeds or is stopped. The reason is in the journal, and usually at the end of the log file.
+
+### A boot task as a fallback
+
+A DSM update may disable the service. For that case, a task starts it at boot; if it already runs, the task does nothing.
+
+**Control Panel → Task Scheduler → Create → Triggered Task → User-defined script**: user `root`, event **Boot-up**, and as the script:
+
+```sh
+systemctl start pkg-vela
+```
+
+### After a DSM update
+
+```sh
+systemctl is-enabled pkg-vela
+curl -s http://127.0.0.1:8090/api/v1/health
+```
+
+If the service is missing or disabled, run `install.sh` again.
+
+### Removing the service
+
+The binaries, the data and the downloads stay. Delete the boot task too.
+
+```sh
+sudo systemctl stop pkg-vela
+sudo systemctl disable pkg-vela
+sudo rm -r /usr/local/lib/systemd/system/pkg-vela.service*
+sudo systemctl daemon-reload
+```
