@@ -377,6 +377,39 @@ func TestDownloadSelectedFiles(t *testing.T) {
 	}
 }
 
+// TestStatusAsMetadataArrives polls the status without a pause while the
+// metadata of a magnet link arrives: once the torrent is past the metadata
+// state, its size is there. The race detector checks the rest.
+func TestStatusAsMetadataArrives(t *testing.T) {
+	deadline := time.Now().Add(downloadTimeout)
+	tt := seedTestTorrent(t, 0)
+	leecher := newTestEngine(t)
+	for range 10 {
+		if _, err := leecher.Add(t.Context(), engine.AddRequest{Magnet: enginetest.Magnet(tt.hash, ""), SavePath: t.TempDir()}); err != nil {
+			t.Fatal(err)
+		}
+		tt.connect(t, leecher)
+		for {
+			st, err := leecher.Get(t.Context(), tt.hash)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.State != engine.StateMetadata {
+				if st.Size == 0 {
+					t.Fatalf("status = %+v, want a size with the metadata", st)
+				}
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("no metadata in time: %+v", st)
+			}
+		}
+		if err := leecher.Remove(t.Context(), tt.hash, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // TestStorageError downloads into a read-only save path: the first write
 // fails, and the torrent goes to the error state with the reason.
 func TestStorageError(t *testing.T) {
