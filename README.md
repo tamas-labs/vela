@@ -33,11 +33,13 @@ The REST API is described in [api/openapi.yaml](api/openapi.yaml) (OpenAPI 3.1).
 
 `make vuln` runs [govulncheck](https://go.dev/doc/security/vuln/), pinned in [tools/go.mod](tools/go.mod), like oapi-codegen. That is a module of its own, so the tools' dependencies do not change the daemon's. govulncheck needs network access for the vulnerability database. To update a tool: `go -C tools get -tool golang.org/x/vuln/cmd/govulncheck@latest && go -C tools mod tidy` (for oapi-codegen: `github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@latest`, then `make gen`).
 
-CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every PR and on `main`: `make tidy-check`, `make gen` with a check that nothing changed, `go vet`, golangci-lint, `make test`, `make vuln`, shellcheck, the tests of `deploy.sh`, `nas-check.sh` and `smoke.sh` and `make build-arm64`. It uploads `vela-linux-arm64` and `vela-dev-linux-arm64` as artifacts, kept for 14 days. `main` only takes rebase merges: its history is linear.
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every PR and on `main`: `make tidy-check`, `make gen` with a check that nothing changed, `go vet`, golangci-lint, `make test`, `make vuln`, shellcheck, the tests of `deploy.sh`, `nas-check.sh`, `logs.sh` and `smoke.sh` and `make build-arm64`. It uploads `vela-linux-arm64` and `vela-dev-linux-arm64` as artifacts, kept for 14 days. `main` only takes rebase merges: its history is linear.
 
 `scripts/deploy.sh` builds the NAS binaries and copies them to the NAS over SSH (`NAS_HOST=nas.local NAS_USER=admin scripts/deploy.sh`). The steps on the NAS are in [deploy/synology/README.md](deploy/synology/README.md). Its test, `bash scripts/deploy_test.sh`, runs without a NAS.
 
 `scripts/nas-check.sh` runs on the NAS, where `deploy.sh` copies it, and checks the system, the `vela` user, the permissions and the ports (`sudo sh /volume1/apps/vela/deploy/nas-check.sh`). Its test, `bash scripts/nas_check_test.sh`, runs without a NAS, as a user other than root.
+
+`scripts/logs.sh` follows the log file of the daemon on the NAS over SSH (`NAS_HOST=nas.local NAS_USER=admin scripts/logs.sh`). Its test, `bash scripts/logs_test.sh`, runs without a NAS.
 
 `scripts/smoke.sh` runs the whole API against a running daemon, from health to removing a test torrent with its files (`VELA_URL=http://nas.local:8090 VELA_API_KEY=... scripts/smoke.sh`; needs curl and jq). It adds a small legal torrent to `Teszt/Smoke`, and removes it even if a step fails. Its test, `bash scripts/smoke_test.sh`, runs without a daemon.
 
@@ -48,7 +50,7 @@ cp config.example.yaml config.yaml   # config.yaml is git-ignored
 ./vela --config config.yaml
 ```
 
-The daemon logs to stderr and stops on Ctrl+C (SIGINT) or SIGTERM with exit code 0; a second Ctrl+C ends it at once if the shutdown hangs. An invalid configuration stops it at startup with exit code 1 and a message naming every invalid field.
+The daemon logs to stderr, or to [a file](#log-file), and stops on Ctrl+C (SIGINT) or SIGTERM with exit code 0; a second Ctrl+C ends it at once if the shutdown hangs. An invalid configuration stops it at startup with exit code 1 and a message naming every invalid field.
 
 At startup the daemon first opens its own database, `vela.db` in `DataDir` (SQLite), and brings its schema up to date. If the database cannot be opened, a schema migration fails (it is rolled back), or the schema is newer than this version of vela knows, the daemon does not start. Then the torrent client listens on `PeerPort` (TCP and UDP) and opens its piece completion database, `.torrent.bolt.db` in `DataDir`. If the port is taken or the database cannot be opened (for example because another vela uses the same `DataDir`), the daemon does not start. The piece completion database is synced to disk on every save, so a power cut does not damage it. One damaged earlier (for example by a power cut under an earlier version, which did not sync) is checked at startup: the daemon logs a warning, renames it to `.torrent.bolt.db.damaged` and starts with an empty one. Every torrent is then hashed again, and only the missing pieces are downloaded. Port forwarding is not automatic: forward `PeerPort` on the router by hand.
 
@@ -57,6 +59,12 @@ Last, the daemon puts the saved torrents back, in their order, with the save dir
 Then the REST API listens on `ListenAddr` (`api listening` in the log); if the address is taken, the daemon closes what it started and does not start. `GET /api/v1/health` answers without an API key, e.g. `curl http://nas.local:8090/api/v1/health`; every other request needs it, see [API key](#api-key). The API is described in [api/openapi.yaml](api/openapi.yaml). Every response carries an `X-Request-ID` (the one the request sent, if it is at most 64 letters, digits, `-`, `_` or `.`), which is also in the log lines of the request. The access log has a line per request with the method, path, status, duration and size, never a header or the query: successes at debug level, so that an app polling every second does not fill the log, client errors at info and server errors at warn. A JSON request body may be at most 64 KiB, a multipart one 10 MiB; a larger one gets a 413.
 
 On SIGTERM or Ctrl+C the daemon stops in order. The API stops taking connections, the watch folder stops adding torrents, and the service takes no new operations; the daemon waits up to 10 seconds in all for the running requests and operations, then closes the connections and cancels the operations still running. Then it closes the torrent client, which saves which pieces are complete, and last the database, writing its write-ahead log back into `vela.db`. The `stopped` log line gives how long the shutdown took. After a crash (for example `kill -9`) the daemon starts again where it was: the database is in WAL mode, and the torrent client writes the data of completed pieces to the disk and records them about every second, so at most the pieces of the last second or so are downloaded again.
+
+### Log file
+
+With `LogFile` set, the daemon logs to that file instead of stderr. Before the file would grow over 10 MB, it is renamed to `vela.log.1`, compressed in the background to `vela.log.1.gz`, and a new file is started; the last 5 are kept, so the log stays under 60 MB. The files have mode `0640`: the group of the directory can read them.
+
+Some things still go to stderr: an invalid configuration, a crash of the Go runtime, and the log lines that cannot be written to the file, for example because the disk is full; the daemon goes on. An error that ends the daemon is in both. The commands (`vela apikey`, `vela watch`) and `vela-dev` never write to the file.
 
 ### API key
 
@@ -123,6 +131,7 @@ Every field is optional. Order of precedence: built-in defaults < the YAML file 
 | `DownloadDir` | `VELA_DOWNLOAD_DIR` | `/volume1/downloads` | root directory of the downloads |
 | `LogLevel` | `VELA_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
 | `LogFormat` | `VELA_LOG_FORMAT` | `text` | `text` or `json` |
+| `LogFile` | `VELA_LOG_FILE` | empty | file the daemon logs to, see [Log file](#log-file); its directory must exist; empty: stderr |
 | `PeerPort` | `VELA_PEER_PORT` | `51413` | TCP and UDP port of the BitTorrent protocol; forward it on the router |
 | `MaxConnsPerTorrent` | `VELA_MAX_CONNS_PER_TORRENT` | `25` | most peer connections per torrent; each costs memory |
 | `DHT` | `VELA_DHT` | `true` | find peers through the DHT as well as trackers (`true` or `false`) |

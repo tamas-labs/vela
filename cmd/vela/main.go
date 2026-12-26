@@ -19,6 +19,7 @@ import (
 	"github.com/tamas-labs/vela/internal/api"
 	"github.com/tamas-labs/vela/internal/config"
 	"github.com/tamas-labs/vela/internal/engine/anacrolix"
+	"github.com/tamas-labs/vela/internal/logfile"
 	"github.com/tamas-labs/vela/internal/service"
 	"github.com/tamas-labs/vela/internal/store/sqlite"
 	"github.com/tamas-labs/vela/internal/watch"
@@ -69,7 +70,8 @@ Flags of the daemon:
 `
 
 // run starts the daemon and blocks until ctx is cancelled (SIGINT or SIGTERM
-// in main), or runs the command in args. Logs go to stderr.
+// in main), or runs the command in args. Logs go to stderr, or to the LogFile
+// of the configuration.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv config.LookupEnvFunc) error {
 	if len(args) > 0 && args[0] == "apikey" {
 		return runAPIKey(ctx, args[1:], stdout, stderr, lookupEnv)
@@ -103,9 +105,41 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
-	if err := cfg.EnsureDirs(); err != nil {
-		return fmt.Errorf("config: %w", err)
+	err = cfg.EnsureDirs()
+	if err != nil {
+		err = fmt.Errorf("config: %w", err)
 	}
+	if cfg.LogFile == "" {
+		if err != nil {
+			return err
+		}
+		return runDaemon(ctx, cfg, cfg.NewLogger(stderr), started)
+	}
+
+	// Opened even if a directory is missing, so that the log tells why the
+	// daemon did not start.
+	logFile, openErr := logfile.Open(cfg.LogFile, stderr)
+	if openErr != nil {
+		return errors.Join(err, fmt.Errorf("config: LogFile: %w", openErr))
+	}
+	fmt.Fprintf(stderr, "vela: logging to %s\n", cfg.LogFile) //nolint:errcheck // only a hint for the terminal
+	logger := cfg.NewLogger(logFile)
+	if err == nil {
+		err = runDaemon(ctx, cfg, logger, started)
+	}
+	if err != nil {
+		// main prints it to stderr, which is not where the log is.
+		logger.Error("exiting with an error", "err", err)
+	}
+	if closeErr := logFile.Close(); closeErr != nil {
+		return errors.Join(err, fmt.Errorf("log file: %w", closeErr))
+	}
+	return err
+}
+
+// runDaemon runs the daemon with a loaded configuration, whose directories
+// exist, until ctx is cancelled. started is when the process started.
+func runDaemon(ctx context.Context, cfg config.Config, logger *slog.Logger, started time.Time) error {
 	window, err := cfg.AltSpeed.Window()
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
@@ -115,7 +149,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 		return fmt.Errorf("config: %w", err)
 	}
 
-	logger := cfg.NewLogger(stderr)
 	logger.Info("starting", "version", version, "config", cfg)
 
 	// A signal during the start lets the start finish, then stops the

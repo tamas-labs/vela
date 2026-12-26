@@ -28,6 +28,12 @@ LogLevel: info
 # text or json. Env: VELA_LOG_FORMAT
 LogFormat: text
 
+# File the daemon logs to, e.g. /volume1/apps/vela/logs/vela.log; its directory
+# must exist. At 10 MB a new file is started, and the last 5 are kept,
+# compressed (vela.log.1.gz is the newest). Empty: the log goes to stderr.
+# Env: VELA_LOG_FILE
+LogFile: ""
+
 # TCP and UDP port of the BitTorrent protocol; forward it on the router.
 # Env: VELA_PEER_PORT
 PeerPort: 51413

@@ -69,6 +69,9 @@ jobs:
       - name: nas-check.sh test
         run: bash scripts/nas_check_test.sh
 
+      - name: logs.sh test
+        run: bash scripts/logs_test.sh
+
       - name: smoke.sh test
         run: bash scripts/smoke_test.sh
 

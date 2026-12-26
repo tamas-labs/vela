@@ -230,3 +230,31 @@ cd /volume1/downloads && sudo -u vela rm -r Teszt/Jog
 ```
 
 If a step is denied, `synoacltool -get /volume1/downloads/Teszt/Jog` shows the permissions of the folder. Usually it helps to apply the permissions of `downloads` to its subfolders and files in File Station, under **Properties → Permission**.
+
+## 11. The log file
+
+In `/volume1/apps/vela/config.yaml`:
+
+```yaml
+LogFile: /volume1/apps/vela/logs/vela.log
+LogFormat: json
+```
+
+After a restart the daemon logs there instead of the terminal, one JSON object per line. At 10 MB it starts a new file and keeps the last 5, compressed (`vela.log.1.gz` is the newest), so the folder stays under 60 MB. Administrators can read the files without `sudo`:
+
+```sh
+ls -l /volume1/apps/vela/logs                       # vela.log, -rw-r-----, vela administrators
+tail -n 3 /volume1/apps/vela/logs/vela.log
+zcat /volume1/apps/vela/logs/vela.log.1.gz | less   # an older one
+```
+
+To follow the log from the development machine, until Ctrl+C:
+
+```sh
+NAS_HOST=nas.local NAS_USER=admin scripts/logs.sh        # the last 50 lines, then the new ones
+NAS_HOST=nas.local NAS_USER=admin scripts/logs.sh 500
+```
+
+To see more, set `LogLevel: debug` in `config.yaml` and restart the daemon; set it back to `info` after, as debug has a line for every API request.
+
+An error that stops the daemon is the last line of the log (`exiting with an error`). If the log has nothing about a failed start, `config.yaml` is invalid or the log file cannot be opened: start the daemon by hand, and it prints the reason.
