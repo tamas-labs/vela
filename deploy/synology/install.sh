@@ -8,26 +8,14 @@
 # new unit was deployed: it restarts vela. If something is missing, or a vela
 # started by hand is running, it stops before it changes anything.
 #
-# Environment, for the test; the unit has the default paths in it:
-#   NAS_DIR    install directory (default /volume1/apps/vela)
-#   NAS_UNITS  directory of the systemd units
-#              (default /usr/local/lib/systemd/system)
-#   NAS_PROC   the proc file system (default /proc)
+# Environment, for the test: those of common.sh, and
 #   NAS_WAIT   seconds to wait for the API (default 60)
 set -eu
 
-dir="${NAS_DIR:-/volume1/apps/vela}"
-units="${NAS_UNITS:-/usr/local/lib/systemd/system}"
-proc="${NAS_PROC:-/proc}"
-wait="${NAS_WAIT:-60}"
-service=pkg-vela.service
-config="$dir/config.yaml"
 here="$(dirname "$0")"
-
-die() {
-	echo "install: $*" >&2
-	exit 1
-}
+# shellcheck source=deploy/synology/common.sh
+. "$here/common.sh"
+wait="${NAS_WAIT:-60}"
 
 # put installs a file under its final name only once it is complete, readable
 # by everyone and writable by root only.
@@ -38,18 +26,6 @@ put() {
 	mv -f "$2.new" "$2"
 }
 
-# health_url prints the address of the health check, from the ListenAddr of
-# config.yaml: a host and a port, where the host may be empty.
-health_url() {
-	addr="$(sed -n 's/^ListenAddr:[[:space:]]*//p' "$config" | sed "s/[[:space:]]#.*//; s/[\"'[:space:]]//g" | head -n 1)"
-	addr="${addr:-:8090}"
-	host="${addr%:*}"
-	case "$host" in
-	"" | 0.0.0.0 | "[::]") host=127.0.0.1 ;;
-	esac
-	echo "http://$host:${addr##*:}/api/v1/health"
-}
-
 [ "$(id -u)" = 0 ] || die "run it with sudo: sudo sh $0"
 for file in "$here/$service" "$here/pkg-vela-qbittorrent.conf"; do
 	[ -f "$file" ] || die "$file is missing; run scripts/deploy.sh on the development machine first"
@@ -58,18 +34,7 @@ done
 [ -f "$config" ] || die "$config is missing; create it as in section 10 of deploy/synology/README.md"
 id vela >/dev/null 2>&1 || die "there is no vela user; see section 3 of deploy/synology/README.md"
 
-# A vela outside the service holds the database and the ports.
-main_pid="$(systemctl show -p MainPID "$service" 2>/dev/null | sed -n 's/^MainPID=//p')"
-for comm in "$proc"/[0-9]*/comm; do
-	name="$(cat "$comm" 2>/dev/null)" || continue # it has just exited
-	pid="${comm%/comm}"
-	pid="${pid##*/}"
-	case "$name" in
-	vela | vela-dev)
-		[ "$pid" = "$main_pid" ] || die "$name is running outside the service (PID $pid); stop it with: sudo kill -INT $pid"
-		;;
-	esac
-done
+refuse_outside_vela
 
 echo "==> installing $units/$service"
 mkdir -p "$units"
@@ -88,19 +53,11 @@ systemctl daemon-reload
 systemctl enable "$service"
 systemctl restart "$service"
 
-url="$(health_url)"
-echo "==> waiting for $url"
-waited=0
-until health="$(curl -fsS -m 2 "$url" 2>/dev/null)" && systemctl is-active "$service" >/dev/null; do
-	if [ "$waited" -ge "$wait" ]; then
-		echo "install: vela does not answer after $wait seconds. systemd goes on trying to start it." >&2
-		echo "install: to stop that: sudo systemctl stop pkg-vela" >&2
-		systemctl status "$service" >&2 || true
-		echo "install: the reason is above, in sudo journalctl -u pkg-vela -n 50, or at the end of the log file" >&2
-		exit 1
-	fi
-	sleep 1
-	waited=$((waited + 1))
-done
-echo "$health"
+if ! wait_for_health "$wait" ""; then
+	echo "install: vela does not answer after $wait seconds. systemd goes on trying to start it." >&2
+	echo "install: to stop that: sudo systemctl stop pkg-vela" >&2
+	systemctl status "$service" >&2 || true
+	echo "install: the reason is above, in sudo journalctl -u pkg-vela -n 50, or at the end of the log file" >&2
+	exit 1
+fi
 echo "==> done: vela runs, and starts at boot"

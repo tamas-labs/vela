@@ -167,7 +167,7 @@ writable "$dir/logs"
 for path in "$dir" "$dir/vela" "$dir/deploy" "$dir/config.yaml"; do
 	if [ -e "$path" ]; then protected "$path"; else fail "$path is missing"; fi
 done
-for path in "$dir/vela-dev" "$dir/qbittorrent-nox" "$dir"/deploy/* \
+for path in "$dir/vela.prev" "$dir/vela-dev" "$dir/qbittorrent-nox" "$dir"/deploy/* \
 	"$units/pkg-vela.service" "$units/pkg-vela-qbt.service"; do
 	if [ -e "$path" ]; then protected "$path"; fi
 done

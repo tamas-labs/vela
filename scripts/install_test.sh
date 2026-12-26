@@ -57,7 +57,7 @@ new_nas() {
 	rm -rf "$nas"
 	mkdir -p "$nas/vela dir/deploy" "$nas/units" "$nas/proc/1" "$nas/proc/self"
 	dir="$nas/vela dir"
-	cp "$repo"/deploy/synology/{install.sh,pkg-vela.service,pkg-vela-qbittorrent.conf} "$dir/deploy/"
+	cp "$repo"/deploy/synology/{common.sh,install.sh,pkg-vela.service,pkg-vela-qbittorrent.conf} "$dir/deploy/"
 	printf '#!/bin/sh\n' >"$dir/vela"
 	chmod +x "$dir/vela"
 	cp "$repo/config.example.yaml" "$dir/config.yaml"
