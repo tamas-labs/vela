@@ -1,0 +1,33 @@
+# The systemd unit of vela on the NAS; install.sh installs it.
+#
+# DSM 7.4 has systemd 219: no newer setting here, as it would be ignored with
+# only a warning in the journal.
+
+[Unit]
+Description=Vela torrent daemon
+# DSM mounts the volumes with its own scripts and reaches these targets when
+# they are ready. The order also holds backwards: at shutdown vela stops
+# before the network and the volume go away. They are not required, so a
+# target that DSM renames cannot keep vela from starting.
+After=network-online.target syno-volume.target syno-share.target
+Wants=network-online.target
+RequiresMountsFor=/volume1
+
+[Service]
+Type=simple
+User=vela
+WorkingDirectory=/volume1/apps/vela
+ExecStart=/volume1/apps/vela/vela --config /volume1/apps/vela/config.yaml
+# Without the volume the start fails, and systemd tries again until it
+# succeeds: 0 turns off the limit on the number of starts.
+Restart=on-failure
+RestartSec=5
+StartLimitInterval=0
+KillSignal=SIGTERM
+# More than the 15 seconds the daemon gives itself to stop.
+TimeoutStopSec=20
+# Every peer connection and open file takes one; the default is 1024.
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

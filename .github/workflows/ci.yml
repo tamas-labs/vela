@@ -61,13 +61,16 @@ jobs:
         run: make vuln
 
       - name: shellcheck
-        run: shellcheck scripts/*.sh
+        run: shellcheck scripts/*.sh deploy/synology/*.sh
 
       - name: deploy.sh test
         run: bash scripts/deploy_test.sh
 
       - name: nas-check.sh test
         run: bash scripts/nas_check_test.sh
+
+      - name: install.sh test
+        run: bash scripts/install_test.sh
 
       - name: logs.sh test
         run: bash scripts/logs_test.sh

@@ -33,11 +33,13 @@ The REST API is described in [api/openapi.yaml](api/openapi.yaml) (OpenAPI 3.1).
 
 `make vuln` runs [govulncheck](https://go.dev/doc/security/vuln/), pinned in [tools/go.mod](tools/go.mod), like oapi-codegen. That is a module of its own, so the tools' dependencies do not change the daemon's. govulncheck needs network access for the vulnerability database. To update a tool: `go -C tools get -tool golang.org/x/vuln/cmd/govulncheck@latest && go -C tools mod tidy` (for oapi-codegen: `github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@latest`, then `make gen`).
 
-CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every PR and on `main`: `make tidy-check`, `make gen` with a check that nothing changed, `go vet`, golangci-lint, `make test`, `make vuln`, shellcheck, the tests of `deploy.sh`, `nas-check.sh`, `logs.sh` and `smoke.sh` and `make build-arm64`. It uploads `vela-linux-arm64` and `vela-dev-linux-arm64` as artifacts, kept for 14 days. `main` only takes rebase merges: its history is linear.
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every PR and on `main`: `make tidy-check`, `make gen` with a check that nothing changed, `go vet`, golangci-lint, `make test`, `make vuln`, shellcheck, the tests of `deploy.sh`, `nas-check.sh`, `install.sh`, `logs.sh` and `smoke.sh` and `make build-arm64`. It uploads `vela-linux-arm64` and `vela-dev-linux-arm64` as artifacts, kept for 14 days. `main` only takes rebase merges: its history is linear.
 
 `scripts/deploy.sh` builds the NAS binaries and copies them to the NAS over SSH (`NAS_HOST=nas.local NAS_USER=admin scripts/deploy.sh`). The steps on the NAS are in [deploy/synology/README.md](deploy/synology/README.md). Its test, `bash scripts/deploy_test.sh`, runs without a NAS.
 
 `scripts/nas-check.sh` runs on the NAS, where `deploy.sh` copies it, and checks the system, the `vela` user, the permissions and the ports (`sudo sh /volume1/apps/vela/deploy/nas-check.sh`). Its test, `bash scripts/nas_check_test.sh`, runs without a NAS, as a user other than root.
+
+`deploy/synology/install.sh` runs on the NAS too: it installs vela as a systemd service, [pkg-vela.service](deploy/synology/pkg-vela.service), that starts at boot and after a crash (`sudo sh /volume1/apps/vela/deploy/install.sh`). Its test, `bash scripts/install_test.sh`, runs without a NAS.
 
 `scripts/logs.sh` follows the log file of the daemon on the NAS over SSH (`NAS_HOST=nas.local NAS_USER=admin scripts/logs.sh`). Its test, `bash scripts/logs_test.sh`, runs without a NAS.
 

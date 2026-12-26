@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds the NAS binaries and copies them to the NAS over SSH, with the files
-# for its deploy/ directory: nas-check.sh and the example configuration.
+# for its deploy/ directory: nas-check.sh, the example configuration, and
+# install.sh with the systemd unit.
 #
 #   NAS_HOST=nas.local NAS_USER=admin scripts/deploy.sh
 #
@@ -25,7 +26,13 @@ NAS_DIR="${NAS_DIR:-/volume1/apps/vela}"
 
 BINARIES=(vela vela-dev)
 # Copied to $NAS_DIR/deploy under their own names.
-FILES=(scripts/nas-check.sh config.example.yaml)
+FILES=(
+	scripts/nas-check.sh
+	config.example.yaml
+	deploy/synology/install.sh
+	deploy/synology/pkg-vela.service
+	deploy/synology/pkg-vela-qbittorrent.conf
+)
 
 cd "$(dirname "$0")/.."
 

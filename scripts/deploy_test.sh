@@ -15,9 +15,10 @@ fail() {
 
 # A copy of the repository's script in a scratch tree, so the fake build
 # writes its dist/ there.
-mkdir -p "$work/tree/scripts" "$work/bin" "$work/nas/apps/vela with space"
+mkdir -p "$work/tree/scripts" "$work/tree/deploy" "$work/bin" "$work/nas/apps/vela with space"
 cp "$repo/scripts/deploy.sh" "$repo/scripts/nas-check.sh" "$work/tree/scripts/"
 cp "$repo/config.example.yaml" "$work/tree/"
+cp -R "$repo/deploy/synology" "$work/tree/deploy/"
 nas_dir="$work/nas/apps/vela with space"
 
 # Fake make: "builds" shell scripts that stand in for the arm64 binaries.
@@ -70,7 +71,8 @@ grep -q "architecture: " <<<"$out" || fail "first run did not print the architec
 [ "$("$nas_dir/vela-dev")" = "vela-dev fake-1" ] || fail "vela-dev has the wrong content"
 
 # The files of deploy/ are copied too, not writable by other users.
-for file in scripts/nas-check.sh config.example.yaml; do
+for file in scripts/nas-check.sh config.example.yaml \
+	deploy/synology/{install.sh,pkg-vela.service,pkg-vela-qbittorrent.conf}; do
 	copy="$nas_dir/deploy/${file##*/}"
 	cmp -s "$repo/$file" "$copy" || fail "$file is not copied to deploy/"
 	mode="$(stat -c %a "$copy")"
