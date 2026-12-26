@@ -7,10 +7,11 @@ The layout on the NAS:
 ```
 /volume1/apps/vela/        # owned by your admin user; vela cannot change the binaries
 ├── vela                   # the daemon
+├── vela.prev              # the version before the last update
 ├── vela-dev               # the developer CLI (engine without the API)
 ├── config.yaml            # vela reads it but cannot change it, other users cannot read it
-├── deploy/                # copied by deploy.sh: nas-check.sh, install.sh, the systemd unit, config.example.yaml
-├── data/                  # owned by vela: the database, piece completion
+├── deploy/                # copied by deploy.sh: the scripts, the systemd unit, config.example.yaml
+├── data/                  # owned by vela: the database, its backups, piece completion
 └── logs/                  # owned by vela: the log files
 /volume1/downloads/        # the "downloads" shared folder, the download root
 ```
@@ -69,17 +70,17 @@ NAS_HOST=nas.local NAS_USER=admin scripts/deploy.sh
 The script:
 
 - builds `dist/vela-linux-arm64` and `dist/vela-dev-linux-arm64`;
-- uploads them to `/volume1/apps/vela` as `vela` and `vela-dev`;
-- copies `nas-check.sh`, `install.sh`, the systemd unit and `config.example.yaml` to `/volume1/apps/vela/deploy`; it never touches `config.yaml` or the installed service;
-- prints the NAS's architecture and `vela --version`.
+- uploads them to `/volume1/apps/vela`, and prints the NAS's architecture and the version of the new `vela`; if that does not run there, it stops;
+- copies `nas-check.sh`, `install.sh`, `update.sh`, the systemd unit and `config.example.yaml` to `/volume1/apps/vela/deploy`; it never touches `config.yaml` or the installed unit;
+- puts the new `vela` and `vela-dev` in place. With the service of section 12, it also restarts vela, and goes back to the old version if the new one does not start: see section 13.
 
 `NAS_PORT` (default 22) and `NAS_DIR` (default `/volume1/apps/vela`) change the target.
 
-The script uses one SSH connection, so the password is asked for once. It can be run again at any time. A running vela keeps its old binary until it restarts (with the service: `sudo systemctl restart pkg-vela`).
+The script uses one SSH connection, so its password is asked for once. It can be run again at any time. Without the service, a running vela keeps its old binary until it is restarted.
 
 The upload goes through `ssh … cat`, not `scp`, so the SFTP service of DSM can stay off.
 
-With an SSH key, no password is asked at all. The key goes in `~/.ssh/authorized_keys` of the admin user, which needs **Control Panel → User & Group → Advanced → Enable user home service**.
+With an SSH key, SSH asks for no password; the `sudo` of an update still does. The key goes in `~/.ssh/authorized_keys` of the admin user, which needs **Control Panel → User & Group → Advanced → Enable user home service**.
 
 ## 6. First run
 
@@ -288,7 +289,7 @@ Day to day:
 
 ```sh
 sudo systemctl status pkg-vela
-sudo systemctl restart pkg-vela            # after a deploy or a change of config.yaml
+sudo systemctl restart pkg-vela            # after a change of config.yaml
 sudo systemctl stop pkg-vela               # until the next boot or start
 sudo systemctl start pkg-vela
 sudo journalctl -u pkg-vela -n 50          # what vela prints outside its log file
@@ -325,3 +326,57 @@ sudo systemctl disable pkg-vela
 sudo rm -r /usr/local/lib/systemd/system/pkg-vela.service*
 sudo systemctl daemon-reload
 ```
+
+## 13. Updates and rollback
+
+Once the service is installed, the deploy of section 5 is the update too. After the upload it runs `deploy/update.sh` on the NAS, which asks for your `sudo` password, then:
+
+1. stops the service;
+2. saves the database as `data/backup/vela-<old version>-<time>.db` and keeps the last 5;
+3. renames the old binary to `vela.prev` and puts the new one in place;
+4. starts the service and waits up to 30 seconds until `/health` answers with the new version.
+
+If the new version does not answer, the script prints its log, puts back the old binary and the saved database, and starts them. The exit code of `deploy.sh`:
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | the new version runs |
+| 1 | the old version was kept or put back |
+| 2 | the rollback failed too, vela does not run: go on with the rollback by hand |
+| 255 | the SSH connection was lost |
+
+The update does not stop with a lost connection or Ctrl+C. Its output is in a file, until the next update:
+
+```sh
+sudo cat /volume1/apps/vela/deploy/update.log
+```
+
+A log line can contain torrent names: check the output before you share it.
+
+A deploy does not change the installed unit: if `pkg-vela.service` changed, run `install.sh` again.
+
+### Rollback by hand
+
+For a fault that only shows later. `vela.prev` is the version before the last update; after an automatic rollback there is none. For an older version, check out its commit and deploy it.
+
+```sh
+cd /volume1/apps/vela
+./vela.prev --version
+sudo systemctl stop pkg-vela
+mv vela vela.bad && mv vela.prev vela
+sudo systemctl start pkg-vela
+sleep 10; curl -s http://127.0.0.1:8090/api/v1/health
+```
+
+If it does not start, and the log says `schema version … is newer than this vela knows`, it needs the database from before the update. What changed in vela since then is lost: a torrent added later is missing from the list, though its files stay. List the backups, and put the one of the old version back, with its name in the first line:
+
+```sh
+sudo ls -l data/backup
+backup=vela-….db
+sudo systemctl stop pkg-vela
+sudo -u vela sh -c 'cd data && cp -p vela.db vela.db.bad && rm -f vela.db-wal vela.db-shm && cp -p "backup/$1" vela.db' sh "$backup"
+sudo -u vela sh -c 'cd data && [ ! -f "backup/$1-wal" ] || cp -p "backup/$1-wal" vela.db-wal' sh "$backup"
+sudo systemctl start pkg-vela
+```
+
+When everything works, delete `vela.bad` and `data/vela.db.bad`.
