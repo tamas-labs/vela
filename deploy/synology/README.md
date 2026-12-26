@@ -263,7 +263,7 @@ NAS_HOST=nas.local NAS_USER=admin scripts/logs.sh        # the last 50 lines, th
 NAS_HOST=nas.local NAS_USER=admin scripts/logs.sh 500
 ```
 
-To see more, set `LogLevel: debug` in `config.yaml` and restart the daemon; set it back to `info` after, as debug has a line for every API request.
+To see more, set `LogLevel: debug` in `config.yaml` and restart the daemon; set it back to `info` after, as debug has a line for every API request and, with the DHT on, a steady stream of lines from the torrent client. They can contain the IP addresses of peers: check them before you share them.
 
 An error that stops the daemon is the last line of the log (`exiting with an error`). If the log has nothing about a failed start, `config.yaml` is invalid or the log file cannot be opened: start the daemon by hand, and it prints the reason.
 
