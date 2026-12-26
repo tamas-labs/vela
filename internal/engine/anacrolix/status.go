@@ -231,9 +231,15 @@ func (ent *entry) status(snap snapshot) engine.Status {
 		AddedAt:       ent.addedAt,
 		Error:         snap.err,
 	}
-	info := ent.t.Info()
-	complete := false
-	if info != nil {
+	// Not Info() != nil: the client sets the length and the files only after
+	// the info, and closes GotInfo last.
+	hasInfo, complete := false, false
+	select {
+	case <-ent.t.GotInfo():
+		hasInfo = true
+	default:
+	}
+	if hasInfo {
 		if snap.skip != nil {
 			st.Size, st.BytesCompleted = selectedProgress(ent.t, snap.skip)
 			complete = st.BytesCompleted >= st.Size
@@ -251,7 +257,7 @@ func (ent *entry) status(snap snapshot) engine.Status {
 		st.State = engine.StateError
 	case snap.paused:
 		st.State = engine.StatePaused
-	case info == nil:
+	case !hasInfo:
 		st.State = engine.StateMetadata
 	case complete && !snap.verifying:
 		// Between two pieces of a check anacrolix reports the torrent
