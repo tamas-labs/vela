@@ -128,8 +128,8 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
 
 1. A DSM-ben be kell kapcsolni az SSH-t, és létre kell hozni egy külön felhasználót (pl. `vela`) írási joggal a letöltési mappára.
 2. Helyek: bináris és konfig a `/volume1/apps/vela/` mappában, állapot és naplók a `data/` almappában.
-3. Indítás: systemd szolgáltatás (részletek a 4. fázis lapján); tartalékként a DSM Feladatütemező indítja a `deploy/synology/start.sh` script.
-4. Frissítés: a `scripts/deploy.sh` felmásolja az új binárist `scp`-vel, leállítja a régit, majd elindítja az újat.
+3. Indítás: systemd szolgáltatás (részletek a 4. fázis lapján); tartalékként a DSM Feladatütemező indítja el ugyanezt a szolgáltatást.
+4. Frissítés: a `scripts/deploy.sh` SSH-n felmásolja az új binárist, leállítja a régit, menti az adatbázist, majd elindítja az újat; ha az nem indul el, visszaáll az előzőre.
 5. Hálózat: a torrent port (TCP + UDP) port-forwardolva a routeren. Az API csak az otthoni hálózaton vagy VPN-en át érhető el.
 
 ## Tesztelés
