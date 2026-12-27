@@ -31,7 +31,7 @@ internal/service    business logic: add, pause, resume, remove, limits
 internal/watch      the watch folder: adds the .torrent files copied under the download root, through the service
 internal/logfile    the log file of the daemon, rotated by size; imports nothing of ours
 internal/schedule   a weekly time window (days and hh:mm), used by config and service
-internal/engine     anacrolix/torrent wrapper behind the Engine interface
+internal/engine     the Engine interface, with an anacrolix/torrent wrapper and a qBittorrent client (phase 2b, not wired in yet) behind it
 internal/store      own state (SQLite via modernc.org/sqlite)
 internal/config     defaults < YAML file < VELA_ env vars
 api/openapi.yaml    the API contract
@@ -45,6 +45,7 @@ Dependencies point one way: `api` → `watch` → `service` → `engine` / `stor
 make build        # local binary
 make build-arm64  # dist/vela-linux-arm64 for the NAS
 make test         # go test -race ./... with the release build tags (the race detector needs a C compiler)
+make test-qbt     # the qBittorrent engine against a real one: scripts/qbt-test.sh make test-qbt
 make lint         # golangci-lint, check only
 make fmt          # golangci-lint fmt, fixes formatting
 make gen          # go generate: the API code in internal/api/gen from api/openapi.yaml (oapi-codegen, pinned in tools/go.mod)

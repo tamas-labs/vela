@@ -77,6 +77,7 @@ func preferences(s PreferenceSettings) []preference {
 		{key: "torrent_content_layout", value: "Original", why: "engine.File.Path and Remove follow the Original layout"},
 		{key: "auto_tmm_enabled", value: false, why: "Automatic Torrent Management would move the files away from the saved path"},
 		{key: "incomplete_files_ext", value: false, why: "the Completed check looks for the files by their own names"},
+		{key: "use_unwanted_folder", value: false, why: "the skipped files stay under their own names, in case they are selected again"},
 		{key: "bypass_local_auth", value: false, why: "no local process controls qBittorrent without logging in"},
 		{key: "bypass_auth_subnet_whitelist_enabled", value: false, why: "no address controls qBittorrent without logging in"},
 		{key: "web_ui_upnp", value: false, why: "the WebUI port must not be opened on the router"},

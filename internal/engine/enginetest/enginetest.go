@@ -453,7 +453,11 @@ func testMetaInfo(t *testing.T, newEngine NewEngine) {
 	if err != nil || len(mi) == 0 {
 		t.Fatalf("MetaInfo of a .torrent = %d bytes, %v; want the metainfo", len(mi), err)
 	}
-	// The metainfo restores the same torrent in another engine.
+	// The metainfo restores the same torrent in another engine. Both may be
+	// on top of the same torrent client, so it is removed from the first.
+	if err := e.Remove(ctx, hash, false); err != nil {
+		t.Fatalf("Remove error = %v", err)
+	}
 	st := mustAdd(t, newEngine(t), engine.AddRequest{Torrent: mi, SavePath: t.TempDir()})
 	if st.InfoHash != hash || st.Name != "meta.bin" || st.Size != 50_000 {
 		t.Errorf("Add of the metainfo = %s %q %d bytes, want %s %q %d bytes", st.InfoHash, st.Name, st.Size, hash, "meta.bin", 50_000)

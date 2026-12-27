@@ -18,17 +18,23 @@ type Versions struct {
 // the engine uses.
 type Torrent struct {
 	// Hash identifies the torrent in the API: the v1 info hash, or for a
-	// torrent with only a v2 one, that hash cut to 40 digits.
+	// torrent with a v2 one, a hybrid torrent too, that hash cut to 40
+	// digits.
 	Hash string `json:"hash"`
 	// InfohashV1 and InfohashV2 are the info hashes; empty if the torrent
 	// has none of that version.
 	InfohashV1 string `json:"infohash_v1"`
 	InfohashV2 string `json:"infohash_v2"`
-	Name       string `json:"name"`
+	// Name is the name shown: for a magnet link that of the link, if it has
+	// one, also once the metadata is there.
+	Name string `json:"name"`
 	// State is the torrent's state, e.g. downloading, stalledUP, stoppedDL.
 	State string `json:"state"`
 	// SavePath is the directory the torrent is saved under.
 	SavePath string `json:"save_path"`
+	// ContentPath is the path of the torrent's directory, or of its file if
+	// it has only one.
+	ContentPath string `json:"content_path"`
 	// Size is the size of the files selected for download, TotalSize that of
 	// every file, in bytes.
 	Size      int64 `json:"size"`
@@ -136,6 +142,12 @@ const (
 	// TrackerNotWorking: contacted, but it does not work or refuses the
 	// torrent; Msg says why.
 	TrackerNotWorking TrackerStatus = 4
+	// TrackerError: the tracker answered with an error; since qBittorrent
+	// 5.1.
+	TrackerError TrackerStatus = 5
+	// TrackerUnreachable: no connection to the tracker; since qBittorrent
+	// 5.1.
+	TrackerUnreachable TrackerStatus = 6
 )
 
 // Tracker is a tracker of a torrent (torrents/trackers).

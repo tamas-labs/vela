@@ -6,8 +6,17 @@
 // or not, in what order. qBittorrent only carries it out: the pieces and the
 // transfers. Its own queue is off; vela queues the downloads.
 //
+// The engine knows only the torrents it added itself, each with a tag. The
+// state qBittorrent reports is up to seconds late, so for a while after a
+// command the engine trusts what it was asked for more than the report (see
+// status.go).
+//
 // At startup the engine enforces the qBittorrent preferences vela needs (see
 // preferences.go), so a value changed by hand in the WebUI does not stay,
 // and turns off qBittorrent's alternative speed limits (see altspeed.go):
 // the limits by the time of day are vela's.
+//
+// The contract test of the engines runs on a qBittorrent in memory with every
+// go test, and on a real one with the build tag integration:
+// scripts/qbt-test.sh make test-qbt.
 package qbittorrent
