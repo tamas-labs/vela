@@ -3,7 +3,8 @@
 # vela service there to the new version. If that does not start, the old
 # version goes back, with its database. The files for the deploy/ directory of
 # the NAS are copied too: the scripts that run there, the systemd unit and the
-# example configuration.
+# example configuration. So is qbittorrent-nox, at the version pinned in
+# qbt-version.sh, if the NAS does not have that one yet.
 #
 #   NAS_HOST=nas.local NAS_USER=admin scripts/deploy.sh
 #
@@ -40,12 +41,16 @@ FILES=(
 	deploy/synology/config.example.yaml
 	deploy/synology/common.sh
 	deploy/synology/install.sh
+	deploy/synology/install-qbt.sh
 	deploy/synology/update.sh
 	deploy/synology/pkg-vela.service
 	deploy/synology/pkg-vela-qbittorrent.conf
+	deploy/synology/pkg-vela-qbt.service
 )
 
 cd "$(dirname "$0")/.."
+# shellcheck source=scripts/qbt-version.sh
+. scripts/qbt-version.sh
 
 echo "==> building"
 make build-arm64
@@ -81,6 +86,44 @@ echo "==> checking $NAS_DIR on $NAS_HOST"
 if ! remote test -d "$NAS_DIR" -a -w "$NAS_DIR"; then
 	echo "deploy: $NAS_DIR does not exist on $NAS_HOST or $NAS_USER cannot write it; see deploy/synology/README.md" >&2
 	exit 1
+fi
+
+# qBittorrent first: if it cannot be downloaded or does not run on the NAS,
+# nothing has changed yet.
+qbt_note=
+# shellcheck disable=SC2016 # $1 is for the remote sh
+qbt_there="$(remote sh -c '[ ! -f "$1" ] || sha256sum <"$1"' sh "$NAS_DIR/qbittorrent-nox")"
+if [ "${qbt_there%% *}" = "$QBT_SHA256_ARM64" ]; then
+	echo "==> qbittorrent-nox $QBT_VERSION is already there"
+else
+	qbt_file="dist/qbittorrent-nox-$QBT_RELEASE-arm64"
+	qbt_ok() { echo "$QBT_SHA256_ARM64  $1" | sha256sum --check --status 2>/dev/null; }
+	if ! qbt_ok "$qbt_file"; then
+		echo "==> downloading qbittorrent-nox $QBT_VERSION"
+		curl -fSL --proto '=https' --retry 3 -o "$qbt_file.part" \
+			"https://github.com/userdocs/qbittorrent-nox-static/releases/download/$QBT_RELEASE/aarch64-qbittorrent-nox"
+		if ! qbt_ok "$qbt_file.part"; then
+			rm -f "$qbt_file.part"
+			echo "deploy: the checksum of the downloaded qbittorrent-nox is not the one in scripts/qbt-version.sh; nothing was changed on $NAS_HOST" >&2
+			exit 1
+		fi
+		mv -f "$qbt_file.part" "$qbt_file"
+	fi
+	echo "==> uploading qbittorrent-nox"
+	# shellcheck disable=SC2016 # $1 is for the remote sh
+	remote sh -c 'cat > "$1.new" && chmod 755 "$1.new"' sh "$NAS_DIR/qbittorrent-nox" <"$qbt_file"
+	# shellcheck disable=SC2016 # the script runs in the remote sh
+	if ! remote sh -c '
+		"$1.new" --version && mv -f "$1.new" "$1" && exit
+		rm -f "$1.new"
+		exit 1
+	' sh "$NAS_DIR/qbittorrent-nox"; then
+		echo "deploy: the new qbittorrent-nox does not run on $NAS_HOST; nothing was changed there" >&2
+		exit 1
+	fi
+	if remote test -e "$NAS_UNITS/pkg-vela-qbt.service"; then
+		qbt_note="==> qBittorrent runs the old version until: sudo systemctl restart pkg-vela-qbt (it restarts vela too)"
+	fi
 fi
 
 for bin in "${BINARIES[@]}"; do
@@ -136,3 +179,4 @@ else
 fi
 
 echo "==> done: ${BINARIES[*]} and deploy/ in $NAS_HOST:$NAS_DIR"
+[ -z "$qbt_note" ] || echo "$qbt_note"

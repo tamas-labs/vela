@@ -41,6 +41,8 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every PR and o
 
 `deploy/synology/install.sh` runs on the NAS too: it installs vela as a systemd service, [pkg-vela.service](deploy/synology/pkg-vela.service), that starts at boot and after a crash (`sudo sh /volume1/apps/vela/deploy/install.sh`). Its test, `bash scripts/install_test.sh`, runs without a NAS.
 
+`deploy/synology/install-qbt.sh` installs qBittorrent there as a service of its own, [pkg-vela-qbt.service](deploy/synology/pkg-vela-qbt.service), with a random password (`sudo sh /volume1/apps/vela/deploy/install-qbt.sh`); vela does not use it yet. `deploy.sh` uploads the static binary of [userdocs/qbittorrent-nox-static](https://github.com/userdocs/qbittorrent-nox-static), pinned with its checksum in [scripts/qbt-version.sh](scripts/qbt-version.sh). Its test, `bash scripts/install_qbt_test.sh`, runs without a NAS.
+
 `scripts/logs.sh` follows the log file of the daemon on the NAS over SSH (`NAS_HOST=nas.local NAS_USER=admin scripts/logs.sh`). Its test, `bash scripts/logs_test.sh`, runs without a NAS.
 
 `scripts/smoke.sh` runs the whole API against a running daemon, from health to removing a test torrent with its files (`VELA_URL=http://nas.local:8090 VELA_API_KEY=... scripts/smoke.sh`; needs curl and jq). It adds a small legal torrent to `Teszt/Smoke`, and removes it even if a step fails. Its test, `bash scripts/smoke_test.sh`, runs without a daemon.

@@ -72,6 +72,9 @@ jobs:
       - name: install.sh test
         run: bash scripts/install_test.sh
 
+      - name: install-qbt.sh test
+        run: bash scripts/install_qbt_test.sh
+
       - name: logs.sh test
         run: bash scripts/logs_test.sh
 

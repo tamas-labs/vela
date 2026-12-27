@@ -19,6 +19,15 @@ fail() {
 # writes its dist/ there.
 mkdir -p "$work/tree/scripts" "$work/tree/deploy" "$work/bin" "$work/nas/apps/vela with space"
 cp "$repo/scripts/deploy.sh" "$repo/scripts/nas-check.sh" "$work/tree/scripts/"
+# pin_qbt pins a fake qbittorrent-nox: its version, then what --version prints
+# and its exit code. Fake curl downloads it from $QBT_DOWNLOAD.
+export QBT_DOWNLOAD="$work/qbittorrent-nox"
+pin_qbt() {
+	printf '#!/bin/sh\n# %s\necho "qBittorrent v%s"\nexit %s\n' "$1" "$1" "${2:-0}" >"$QBT_DOWNLOAD"
+	printf 'QBT_VERSION=%s\nQBT_RELEASE=release-%s\nQBT_SHA256_ARM64=%s\n' "$1" "$1" \
+		"$(sha256sum <"$QBT_DOWNLOAD" | cut -d' ' -f1)" >"$work/tree/scripts/qbt-version.sh"
+}
+pin_qbt 1.0
 cp -R "$repo/deploy/synology" "$work/tree/deploy/"
 nas_dir="$work/nas/apps/vela with space"
 
@@ -109,6 +118,14 @@ esac
 EOF
 cat >"$work/bin/curl" <<'EOF'
 #!/bin/sh
+for url; do :; done
+case "$url" in
+https://github.com/userdocs/qbittorrent-nox-static/releases/download/*/aarch64-qbittorrent-nox)
+	echo "$url" >>"$DOWNLOADS"
+	while [ "$1" != -o ]; do shift; done
+	exec cp "$QBT_DOWNLOAD" "$2"
+	;;
+esac
 version="$(cat "$RUNNING" 2>/dev/null)" || exit 7
 echo "{\"status\":\"ok\",\"uptimeSeconds\":1,\"version\":\"$version\"}"
 EOF
@@ -123,6 +140,8 @@ printf '#!/bin/sh\nexec /bin/sleep 0.05\n' >"$work/bin/sleep"
 chmod +x "$work/bin/"*
 
 export PATH="$work/bin:$PATH" SSH_LOG="$work/ssh.log" CALLS="$work/calls" CLOCK="$work/clock" RUNNING="$work/running"
+export DOWNLOADS="$work/downloads"
+: >"$DOWNLOADS"
 export NAS_UNITS="$work/nas/units" NAS_PROC="$work/nas/proc" NAS_WAIT=3
 mkdir -p "$NAS_UNITS" "$NAS_PROC"
 deploy() {
@@ -150,7 +169,7 @@ grep -q "deploy/install.sh" <<<"$out" || fail "first run does not mention instal
 
 # The files of deploy/ are copied too, not writable by other users.
 for file in scripts/nas-check.sh \
-	deploy/synology/{config.example.yaml,common.sh,install.sh,update.sh,pkg-vela.service,pkg-vela-qbittorrent.conf}; do
+	deploy/synology/{config.example.yaml,common.sh,install.sh,install-qbt.sh,update.sh,pkg-vela.service,pkg-vela-qbittorrent.conf,pkg-vela-qbt.service}; do
 	copy="$nas_dir/deploy/${file##*/}"
 	cmp -s "$repo/$file" "$copy" || fail "$file is not copied to deploy/"
 	mode="$(stat -c %a "$copy")"
@@ -332,5 +351,51 @@ if out="$(NAS_HOST=nas NAS_USER=admin NAS_DIR="$work/nas/missing" "$work/tree/sc
 fi
 grep -q "deploy/synology/README.md" <<<"$out" || fail "no README pointer: $out"
 [ ! -e "$work/nas/missing" ] || fail "the missing directory was created"
+
+# 15. qbittorrent-nox: the first run above downloaded and installed the pinned
+# version, and the later ones left it alone.
+qbt="$nas_dir/qbittorrent-nox"
+downloads() { wc -l <"$DOWNLOADS"; }
+[ "$(cat "$DOWNLOADS")" = https://github.com/userdocs/qbittorrent-nox-static/releases/download/release-1.0/aarch64-qbittorrent-nox ] ||
+	fail "qbittorrent-nox was not downloaded exactly once: $(cat "$DOWNLOADS")"
+[ "$("$qbt")" = "qBittorrent v1.0" ] || fail "qbittorrent-nox is not installed"
+[ "$(stat -c %a "$qbt")" = 755 ] || fail "qbittorrent-nox has mode $(stat -c %a "$qbt"), want 755"
+
+# Missing on the NAS only, it is uploaded without another download.
+rm "$qbt"
+out="$(BUILD_ID=20 deploy 2>&1)" || fail "qbittorrent-nox missing: $out"
+[ -x "$qbt" ] || fail "a missing qbittorrent-nox was not uploaded"
+[ "$(downloads)" = 1 ] || fail "qbittorrent-nox was downloaded again"
+if grep -q "pkg-vela-qbt" <<<"$out"; then fail "a restart of a service that is not there: $out"; fi
+
+# A new pinned version replaces it; a running service must be restarted.
+touch "$NAS_UNITS/pkg-vela-qbt.service"
+pin_qbt 1.1
+out="$(BUILD_ID=21 deploy 2>&1)" || fail "new qbittorrent-nox: $out"
+[ "$("$qbt")" = "qBittorrent v1.1" ] || fail "the new qbittorrent-nox is not installed"
+grep -q "restart pkg-vela-qbt" <<<"$out" || fail "no word of the restart: $out"
+runs "new qbittorrent-nox" fake-21
+
+# A download with another checksum, or a binary that does not run on the NAS,
+# stops the deploy before it changes anything.
+pin_qbt 1.2
+echo "# not what was pinned" >>"$QBT_DOWNLOAD"
+BUILD_ID=22 failed_deploy "wrong checksum" 1
+grep -q "checksum" <<<"$out" || fail "wrong checksum: $out"
+[ -z "$(find "$work/tree/dist" -name '*1.2*')" ] || fail "wrong checksum: the file was kept"
+pin_qbt 1.3 126
+BUILD_ID=22 failed_deploy "qbittorrent-nox does not run" 1
+grep -q "qbittorrent-nox does not run" <<<"$out" || fail "qbittorrent-nox does not run: $out"
+[ "$("$qbt")" = "qBittorrent v1.1" ] || fail "the old qbittorrent-nox was not kept"
+[ -z "$(find "$nas_dir" -name '*.new')" ] || fail "qbittorrent-nox: a .new file left behind"
+runs "bad qbittorrent-nox" fake-21
+
+# The real pin is complete.
+(
+	. "$repo/scripts/qbt-version.sh"
+	[[ "$QBT_VERSION" =~ ^5\.[0-9]+\.[0-9]+$ ]] || fail "QBT_VERSION $QBT_VERSION is not a stable version"
+	[[ "$QBT_RELEASE" == "release-${QBT_VERSION}_v"* ]] || fail "QBT_RELEASE $QBT_RELEASE is not of $QBT_VERSION"
+	[[ "$QBT_SHA256_ARM64" =~ ^[0-9a-f]{64}$ ]] || fail "QBT_SHA256_ARM64 is not a checksum"
+)
 
 echo "PASS: deploy.sh and update.sh"

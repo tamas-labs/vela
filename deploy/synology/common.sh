@@ -1,5 +1,5 @@
-# Shared by install.sh and update.sh, which read it from their own directory.
-# deploy.sh copies all three to the NAS.
+# Shared by install.sh, install-qbt.sh and update.sh, which read it from their
+# own directory. deploy.sh copies them all to the NAS.
 #
 # Environment, for the tests; the unit has the default paths in it:
 #   NAS_DIR    install directory (default /volume1/apps/vela)
@@ -17,6 +17,15 @@ config="$dir/config.yaml"
 die() {
 	echo "$(basename "$0" .sh): $*" >&2
 	exit 1
+}
+
+# put installs a file under its final name only once it is complete, readable
+# by everyone and writable by root only.
+put() {
+	cp "$1" "$2.new"
+	chown root:root "$2.new"
+	chmod 644 "$2.new"
+	mv -f "$2.new" "$2"
 }
 
 # config_value prints a top-level value of config.yaml, or the default if it
