@@ -136,10 +136,17 @@ fresh
 passes "our programs hold the ports" FAKE_SOCKETS="\
 tcp6       0      0 :::8090                 :::*                    LISTEN      12/vela
 tcp        0      0 0.0.0.0:51413           0.0.0.0:*               LISTEN      12345/qbittorrent-n
-udp        0      0 0.0.0.0:51413           0.0.0.0:*                           12345/qbittorrent-n"
+udp        0      0 0.0.0.0:51413           0.0.0.0:*                           12345/qbittorrent-n
+tcp        0      0 127.0.0.1:8081          0.0.0.0:*               LISTEN      12345/qbittorrent-n"
 grep -q '^ok    port 8090/tcp is held by vela' <<<"$out" || die "vela not named: $out"
 fails "port 51413/udp is held by transmissiond" \
 	FAKE_SOCKETS="udp        0      0 0.0.0.0:51413           0.0.0.0:*                           77/transmissiond"
+fails "port 8081/tcp is open to the network" \
+	FAKE_SOCKETS="tcp        0      0 0.0.0.0:8081            0.0.0.0:*               LISTEN      12345/qbittorrent-n"
+fails "port 8081/tcp is open to the network" \
+	FAKE_SOCKETS="tcp6       0      0 :::8081                 :::*                    LISTEN      12345/qbittorrent-n"
+fails "port 8081/tcp is held by nginx" \
+	FAKE_SOCKETS="tcp        0      0 127.0.0.1:8081          0.0.0.0:*               LISTEN      5/nginx"
 passes "a port that only ends the same" \
 	FAKE_SOCKETS="tcp        0      0 0.0.0.0:18090           0.0.0.0:*               LISTEN      5/other"
 

@@ -1,0 +1,27 @@
+# The systemd unit of qBittorrent on the NAS, the torrent engine that vela
+# controls over its WebAPI; install-qbt.sh installs it. The settings are those
+# of pkg-vela.service where nothing else is said; see there.
+
+[Unit]
+Description=qBittorrent for vela
+After=network-online.target syno-volume.target syno-share.target
+Wants=network-online.target
+RequiresMountsFor=/volume1
+
+[Service]
+Type=simple
+User=vela
+WorkingDirectory=/volume1/apps/vela
+# The WebUI listens on 127.0.0.1 only: that is in the configuration that
+# install-qbt.sh writes before the first start.
+ExecStart=/volume1/apps/vela/qbittorrent-nox --profile=/volume1/apps/vela/data/qbittorrent --webui-port=8081 --confirm-legal-notice
+Restart=on-failure
+RestartSec=5
+StartLimitInterval=0
+KillSignal=SIGTERM
+# It saves the resume data of every torrent as it stops.
+TimeoutStopSec=30
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

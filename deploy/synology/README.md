@@ -1,6 +1,6 @@
 # Running vela on the Synology NAS
 
-Manual steps for the DS218play (DSM 7.4). They put the binaries on the NAS, try them by hand (sections 5–9), then install vela as a service that starts at boot (section 12) and set up the network (section 14).
+Manual steps for the DS218play (DSM 7.4). They put the binaries on the NAS, try them by hand (sections 5–9), then install vela as a service that starts at boot (section 12) and set up the network (section 14). Section 15 adds qBittorrent, the second torrent engine.
 
 The layout on the NAS:
 
@@ -9,9 +9,11 @@ The layout on the NAS:
 ├── vela                   # the daemon
 ├── vela.prev              # the version before the last update
 ├── vela-dev               # the developer CLI (engine without the API)
+├── qbittorrent-nox        # qBittorrent without a window, see section 15
+├── qbittorrent.password   # the password of its WebUI, only your admin user can read it
 ├── config.yaml            # vela reads it but cannot change it, other users cannot read it
 ├── deploy/                # copied by deploy.sh: the scripts, the systemd unit, config.example.yaml
-├── data/                  # owned by vela: the database, its backups, piece completion
+├── data/                  # owned by vela: the database, its backups, piece completion, qbittorrent/
 └── logs/                  # owned by vela: the log files
 /volume1/downloads/        # the "downloads" shared folder, the download root
 ```
@@ -70,8 +72,9 @@ NAS_HOST=nas.local NAS_USER=admin scripts/deploy.sh
 The script:
 
 - builds `dist/vela-linux-arm64` and `dist/vela-dev-linux-arm64`;
+- if the NAS does not have the qBittorrent version of `scripts/qbt-version.sh` yet, downloads it (71 MB), checks its checksum, uploads it, and stops if it does not run there;
 - uploads them to `/volume1/apps/vela`, and prints the NAS's architecture and the version of the new `vela`; if that does not run there, it stops;
-- copies `nas-check.sh`, `install.sh`, `update.sh`, the systemd unit and `config.example.yaml` to `/volume1/apps/vela/deploy`; it never touches `config.yaml` or the installed unit;
+- copies `nas-check.sh`, `install.sh`, `install-qbt.sh`, `update.sh`, the systemd units and `config.example.yaml` to `/volume1/apps/vela/deploy`; it never touches `config.yaml` or the installed units;
 - puts the new `vela` and `vela-dev` in place. With the service of section 12, it also restarts vela, and goes back to the old version if the new one does not start: see section 13.
 
 `NAS_PORT` (default 22) and `NAS_DIR` (default `/volume1/apps/vela`) change the target.
@@ -216,7 +219,7 @@ sudo sh deploy/nas-check.sh; echo "exit code: $?"   # no FAIL line, 0
 - that `vela` exists and is not an administrator;
 - that `vela` can write `downloads`, `data/` and `logs/`, but not the install directory, the binaries, `deploy/`, `config.yaml` and the systemd units;
 - that no other user can read `config.yaml`;
-- that the ports 8090 and 51413 are free, or held by `vela` or `qbittorrent-nox`.
+- that the ports 8090, 51413 and 8081 are free, or held by `vela` or `qbittorrent-nox`, and that 8081 is not open to the network.
 
 It looks at `/volume1/downloads`. With another `DownloadDir`, name it: `sudo env NAS_DOWNLOADS=/volume1/<folder> sh deploy/nas-check.sh`.
 
@@ -487,3 +490,97 @@ sudo netstat -tn | awk '$4 ~ /:51413$/ && $6 == "ESTABLISHED"' | wc -l   # at le
 ```
 
 These are the connections that peers opened: vela itself does not connect out from this port. 0 may only mean that nobody looked for the torrent yet, so try again later. Without the `wc`, the output has the addresses of the peers: do not share it.
+
+## 15. qBittorrent
+
+qBittorrent is to be the torrent engine of vela on the NAS, as nCore accepts only the clients on its list. It runs as a service of its own, `pkg-vela-qbt`, and vela will control it over its WebAPI. **vela does not use it yet**: until it can, qBittorrent only runs next to it, without torrents.
+
+After a deploy, on the NAS:
+
+```sh
+sudo sh /volume1/apps/vela/deploy/install-qbt.sh
+```
+
+The script:
+
+- writes the first configuration, in `data/qbittorrent`: the WebUI listens on `127.0.0.1` only, and qBittorrent opens no port on the router (UPnP);
+- installs, enables and starts the service;
+- replaces the temporary password that qBittorrent makes up at its first start with a random one, and saves it in `/volume1/apps/vela/qbittorrent.password`. It does not print it. The user name is `admin`. vela will need both; do not share the file.
+
+It can be run again at any time: it restarts qBittorrent, and keeps a password that works. Then run `install.sh` again: it makes vela start after qBittorrent and stop before it.
+
+```sh
+sudo sh /volume1/apps/vela/deploy/install.sh
+systemctl show -p Requires -p After pkg-vela | grep -o pkg-vela-qbt.service   # twice
+```
+
+From then on vela needs `pkg-vela-qbt`: stopping or restarting it stops or restarts vela too.
+
+### Checking it
+
+On the NAS:
+
+```sh
+systemctl is-active pkg-vela-qbt                         # active
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8081/api/v2/app/version   # 403: it wants a login
+sudo sh /volume1/apps/vela/deploy/nas-check.sh           # no FAIL line
+```
+
+With a login:
+
+```sh
+cd /volume1/apps/vela
+jar="$(mktemp)"
+sudo cat qbittorrent.password | tr -d '\n' | curl -s -c "$jar" --data-urlencode username=admin --data-urlencode password@- http://127.0.0.1:8081/api/v2/auth/login
+curl -s -b "$jar" http://127.0.0.1:8081/api/v2/app/version; echo   # v5.3.2
+rm "$jar"
+```
+
+On the development machine it must not answer:
+
+```sh
+curl -m 5 http://nas.local:8081/      # connection refused, or a timeout
+```
+
+### Its idle memory
+
+A few minutes after its start, without torrents:
+
+```sh
+grep -E '^(VmRSS|VmHWM)' "/proc/$(pidof qbittorrent-nox)/status"   # now / peak, in kB
+```
+
+Record the two values in `docs/2b. fázis – qBittorrent motor.md`, in section 2b.1.
+
+### A new version
+
+Change `scripts/qbt-version.sh`; the next deploy uploads it. The running qBittorrent stays the old one until a restart, which restarts vela too:
+
+```sh
+sudo systemctl restart pkg-vela-qbt
+```
+
+### A lost password
+
+If `install-qbt.sh` says that qBittorrent has a password that is not in the file, take it out of the configuration, and the script sets a new one:
+
+```sh
+sudo systemctl stop pkg-vela-qbt       # stops vela too
+sudo sed -i '/Password_PBKDF2=/d' /volume1/apps/vela/data/qbittorrent/qBittorrent/config/qBittorrent.conf
+sudo chown vela /volume1/apps/vela/data/qbittorrent/qBittorrent/config/qBittorrent.conf
+sudo sh /volume1/apps/vela/deploy/install-qbt.sh
+sudo systemctl start pkg-vela
+```
+
+### Removing it
+
+vela must not need it any more, so its drop-in goes too. The downloads stay.
+
+```sh
+sudo systemctl stop pkg-vela-qbt
+sudo systemctl disable pkg-vela-qbt
+sudo rm /usr/local/lib/systemd/system/pkg-vela-qbt.service
+sudo sh /volume1/apps/vela/deploy/install.sh      # without the unit it removes the drop-in, and starts vela
+```
+
+`data/qbittorrent` and `qbittorrent.password` can then be deleted. The next deploy uploads the binary again.

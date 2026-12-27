@@ -17,15 +17,6 @@ here="$(dirname "$0")"
 . "$here/common.sh"
 wait="${NAS_WAIT:-60}"
 
-# put installs a file under its final name only once it is complete, readable
-# by everyone and writable by root only.
-put() {
-	cp "$1" "$2.new"
-	chown root:root "$2.new"
-	chmod 644 "$2.new"
-	mv -f "$2.new" "$2"
-}
-
 [ "$(id -u)" = 0 ] || die "run it with sudo: sudo sh $0"
 for file in "$here/$service" "$here/pkg-vela-qbittorrent.conf"; do
 	[ -f "$file" ] || die "$file is missing; run scripts/deploy.sh on the development machine first"

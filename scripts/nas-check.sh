@@ -23,6 +23,7 @@ etc="${NAS_ETC:-/etc}"
 user=vela
 api_port=8090
 peer_port=51413
+qbt_port=8081
 failures=0
 
 ok() { echo "ok    $*"; }
@@ -178,6 +179,12 @@ if sockets="$(netstat -tulpn 2>/dev/null)"; then
 	port tcp "$api_port"
 	port tcp "$peer_port"
 	port udp "$peer_port"
+	port tcp "$qbt_port"
+	if printf '%s\n' "$sockets" | awk -v port="$qbt_port" '
+		index($1, "tcp") == 1 && $4 ~ (":" port "$") && $4 != "127.0.0.1:" port { found = 1 }
+		END { exit !found }'; then
+		fail "port $qbt_port/tcp is open to the network; the WebUI of qBittorrent must listen on 127.0.0.1 only"
+	fi
 else
 	warn "netstat does not work, the ports are not checked"
 fi
