@@ -187,10 +187,17 @@ func TestVerifyAgain(t *testing.T) {
 			t.Fatalf("Verify() error = %v", err)
 		}
 	}
-	waitChecked(t, e, hash, time.Now().Add(downloadTimeout))
+	deadline := time.Now().Add(downloadTimeout)
+	waitChecked(t, e, hash, deadline)
+	checks := func() int { return strings.Count(logs.String(), "torrent data checked") }
+	// A check is logged only after the state has changed, so the line of the
+	// last one may still be on its way.
+	for checks() < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
 	// The first call starts a check; the two during it ask for one more,
 	// unless the first check has already ended, which starts a new one.
-	if n := strings.Count(logs.String(), "torrent data checked"); n < 2 || n > 3 {
+	if n := checks(); n < 2 || n > 3 {
 		t.Errorf("checks done = %d, want 2 or 3; logs:\n%s", n, logs.String())
 	}
 }
