@@ -60,7 +60,7 @@ new_nas() {
 	cp "$repo"/deploy/synology/{common.sh,install.sh,pkg-vela.service,pkg-vela-qbittorrent.conf} "$dir/deploy/"
 	printf '#!/bin/sh\n' >"$dir/vela"
 	chmod +x "$dir/vela"
-	cp "$repo/config.example.yaml" "$dir/config.yaml"
+	cp "$repo/deploy/synology/config.example.yaml" "$dir/config.yaml"
 	echo systemd >"$nas/proc/1/comm"
 	: >"$CALLS"
 }

@@ -37,7 +37,7 @@ BINARIES=(vela vela-dev)
 # Copied to $NAS_DIR/deploy under their own names.
 FILES=(
 	scripts/nas-check.sh
-	config.example.yaml
+	deploy/synology/config.example.yaml
 	deploy/synology/common.sh
 	deploy/synology/install.sh
 	deploy/synology/update.sh

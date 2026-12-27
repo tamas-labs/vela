@@ -1,0 +1,129 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/tamas-labs/vela/main/config.schema.json
+#
+# Configuration of vela on the NAS. deploy.sh copies this file to
+# /volume1/apps/vela/deploy; config.yaml is made from it once, see section 10
+# of deploy/synology/README.md. After a change: sudo systemctl restart pkg-vela
+#
+# It is config.example.yaml of the repository, but logs to a file, as JSON.
+# Every field is optional and has the value of the NAS here. A VELA_
+# environment variable overrides the matching field of this file.
+#
+# Keep passwords and keys out of the copy in the repository: it is public.
+
+# host:port of the REST API. Env: VELA_LISTEN_ADDR
+ListenAddr: ":8090"
+
+# Key of the API, sent in the X-API-Key header; at least 16 visible ASCII
+# characters. Empty: the daemon generates one at the first start and keeps it
+# in its database (vela apikey show prints it, vela apikey rotate replaces it).
+# Env: VELA_API_KEY
+APIKey: ""
+
+# The daemon's own state. Created if missing. Env: VELA_DATA_DIR
+DataDir: /volume1/apps/vela/data
+
+# Root directory of the downloads. Must exist (on the NAS: a shared folder);
+# the daemon does not create it. Env: VELA_DOWNLOAD_DIR
+DownloadDir: /volume1/downloads
+
+# debug, info, warn or error. Env: VELA_LOG_LEVEL
+LogLevel: info
+
+# text or json. Env: VELA_LOG_FORMAT
+LogFormat: json
+
+# File the daemon logs to, e.g. /volume1/apps/vela/logs/vela.log; its directory
+# must exist. At 10 MB a new file is started, and the last 5 are kept,
+# compressed (vela.log.1.gz is the newest). Empty: the log goes to stderr.
+# Env: VELA_LOG_FILE
+LogFile: /volume1/apps/vela/logs/vela.log
+
+# TCP and UDP port of the BitTorrent protocol; forward it on the router.
+# Env: VELA_PEER_PORT
+PeerPort: 51413
+
+# Most peer connections per torrent; each costs memory.
+# Env: VELA_MAX_CONNS_PER_TORRENT
+MaxConnsPerTorrent: 25
+
+# Find peers through the DHT as well as trackers. Env: VELA_DHT
+DHT: true
+
+# How many torrents download at once, 1 to 20; the rest wait in a queue.
+# Seeding torrents do not count. A limit changed at run time through the API
+# (PATCH /api/v1/settings) is saved in the database and overrides this one.
+# Env: VELA_MAX_ACTIVE_DOWNLOADS
+MaxActiveDownloads: 3
+
+# The download and upload rates of all torrents together, in bytes per
+# second, e.g. 1048576 for 1 MiB/s; 0 is no limit. Limits changed at run
+# time through the API (PATCH /api/v1/settings) are saved in the database
+# and override these. Env: VELA_DOWNLOAD_RATE_LIMIT, VELA_UPLOAD_RATE_LIMIT
+DownloadRateLimit: 0
+UploadRateLimit: 0
+
+# Alternative rate limits, e.g. lower ones in the evening: on the days Days,
+# from From up to To (hh:mm, 24-hour clock), DownloadRateLimit and
+# UploadRateLimit below apply in place of the ones above. A window past
+# midnight (From after To) belongs to the day it starts on; From equal to To
+# is the whole day. Values changed at run time through the API (PATCH
+# /api/v1/settings) are saved in the database and override these.
+# Env: VELA_ALT_SPEED_ENABLED, VELA_ALT_SPEED_DOWNLOAD_RATE_LIMIT,
+# VELA_ALT_SPEED_UPLOAD_RATE_LIMIT, VELA_ALT_SPEED_DAYS (separated by commas,
+# e.g. mon,tue,wed), VELA_ALT_SPEED_FROM, VELA_ALT_SPEED_TO
+AltSpeed:
+  Enabled: false
+  DownloadRateLimit: 0
+  UploadRateLimit: 0
+  Days: [mon, tue, wed, thu, fri]
+  From: "08:00"
+  To: "23:00"
+
+# The time zone of the clock of AltSpeed. Env: VELA_TIME_ZONE
+TimeZone: Europe/Budapest
+
+# Seed limits: a seeding torrent is paused once it has uploaded
+# SeedRatioLimit times its size (0 is no limit, otherwise at least 0.1, e.g.
+# 2), or SeedTimeLimitMinutes minutes after its download completed (0 is no
+# limit, e.g. 10080 for a week). A torrent resumed by hand after a seed limit
+# paused it seeds without a limit from then on. Limits changed at run time
+# through the API (PATCH /api/v1/settings) are saved in the database and
+# override these. Env: VELA_SEED_RATIO_LIMIT, VELA_SEED_TIME_LIMIT_MINUTES
+SeedRatioLimit: 0
+SeedTimeLimitMinutes: 0
+
+# Watch folder: a .torrent file copied anywhere under DownloadDir, e.g. over
+# SMB, is added, and the torrent is saved in the folder of the file. Each file
+# is processed once; the same torrent under another name is not added again.
+# RescanIntervalHours (0 to 168, 0 is never) looks through the whole download
+# root for the files the watching missed; it is always looked through when the
+# watch folder starts. ProcessedAction: keep leaves a processed file as it is,
+# rename renames it to .torrent.added (.torrent.failed if it is not valid).
+# Values changed at run time through the API (PATCH /api/v1/settings) are saved
+# in the database and override these. Env: VELA_WATCH_FOLDER_ENABLED,
+# VELA_WATCH_FOLDER_RESCAN_INTERVAL_HOURS, VELA_WATCH_FOLDER_PROCESSED_ACTION
+WatchFolder:
+  Enabled: false
+  RescanIntervalHours: 0
+  ProcessedAction: keep
+
+# Download the missing files of a completed torrent again on its own: the
+# selected files of the completed torrents are checked at startup and every
+# hour, without reading them. If the download root is missing, or files are
+# missing from more than half of at least 3 torrents, nothing is downloaded
+# again and a warning is logged: the volume is probably not mounted. Off, a
+# completed torrent whose files are gone stays in error until
+# POST /api/v1/torrents/{id}/redownload. A value changed at run time through
+# the API (PATCH /api/v1/settings) is saved in the database and overrides this.
+# Env: VELA_AUTO_REDOWNLOAD_MISSING
+AutoRedownloadMissing: false
+
+# The free space guard, in bytes (default 5 GiB); 0 is off. The free space of
+# the volume of DownloadDir is read every 30 seconds. Below this, the downloads
+# are paused (pauseReason lowDiskSpace), also after a restart, and the queue
+# starts none; seeding goes on. Once the free space is more than 1 GiB over
+# this, the paused downloads go on through the queue; one paused by the user
+# stays paused. Works only on Linux. A value changed at run time through the
+# API (PATCH /api/v1/settings) is saved in the database and overrides this.
+# Env: VELA_MIN_FREE_SPACE_BYTES
+MinFreeSpaceBytes: 5368709120

@@ -1,6 +1,6 @@
 # Running vela on the Synology NAS
 
-Manual steps for the DS218play (DSM 7.4). They put the binaries on the NAS, try them by hand (sections 5–9), then install vela as a service that starts at boot (section 12).
+Manual steps for the DS218play (DSM 7.4). They put the binaries on the NAS, try them by hand (sections 5–9), then install vela as a service that starts at boot (section 12) and set up the network (section 14).
 
 The layout on the NAS:
 
@@ -179,7 +179,7 @@ It adds a small legal torrent (Sintel, 129 MB, with a web seed) to `Teszt/Smoke`
 
 ### From outside
 
-The router forwards only the peer port, 51413. On a phone on mobile data (Wi-Fi off), open `http://<the public address of the router>:8090/api/v1/health`: it must not load. The public address is on the router's status page or at a "what is my IP" site.
+The API must not be reachable from the internet; section 14 has the check.
 
 ### Memory under load
 
@@ -218,6 +218,8 @@ sudo sh deploy/nas-check.sh; echo "exit code: $?"   # no FAIL line, 0
 - that no other user can read `config.yaml`;
 - that the ports 8090 and 51413 are free, or held by `vela` or `qbittorrent-nox`.
 
+It looks at `/volume1/downloads`. With another `DownloadDir`, name it: `sudo env NAS_DOWNLOADS=/volume1/<folder> sh deploy/nas-check.sh`.
+
 A `FAIL` line says what is wrong. Run the script again after editing `config.yaml`: some editors replace the file, and its owner and mode with it.
 
 ### Files over SMB
@@ -242,7 +244,7 @@ If a step is denied, `synoacltool -get /volume1/downloads/Teszt/Jog` shows the p
 
 ## 11. The log file
 
-In `/volume1/apps/vela/config.yaml`:
+In `/volume1/apps/vela/config.yaml`, as in the example of `deploy/`:
 
 ```yaml
 LogFile: /volume1/apps/vela/logs/vela.log
@@ -391,3 +393,97 @@ sudo systemctl start pkg-vela
 ```
 
 When everything works, delete `vela.bad` and `data/vela.db.bad`.
+
+## 14. The network
+
+Peers reach vela from the internet on port 51413. The API, on port 8090, is only for the local network and a VPN: it has no HTTPS. `<NAS IP>` below stands for the address of the NAS on the local network, `<public IP>` for that of the router on the internet. The latter is on the router's status page or at a "what is my IP" site.
+
+### A fixed address
+
+The port forwarding needs a NAS whose address does not change. On the router, reserve an address for the NAS in the DHCP settings (often "address reservation" or "static lease"), by the MAC address of its network port. In DSM, **Control Panel → Network → Network Interface** shows the MAC address; leave the interface on DHCP. After a restart of the NAS:
+
+```sh
+ip -4 addr          # the reserved address
+```
+
+### Port forwarding
+
+On the router, forward to `<NAS IP>`:
+
+| Port | Protocol | For |
+| --- | --- | --- |
+| 51413 | TCP | connections from peers |
+| 51413 | UDP | the DHT |
+
+Nothing else: not 8090, not 8081 (the WebUI of qBittorrent), and none of the ports of DSM (5000, 5001, 22). vela does not open ports on the router by itself (UPnP, NAT-PMP). If UPnP is on, look at its list on the router: another program may have opened one of these.
+
+### IPv6
+
+```sh
+ip -6 addr show scope global
+```
+
+If this prints an address, the NAS can be reached on it without port forwarding, as there is no NAT for IPv6. Then the IPv6 firewall of the router must block incoming connections to port 8090; most routers block all of them by default. To let peers in over IPv6 too, allow only 51413, TCP and UDP, to the NAS.
+
+### The firewall of DSM
+
+It is optional. If it is on (**Control Panel → Security → Firewall → Edit Rules**), the first rule that matches decides, so the order counts:
+
+| # | Ports | Protocol | Source | Action |
+| --- | --- | --- | --- | --- |
+| 1 | all | all | the subnet of the local network | allow |
+| 2 | 8090 | TCP | the subnet of the VPN, if there is one | allow |
+| 3 | 51413 | TCP and UDP | all | allow |
+| 4 | all | all | all | deny |
+
+Add the first rule first: without it, the last one locks you out of DSM and SSH too. If your computers reach the NAS over IPv6 as well, rule 1 is needed for that range too.
+
+### The configuration
+
+Compare `config.yaml` with the example of the last deploy, and take over what is missing:
+
+```sh
+cd /volume1/apps/vela
+diff config.yaml deploy/config.example.yaml
+```
+
+Not every difference is a mistake: keep the values you set on purpose. Above all, do not change `DownloadDir` only to match the example: vela looks for the files of its torrents under it, and would not find them in the new folder. After an edit:
+
+```sh
+sudo systemctl restart pkg-vela
+curl -s http://127.0.0.1:8090/api/v1/health
+sudo sh deploy/nas-check.sh             # the permissions of config.yaml; see section 10 for another DownloadDir
+```
+
+A setting changed through the API (`PATCH /api/v1/settings`, or the app) is saved in the database and overrides `config.yaml`. On the development machine, with `VELA_API_KEY` set as in section 9, this prints the values in use:
+
+```sh
+curl -s -H @<(printf 'X-API-Key: %s\n' "$VELA_API_KEY") http://nas.local:8090/api/v1/settings | jq
+```
+
+To change one that was saved there, use the API again, not `config.yaml`:
+
+```sh
+curl -s -X PATCH -H @<(printf 'X-API-Key: %s\n' "$VELA_API_KEY") -H 'Content-Type: application/json' \
+	-d '{"maxActiveDownloads": 3}' http://nas.local:8090/api/v1/settings | jq
+```
+
+### The check from outside
+
+While vela runs, on a phone on mobile data, with Wi-Fi and VPN off:
+
+- `http://<public IP>:8090/api/v1/health` must not load;
+- if the NAS has a global IPv6 address, `http://[<IPv6 address>]:8090/api/v1/health` must not load either. This proves something only if the phone has IPv6 too, which a "what is my IP" site shows;
+- a port checker site says that 51413 (TCP) is open on `<public IP>`. UDP cannot be checked this way.
+
+If 51413 is closed although vela runs and the port is forwarded, compare the address on the router's status page with the one a "what is my IP" site shows. If they differ, the provider puts the router behind a NAT of its own (CGNAT), and only the provider can give it a public address.
+
+### Incoming peers
+
+While a popular legal torrent is seeding, such as a Debian image, on the NAS after a few minutes:
+
+```sh
+sudo netstat -tn | awk '$4 ~ /:51413$/ && $6 == "ESTABLISHED"' | wc -l   # at least 1
+```
+
+These are the connections that peers opened: vela itself does not connect out from this port. 0 may only mean that nobody looked for the torrent yet, so try again later. Without the `wc`, the output has the addresses of the peers: do not share it.

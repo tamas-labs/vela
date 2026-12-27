@@ -19,7 +19,6 @@ fail() {
 # writes its dist/ there.
 mkdir -p "$work/tree/scripts" "$work/tree/deploy" "$work/bin" "$work/nas/apps/vela with space"
 cp "$repo/scripts/deploy.sh" "$repo/scripts/nas-check.sh" "$work/tree/scripts/"
-cp "$repo/config.example.yaml" "$work/tree/"
 cp -R "$repo/deploy/synology" "$work/tree/deploy/"
 nas_dir="$work/nas/apps/vela with space"
 
@@ -150,8 +149,8 @@ grep -q "deploy/install.sh" <<<"$out" || fail "first run does not mention instal
 [ "$("$nas_dir/vela-dev")" = "vela-dev fake-1" ] || fail "vela-dev has the wrong content"
 
 # The files of deploy/ are copied too, not writable by other users.
-for file in scripts/nas-check.sh config.example.yaml \
-	deploy/synology/{common.sh,install.sh,update.sh,pkg-vela.service,pkg-vela-qbittorrent.conf}; do
+for file in scripts/nas-check.sh \
+	deploy/synology/{config.example.yaml,common.sh,install.sh,update.sh,pkg-vela.service,pkg-vela-qbittorrent.conf}; do
 	copy="$nas_dir/deploy/${file##*/}"
 	cmp -s "$repo/$file" "$copy" || fail "$file is not copied to deploy/"
 	mode="$(stat -c %a "$copy")"
