@@ -12,6 +12,7 @@ Requires Go (the version is pinned in `go.mod`), `make` and git. `make test` use
 make build         # ./vela for this machine
 make build-arm64   # dist/vela-linux-arm64 and dist/vela-dev-linux-arm64, static binaries for the NAS
 make test          # go test -race ./... with the release build tags
+make test-qbt      # the qBittorrent engine against a real qBittorrent, see below
 make lint          # check only
 make fmt           # fix formatting
 make gen           # generate the API code from api/openapi.yaml
@@ -30,6 +31,8 @@ The version comes from `git describe --tags --always --dirty`:
 Binaries are built with `CGO_ENABLED=0`.
 
 The REST API is described in [api/openapi.yaml](api/openapi.yaml) (OpenAPI 3.1). `make gen` generates its Go models, server interface and routing into `internal/api/gen` with [oapi-codegen](https://github.com/oapi-codegen/oapi-codegen); the generated code is committed and never edited by hand. To change the API, edit the spec, run `make gen` and commit both; CI fails if the generated code is not up to date. The tests of the endpoints check every response against the spec (kin-openapi, a test-only dependency).
+
+`scripts/qbt-test.sh make test-qbt` runs the tests of the qBittorrent engine, the contract test of the engines among them, against a real qBittorrent: the script downloads the pinned `qbittorrent-nox` ([scripts/qbt-version.sh](scripts/qbt-version.sh)) once to `dist/`, starts it on `127.0.0.1` with an empty temporary profile, and deletes that at the end. Without a command, the script keeps qBittorrent running until Ctrl+C. `make test` runs the same contract test on a qBittorrent in memory.
 
 `make vuln` runs [govulncheck](https://go.dev/doc/security/vuln/), pinned in [tools/go.mod](tools/go.mod), like oapi-codegen. That is a module of its own, so the tools' dependencies do not change the daemon's. govulncheck needs network access for the vulnerability database. To update a tool: `go -C tools get -tool golang.org/x/vuln/cmd/govulncheck@latest && go -C tools mod tidy` (for oapi-codegen: `github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@latest`, then `make gen`).
 

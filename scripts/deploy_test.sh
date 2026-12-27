@@ -396,6 +396,7 @@ runs "bad qbittorrent-nox" fake-21
 	[[ "$QBT_VERSION" =~ ^5\.[0-9]+\.[0-9]+$ ]] || fail "QBT_VERSION $QBT_VERSION is not a stable version"
 	[[ "$QBT_RELEASE" == "release-${QBT_VERSION}_v"* ]] || fail "QBT_RELEASE $QBT_RELEASE is not of $QBT_VERSION"
 	[[ "$QBT_SHA256_ARM64" =~ ^[0-9a-f]{64}$ ]] || fail "QBT_SHA256_ARM64 is not a checksum"
+	[[ "$QBT_SHA256_AMD64" =~ ^[0-9a-f]{64}$ ]] || fail "QBT_SHA256_AMD64 is not a checksum"
 )
 
 echo "PASS: deploy.sh and update.sh"

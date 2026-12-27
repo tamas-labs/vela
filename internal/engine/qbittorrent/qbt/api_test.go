@@ -209,14 +209,16 @@ func TestTorrents(t *testing.T) {
 		{
 			Hash: hashA().String(), InfohashV1: hashA().String(),
 			Name: "debian-13.2.0-arm64-netinst.iso", State: "stalledUP", SavePath: "/volume1/downloads/Linux",
-			Size: 734003200, TotalSize: 734003200, Completed: 734003200, Progress: 1,
+			ContentPath: "/volume1/downloads/Linux/debian-13.2.0-arm64-netinst.iso",
+			Size:        734003200, TotalSize: 734003200, Completed: 734003200, Progress: 1,
 			UPSpeed: 16384, Uploaded: 792723456, NumLeechs: 1, AddedOn: 1765900000, CompletionOn: 1765903600,
 			Tags: "vela", Tracker: "http://bttracker.debian.org:6969/announce", TrackersCount: 1,
 		},
 		{
 			Hash: hashB().String(), InfohashV1: hashB().String(),
 			Name: hashB().String(), State: "metaDL", SavePath: "/volume1/downloads/Filmek",
-			TotalSize: -1, AddedOn: 1765995000, CompletionOn: -28800, Tags: "kezi, vela",
+			ContentPath: "/volume1/downloads/Filmek/" + hashB().String(),
+			TotalSize:   -1, AddedOn: 1765995000, CompletionOn: -28800, Tags: "kezi, vela",
 		},
 	}
 	if !reflect.DeepEqual(list, want) {
@@ -447,7 +449,7 @@ func TestAddMagnet(t *testing.T) {
 	magnet := "magnet:?xt=urn:btih:" + hashA().String() + "&dn=debian"
 	err := newClient(t, f).Add(t.Context(), AddOptions{
 		Magnet: magnet, SavePath: "/volume1/downloads/Linux", Stopped: true,
-		Tags: []string{"vela", "teszt"}, ContentLayout: "Original",
+		Tags: []string{"vela", "teszt"}, ContentLayout: "Original", StopCondition: StopAfterMetadata,
 	})
 	if err != nil {
 		t.Fatalf("Add error = %v", err)
@@ -459,6 +461,7 @@ func TestAddMagnet(t *testing.T) {
 		"autoTMM":       {value: "false"},
 		"tags":          {value: "vela,teszt"},
 		"contentLayout": {value: "Original"},
+		"stopCondition": {value: "MetadataReceived"},
 	}
 	if got := parts(); !reflect.DeepEqual(got, want) {
 		t.Errorf("parts =\n%+v\nwant\n%+v", got, want)

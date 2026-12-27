@@ -34,7 +34,7 @@ check_golangci_lint = \
 
 .DEFAULT_GOAL := build
 
-.PHONY: help build build-arm64 test lint fmt gen vuln tidy-check clean
+.PHONY: help build build-arm64 test test-qbt lint fmt gen vuln tidy-check clean
 
 help: ## list the targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -49,6 +49,12 @@ build-arm64: ## build the NAS binaries (dist/vela-linux-arm64, dist/vela-dev-lin
 
 test: ## run the tests with the race detector (needs a C compiler)
 	CGO_ENABLED=1 $(GO) test -race -tags "$(TEST_TAGS)" ./...
+
+# Needs VELA_QBT_URL, VELA_QBT_USERNAME and VELA_QBT_PASSWORD, which
+# scripts/qbt-test.sh sets; without them the tests are skipped. -count=1, as
+# the test cache does not see the qBittorrent.
+test-qbt: ## run the tests against a real qBittorrent (scripts/qbt-test.sh make test-qbt)
+	CGO_ENABLED=1 $(GO) test -race -count=1 -tags "$(TEST_TAGS) integration" ./internal/engine/qbittorrent/...
 
 lint: ## check the code without changing it (golangci-lint)
 	@$(check_golangci_lint)

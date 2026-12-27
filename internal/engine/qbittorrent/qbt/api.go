@@ -170,7 +170,20 @@ type AddOptions struct {
 	// ContentLayout is Original, Subfolder or NoSubfolder; empty means the
 	// setting of qBittorrent.
 	ContentLayout string
+	// StopCondition stops the torrent once it is reached: StopNever,
+	// StopAfterMetadata, or empty for the setting of qBittorrent. Starting a
+	// stopped torrent removes it.
+	StopCondition string
 }
+
+// The stop conditions of AddOptions.
+const (
+	// StopNever is no stop condition.
+	StopNever = "None"
+	// StopAfterMetadata stops a magnet link once its metadata is there,
+	// before any data is downloaded.
+	StopAfterMetadata = "MetadataReceived"
+)
 
 // validate checks what qBittorrent would not report clearly.
 func (o AddOptions) validate() error {
@@ -207,6 +220,9 @@ func (c *Client) Add(ctx context.Context, opts AddOptions) error {
 	}
 	if opts.ContentLayout != "" {
 		fields = append(fields, [2]string{"contentLayout", opts.ContentLayout})
+	}
+	if opts.StopCondition != "" {
+		fields = append(fields, [2]string{"stopCondition", opts.StopCondition})
 	}
 	text, err := c.getText(ctx, request{method: "torrents/add", multipart: func(w *multipart.Writer) error {
 		if opts.Magnet != "" {
