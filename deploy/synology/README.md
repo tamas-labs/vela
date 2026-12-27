@@ -301,10 +301,21 @@ If vela cannot start, for example because of a mistake in `config.yaml`, systemd
 
 A DSM update may disable the service. For that case, a task starts it at boot; if it already runs, the task does nothing.
 
-**Control Panel → Task Scheduler → Create → Triggered Task → User-defined script**: user `root`, event **Boot-up**, and as the script:
+**Control Panel → Task Scheduler → Create → Triggered Task → User-defined script** (in Hungarian: *Kiváltott feladatok*): user `root`, event **Boot-up**, and as the script:
 
 ```sh
 systemctl start pkg-vela
+```
+
+Do not pick **Scheduled Task**: it runs at a time of the day, not at boot. If the dialog has a **Schedule** tab instead of an **Event** field, it is the wrong one.
+
+To try it, disable the service, restart the NAS, and enable the service again at the end:
+
+```sh
+sudo systemctl disable pkg-vela
+# restart the NAS from DSM, wait a few minutes
+systemctl is-active pkg-vela               # active
+sudo systemctl enable pkg-vela
 ```
 
 ### After a DSM update
