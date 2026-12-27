@@ -286,7 +286,7 @@ func TestClientConfig(t *testing.T) {
 		t.Error("Seed = false, want true")
 	}
 	if !cfg.NoDefaultPortForwarding {
-		t.Error("NoDefaultPortForwarding = false, want true: no UPnP before phase 4")
+		t.Error("NoDefaultPortForwarding = false, want true: the port is forwarded by hand")
 	}
 	if cfg.EstablishedConnsPerTorrent != 10 {
 		t.Errorf("EstablishedConnsPerTorrent = %d, want 10", cfg.EstablishedConnsPerTorrent)

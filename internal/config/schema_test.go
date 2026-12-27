@@ -17,6 +17,8 @@ import (
 const (
 	schemaPath  = "../../config.schema.json"
 	examplePath = "../../config.example.yaml"
+	// nasExamplePath is the example for the NAS, which deploy.sh copies there.
+	nasExamplePath = "../../deploy/synology/config.example.yaml"
 )
 
 func compileSchema(t *testing.T) *jsonschema.Schema {
@@ -135,6 +137,64 @@ func TestExampleConfig(t *testing.T) {
 		if !hasKey(t, content, f.keys) {
 			t.Errorf("%s does not set %s", examplePath, f.name())
 		}
+	}
+}
+
+// TestNASExampleConfig checks the example for the NAS: it is the example of
+// the repository, comments included, but for its header and the fields with
+// another value on the NAS. So a field added to one is added to both.
+func TestNASExampleConfig(t *testing.T) {
+	read := func(path string) (header, body string) {
+		t.Helper()
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		header, body, ok := strings.Cut(string(raw), "\n\n")
+		if !ok {
+			t.Fatalf("%s has no header before its first empty line", path)
+		}
+		return header, body
+	}
+	header, got := read(nasExamplePath)
+	_, want := read(examplePath)
+
+	first, _, _ := strings.Cut(header, "\n")
+	if want := "# yaml-language-server: $schema=https://raw.githubusercontent.com/tamas-labs/vela/main/config.schema.json"; first != want {
+		t.Errorf("first line of %s = %q, want %q", nasExamplePath, first, want)
+	}
+
+	for line, nasLine := range map[string]string{
+		"\nLogFormat: text\n": "\nLogFormat: json\n",
+		"\nLogFile: \"\"\n":   "\nLogFile: /volume1/apps/vela/logs/vela.log\n",
+	} {
+		if !strings.Contains(want, line) {
+			t.Fatalf("%s does not have the line %q", examplePath, strings.TrimSpace(line))
+		}
+		want = strings.Replace(want, line, nasLine, 1)
+	}
+	gotLines, wantLines := strings.Split(got, "\n"), strings.Split(want, "\n")
+	for i := range min(len(gotLines), len(wantLines)) {
+		if gotLines[i] != wantLines[i] {
+			t.Fatalf("%s, line %d after the header = %q, want %q as in %s", nasExamplePath, i+1, gotLines[i], wantLines[i], examplePath)
+		}
+	}
+	if len(gotLines) != len(wantLines) {
+		t.Fatalf("%s has %d lines after its header, want %d as in %s", nasExamplePath, len(gotLines), len(wantLines), examplePath)
+	}
+
+	if err := compileSchema(t).Validate(yamlValue(t, got)); err != nil {
+		t.Errorf("%s does not match the schema: %v", nasExamplePath, err)
+	}
+	cfg, err := Load(nasExamplePath, env(nil))
+	if err != nil {
+		t.Fatalf("Load(%s) error = %v", nasExamplePath, err)
+	}
+	wantCfg := Defaults()
+	wantCfg.LogFormat = "json"
+	wantCfg.LogFile = "/volume1/apps/vela/logs/vela.log"
+	if !reflect.DeepEqual(cfg, wantCfg) {
+		t.Errorf("Load(%s) = %+v, want %+v", nasExamplePath, cfg, wantCfg)
 	}
 }
 
