@@ -92,6 +92,7 @@ With `WatchFolder.Enabled` (or `watchFolder.enabled` through `PATCH /api/v1/sett
 
 - The daemon watches every folder under `DownloadDir` with inotify, and a new folder at once. It leaves out hidden folders (a leading dot), the system folders of DSM (`@eaDir`, `#recycle`) and the content of the torrents it has, so a `.torrent` file inside a download starts nothing.
 - A file is processed once its size has stayed the same for 5 seconds, so a file still being copied is not. It is processed once: the daemon keeps its size and modification time in its database, and processes it again only if either changes. So the file of a torrent removed from vela does not add it again, after a restart either.
+- A file that arrives while the torrent client cannot be reached waits, and is added within about half a minute once it can be again.
 - A torrent is added once, by its info hash: the same torrent under another name (`film (1).torrent`) is reported as already in the list.
 - Turning the watch folder on, and every start, looks through the whole of `DownloadDir`, for the files copied while it was off. `WatchFolder.RescanIntervalHours` does so every few hours too; `vela watch rescan`, or `POST /api/v1/watch/rescan`, does so at once, e.g. from cron or the Task Scheduler of DSM:
 

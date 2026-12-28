@@ -165,6 +165,7 @@ type env struct {
 	t    *testing.T
 	root string
 	db   *sqlite.DB
+	eng  *fake.Engine
 	svc  *service.Service
 	w    *Watcher
 	logs *logBuffer
@@ -201,6 +202,7 @@ func newEnv(t *testing.T, s setup) *env {
 	}
 	e.db = db
 	eng := fake.New()
+	e.eng = eng
 	svc, err := service.New(t.Context(), eng, db, service.Options{
 		DownloadDir: e.root, MaxActiveDownloads: 3, WatchFolder: s.watch, PollInterval: time.Hour,
 	})
