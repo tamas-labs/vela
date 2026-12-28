@@ -23,12 +23,13 @@ const (
 
 // pendingFile is a file waiting to be processed: it is due at due, and
 // processed once two looks in a row find the same size and modification
-// time.
+// time. If the torrent client cannot be reached then, it goes on waiting.
 type pendingFile struct {
-	due    time.Time
-	looked bool // size and modTime are from a look
-	size   int64
-	mod    time.Time
+	due     time.Time
+	looked  bool // size and mod are from a look
+	size    int64
+	mod     time.Time
+	retried bool // it was processed while the torrent client was down
 }
 
 // enqueue makes rel wait for processing, from now on: a file waiting
@@ -90,8 +91,17 @@ func (l *loop) processDue(ctx context.Context) {
 			p.due = now.Add(l.w.opts.stableDelay)
 			continue
 		}
-		delete(l.pending, rel)
-		l.process(ctx, rel, fi)
+		if l.process(ctx, rel, fi) {
+			delete(l.pending, rel)
+			continue
+		}
+		if !p.retried {
+			l.w.logger.Warn("watch folder cannot add a torrent while the torrent client is not available, trying again",
+				"path", rel)
+		} else {
+			l.w.logger.Debug("watch folder cannot add a torrent: the torrent client is still not available", "path", rel)
+		}
+		p.retried, p.due = true, time.Now().Add(l.w.opts.retryDelay)
 	}
 	if len(l.pending) == 0 && l.dropped && ctx.Err() == nil {
 		l.dropped = false
@@ -124,20 +134,25 @@ func (l *loop) processed(ctx context.Context, rel string, fi fs.FileInfo) bool {
 var errRetry = errors.New("try again later")
 
 // process adds the torrent of the file rel, fi its state when it was last
-// looked at, and records the result.
-func (l *loop) process(ctx context.Context, rel string, fi fs.FileInfo) {
+// looked at, and records the result. It reports whether it is done with the
+// file: not while the torrent client cannot be reached, which passes without
+// a change of the file or a scan to notice it.
+func (l *loop) process(ctx context.Context, rel string, fi fs.FileInfo) bool {
 	if l.processed(ctx, rel, fi) {
-		return
+		return true
 	}
 	hash, result, err := l.add(ctx, rel, fi)
 	switch {
 	case ctx.Err() != nil:
-		return
+		return true
+	case errors.Is(err, engine.ErrUnavailable):
+		return false
 	case errors.Is(err, errRetry):
 		l.w.logger.Warn("watch folder cannot process a file, a later scan tries again", "path", rel, "err", err)
-		return
+		return true
 	}
 	l.finish(ctx, rel, fi, hash, result, err)
+	return true
 }
 
 // add adds the torrent of rel, and returns its info hash, if known, and

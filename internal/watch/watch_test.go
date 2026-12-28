@@ -596,6 +596,55 @@ func TestRetryLater(t *testing.T) {
 	wantResults(t, e.events(1), ResultAdded)
 }
 
+// TestOutage checks that a file that arrives while the torrent client cannot
+// be reached is added once it can be again, without a scan, and that the
+// tries in between are warned of once.
+func TestOutage(t *testing.T) {
+	x, hash := enginetest.Torrent("x.mkv", 1000)
+	e := newEnv(t, setup{watch: on(), opts: func(o *Options) { o.retryDelay = stableDelay }})
+	e.scans(1)
+	e.eng.SetAvailable(false)
+	e.write("x.torrent", x)
+	e.notifier().send(t, e.root, fileWritten, "x.torrent")
+	waitFor(t, "two tries", func() bool { return e.logs.count("the torrent client is still not available") >= 1 })
+	e.quiet(0)
+	if _, err := e.row("x.torrent"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("row during the outage: error = %v, want ErrNotFound", err)
+	}
+
+	e.eng.SetAvailable(true)
+	wantResults(t, e.events(1), ResultAdded)
+	if _, ok := e.dirs()[hash]; !ok {
+		t.Error("the torrent is not added after the outage")
+	}
+	if got := e.logs.count("level=WARN"); got != 1 {
+		t.Errorf("%d warnings, want one for the outage:\n%s", got, e.logs)
+	}
+	if got := e.logs.count("watch folder scanned"); got != 1 {
+		t.Errorf("%d scans, want only the first", got)
+	}
+}
+
+// TestOutagePendingLimit checks that the files past the limit of the waiting
+// ones are added after an outage too.
+func TestOutagePendingLimit(t *testing.T) {
+	e := newEnv(t, setup{watch: on(), opts: func(o *Options) {
+		o.maxPending, o.retryDelay = 2, stableDelay
+	}, before: func(e *env) {
+		e.eng.SetAvailable(false)
+		for i := range 5 {
+			data, _ := enginetest.Torrent(fmt.Sprintf("%d.mkv", i), 1000)
+			e.write(fmt.Sprintf("%d.torrent", i), data)
+		}
+	}})
+	waitFor(t, "two tries", func() bool { return e.logs.count("the torrent client is still not available") >= 1 })
+	e.eng.SetAvailable(true)
+	e.events(5)
+	if got := len(e.dirs()); got != 5 {
+		t.Errorf("torrents = %d, want 5", got)
+	}
+}
+
 func TestEventsRing(t *testing.T) {
 	w := &Watcher{}
 	if evs, _ := w.Events(t.Context()); len(evs) != 0 {

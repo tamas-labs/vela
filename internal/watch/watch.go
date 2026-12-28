@@ -35,6 +35,10 @@ const (
 	// defaultMaxPending is how many files may wait for processing at once;
 	// a rescan finds the others once these are done.
 	defaultMaxPending = 1000
+	// defaultRetryDelay is how long a file waits for its next try while the
+	// torrent client cannot be reached, about as long as the engine takes
+	// at most to notice that it can be again.
+	defaultRetryDelay = 30 * time.Second
 )
 
 // maxTorrentSize is the largest .torrent file read, as much as the API
@@ -79,6 +83,7 @@ type Options struct {
 
 	// The tests set these; zero is the default.
 	stableDelay time.Duration            // see defaultStableDelay
+	retryDelay  time.Duration            // see defaultRetryDelay
 	maxPending  int                      // see defaultMaxPending
 	hour        time.Duration            // the unit of RescanIntervalHours
 	newNotifier func() (notifier, error) // newInotify
@@ -145,6 +150,9 @@ func New(opts Options) (*Watcher, error) {
 	}
 	if opts.maxPending <= 0 {
 		opts.maxPending = defaultMaxPending
+	}
+	if opts.retryDelay <= 0 {
+		opts.retryDelay = defaultRetryDelay
 	}
 	if opts.hour <= 0 {
 		opts.hour = time.Hour
