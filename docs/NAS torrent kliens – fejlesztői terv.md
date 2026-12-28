@@ -16,7 +16,7 @@ A cél egy saját, könnyű torrent démon (neve Vela, a bináris: `vela`) a DS2
 
 **Később:** sebességlimit, seed-arány és seed-idő limit, figyelt mappa, értesítések, ütemezés.
 
-**Nem része:** torrentkereső, médiaszerver, webes felület (ez egyelőre nyitott kérdés).
+**Nem része:** torrentkereső, médiaszerver és webes felület a Vela démonon belül. A médiaszervert és a webes felületet a 9. fázis külön szolgáltatásként tervezi.
 
 ## Célplatform és korlátok
 
@@ -37,7 +37,22 @@ CGO nélkül építünk (`CGO_ENABLED=0`), hogy a cross-compile egy paranccsal m
 
 A teljes szerver egyetlen Go folyamat a NAS-on, négy belső réteggel. A mobilapp ebből csak a REST API-t látja.
 
-*Diagram: Az app csak a REST API-val beszél, a motor a service réteg mögött marad (Vela architektúra · 4 réteg a NAS-on)*
+![Diagram: Az app csak a REST API-val beszél, a motor a service réteg mögött marad (Vela architektúra · 4 réteg a NAS-on)](images/chart-06832ea7f6451fc8.png)
+
++ DS218play · DSM 7.4.1
+  + REST API (highlighted) · net/http · JSON · /api/v1
+  + Service réteg · üzleti logika, limitek
+  + Engine interfész · qbittorrent-nox vagy anacrolix
+  + Állapottár · torrentlista, beállítások · SQLite
+  + Letöltési mappa · /volume1/downloads
++ React Native app · telefon, otthon vagy VPN-en át
++ Internet · peerek, DHT, trackerek
++ React Native app → REST API: JSON + X-API-Key
++ REST API → Service réteg
++ Service réteg → Engine interfész
++ Service réteg ↔ Állapottár
++ Engine interfész → Letöltési mappa: fájlok
++ Engine interfész ↔ Internet
 
 A függőségek felülről lefelé mutatnak: az API a service-t hívja, a service a motort és az állapottárat. Így a motor cserélhető, és a tesztekben mockolható.
 
@@ -82,7 +97,7 @@ A React Native app külön repóban, külön projektként készül.
 
 ## Fejlesztési fázisok
 
-A fejlesztés nyolc fázisban halad. Minden fázis végén van valami, ami a NAS-on vagy a telefonon ki is próbálható. A 0–4. fázis adja az MVP-t. A 2. és a 3. fázis közé kerül egy 2b. fázis: a qBittorrent motor, az nCore szabályai miatt.
+A fejlesztés tíz fázisban halad (0–9.). Minden fázis végén van valami, ami a NAS-on vagy a telefonon ki is próbálható. A 0–4. fázis adja az MVP-t. A 2. és a 3. fázis közé kerül egy 2b. fázis: a qBittorrent motor, az nCore szabályai miatt.
 
 0. **Projekt alapok** – repo, `go.mod`, `CLAUDE.md`, Makefile, golangci-lint, CI (teszt + arm64 build).
 1. **Motor réteg** – az anacrolix kliens indítása konfigból; hozzáadás, lista, szünet, folytatás, törlés az `Engine` interfész mögött. Célmappa torrentenként, letöltési sor beállítható limittel. Egy egyszerű CLI-vel tesztelve.
@@ -92,8 +107,10 @@ A fejlesztés nyolc fázisban halad. Minden fázis végén van valami, ami a NAS
 5. **Kényelmi funkciók** – sebességlimit, seed-arány és seed-idő limit, figyelt mappa, a letöltési limit állítása az API-n.
 6. **React Native kliens** – lista, hozzáadás (magnet megnyitása, megosztás az appba), részletek, szerver beállítása (cím + API-kulcs).
 7. **Élő frissítés és értesítések** – SSE a szerveren, értesítés befejezett letöltésről.
+8. **Más platformok** – Ubuntu, Debian, macOS és Windows: platformréteg, fsnotify alapú figyelt mappa, szolgáltatásként futás, kiadás goreleaserrel.
+9. **Webes médiaszerver** – külön szolgáltatás (React + Express): a Vela letöltései és a korábbi fájlok listája borítóval, lejátszás a böngészőben, a Jellyfin kiváltására.
 
-Kibontott fázisok: 0. fázis – Projekt alapok · 1. fázis – Motor réteg · 2. fázis – Perzisztencia · 2b. fázis – qBittorrent motor · 3. fázis – REST API · 4. fázis – Telepítés a NAS-ra · 5. fázis – Kényelmi funkciók · 6. fázis – React Native kliens · 7. fázis – Élő frissítés és értesítések
+Kibontott fázisok: 0. fázis – Projekt alapok · 1. fázis – Motor réteg · 2. fázis – Perzisztencia · 2b. fázis – qBittorrent motor · 3. fázis – REST API · 4. fázis – Telepítés a NAS-ra · 5. fázis – Kényelmi funkciók · 6. fázis – React Native kliens · 7. fázis – Élő frissítés és értesítések · 8. fázis – Más platformok · 9. fázis – Webes médiaszerver
 
 ## REST API vázlat
 
@@ -180,4 +197,4 @@ Ezeket a megfelelő fázis kibontása előtt kell eldönteni.
 - [ ] Melyik megosztott mappa lesz a letöltési mappa, és milyen jogosultságokkal? (4. fázis). Válasz: A letöltési mappát meg kell tudni adni a letöltéshez. Pl a filmek a filmek könyvtárba kerüljenek, a sorozatok meg a sorozatokba.
 - [ ] Hány párhuzamos aktív torrent a reális cél 1 GB RAM mellett? (4. fázis, mérés alapján). Válasz: Ide mérés kell. Amit tudok, hogy a seedelédnél a Download Station esetében nem volt limit. De a letöltésnél jó lenne ha lenne egy érték, amit a beállítások között tudok megadni. Kezdetnek: 3 vagy 5 letöltés egyszerre.
 - [ ] Monorepo `mobile/` mappával, vagy külön repo a React Native appnak? (6. fázis). Válasz: A React Native app egy kölön repó, külön project.
-- [ ] Kell-e az app mellett egyszerű webes felület is?. Válasz: Mivel RESTAPI ezért később bármikor lehet rá írni egyet. De egyelőre nem tervetem.
+- [ ] Kell-e az app mellett egyszerű webes felület is?. Válasz: Mivel RESTAPI ezért később bármikor lehet rá írni egyet. De egyelőre nem tervetem. Azóta eldőlt: a 9. fázis külön szolgáltatásként (`vela-media`) ad webes felületet, amely csak listáz és lejátszik.
