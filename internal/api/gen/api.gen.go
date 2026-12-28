@@ -22,26 +22,29 @@ import (
 
 // Defines values for ErrorCode.
 const (
-	ErrorCodeAlreadyExists    ErrorCode = "already_exists"
-	ErrorCodeInternal         ErrorCode = "internal"
-	ErrorCodeInvalidInput     ErrorCode = "invalid_input"
-	ErrorCodeInvalidPath      ErrorCode = "invalid_path"
-	ErrorCodeMetadataPending  ErrorCode = "metadata_pending"
-	ErrorCodeMethodNotAllowed ErrorCode = "method_not_allowed"
-	ErrorCodeNotFound         ErrorCode = "not_found"
-	ErrorCodeNotImplemented   ErrorCode = "not_implemented"
-	ErrorCodeNotRestored      ErrorCode = "not_restored"
-	ErrorCodeRemovePending    ErrorCode = "remove_pending"
-	ErrorCodeRequestTooLarge  ErrorCode = "request_too_large"
-	ErrorCodeShuttingDown     ErrorCode = "shutting_down"
-	ErrorCodeUnauthorized     ErrorCode = "unauthorized"
-	ErrorCodeWatchDisabled    ErrorCode = "watch_disabled"
+	ErrorCodeAlreadyExists     ErrorCode = "already_exists"
+	ErrorCodeEngineUnavailable ErrorCode = "engine_unavailable"
+	ErrorCodeInternal          ErrorCode = "internal"
+	ErrorCodeInvalidInput      ErrorCode = "invalid_input"
+	ErrorCodeInvalidPath       ErrorCode = "invalid_path"
+	ErrorCodeMetadataPending   ErrorCode = "metadata_pending"
+	ErrorCodeMethodNotAllowed  ErrorCode = "method_not_allowed"
+	ErrorCodeNotFound          ErrorCode = "not_found"
+	ErrorCodeNotImplemented    ErrorCode = "not_implemented"
+	ErrorCodeNotRestored       ErrorCode = "not_restored"
+	ErrorCodeRemovePending     ErrorCode = "remove_pending"
+	ErrorCodeRequestTooLarge   ErrorCode = "request_too_large"
+	ErrorCodeShuttingDown      ErrorCode = "shutting_down"
+	ErrorCodeUnauthorized      ErrorCode = "unauthorized"
+	ErrorCodeWatchDisabled     ErrorCode = "watch_disabled"
 )
 
 // Valid indicates whether the value is a known member of the ErrorCode enum.
 func (e ErrorCode) Valid() bool {
 	switch e {
 	case ErrorCodeAlreadyExists:
+		return true
+	case ErrorCodeEngineUnavailable:
 		return true
 	case ErrorCodeInternal:
 		return true
@@ -76,12 +79,15 @@ func (e ErrorCode) Valid() bool {
 
 // Defines values for HealthStatus.
 const (
-	HealthStatusOK HealthStatus = "ok"
+	HealthStatusEngineUnavailable HealthStatus = "engine_unavailable"
+	HealthStatusOK                HealthStatus = "ok"
 )
 
 // Valid indicates whether the value is a known member of the HealthStatus enum.
 func (e HealthStatus) Valid() bool {
 	switch e {
+	case HealthStatusEngineUnavailable:
+		return true
 	case HealthStatusOK:
 		return true
 	default:
@@ -308,6 +314,7 @@ type ErrorBody struct {
 	// - `watch_disabled`: the watch folder is off (409)
 	// - `request_too_large`: the request body is too large (413)
 	// - `not_implemented`: the endpoint is not implemented yet (501)
+	// - `engine_unavailable`: the torrent client of the daemon cannot be reached now (503)
 	// - `shutting_down`: the daemon is shutting down (503)
 	// - `internal`: any other error; the details are only in the log (500)
 	Code ErrorCode `json:"code"`
@@ -330,6 +337,7 @@ type ErrorBody struct {
 // - `watch_disabled`: the watch folder is off (409)
 // - `request_too_large`: the request body is too large (413)
 // - `not_implemented`: the endpoint is not implemented yet (501)
+// - `engine_unavailable`: the torrent client of the daemon cannot be reached now (503)
 // - `shutting_down`: the daemon is shutting down (503)
 // - `internal`: any other error; the details are only in the log (500)
 type ErrorCode string
@@ -356,7 +364,7 @@ type Folder struct {
 	Path string `json:"path"`
 }
 
-// Health The daemon is up.
+// Health The daemon is up; `status` tells whether its torrent client is too.
 //
 // Example: {"status":"ok","uptimeSeconds":86400,"version":"v0.3.0"}
 type Health struct {
@@ -546,7 +554,7 @@ type TimeOfDay = string
 
 // Torrent A torrent with its progress.
 //
-// Example: {"addedAt":"2026-12-14T07:30:00Z","completedAt":null,"doneBytes":301989888,"downRate":5242880,"error":null,"id":"c9e15763f722f23e98a29decdfae341b98d53056","name":"debian-13.2.0-amd64-netinst.iso","path":"Linux/Debian","pauseReason":null,"paused":false,"peers":23,"progress":0.4,"queuePosition":1,"sizeBytes":754974720,"state":"downloading","upRate":131072,"uploadedBytes":104857600}
+// Example: {"addedAt":"2026-12-14T07:30:00Z","completedAt":null,"doneBytes":301989888,"downRate":5242880,"error":null,"id":"c9e15763f722f23e98a29decdfae341b98d53056","name":"debian-13.2.0-amd64-netinst.iso","path":"Linux/Debian","pauseReason":null,"paused":false,"peers":23,"progress":0.4,"queuePosition":1,"sizeBytes":754974720,"state":"downloading","trackerMessage":null,"upRate":131072,"uploadedBytes":104857600}
 type Torrent struct {
 	// AddedAt When the torrent was added.
 	AddedAt time.Time `json:"addedAt"`
@@ -606,6 +614,12 @@ type Torrent struct {
 	// Example: downloading
 	State TorrentState `json:"state"`
 
+	// TrackerMessage Why no tracker of the torrent works, e.g. the text with which its
+	// tracker refused it. The torrent is not stopped by it. Null while
+	// a tracker works, for a torrent that does not run, and if the
+	// torrent client of the daemon does not report it.
+	TrackerMessage *string `json:"trackerMessage"`
+
 	// UpRate The upload rate, in bytes per second.
 	UpRate int64 `json:"upRate"`
 
@@ -661,7 +675,7 @@ type TorrentState string
 
 // Version The version of the daemon and of the API.
 //
-// Example: {"apiVersion":"1.0.0","version":"v0.3.0"}
+// Example: {"apiVersion":"1.1.0","version":"v0.3.0"}
 type Version struct {
 	// ApiVersion The version of this API, `info.version` of this document.
 	ApiVersion string `json:"apiVersion"`
@@ -781,15 +795,15 @@ type NotFound = Error
 // Example: {"error":{"code":"not_found","message":"torrent not found"}}
 type RequestTooLarge = Error
 
-// ShuttingDown An error.
-//
-// Example: {"error":{"code":"not_found","message":"torrent not found"}}
-type ShuttingDown = Error
-
 // Unauthorized An error.
 //
 // Example: {"error":{"code":"not_found","message":"torrent not found"}}
 type Unauthorized = Error
+
+// Unavailable An error.
+//
+// Example: {"error":{"code":"not_found","message":"torrent not found"}}
+type Unavailable = Error
 
 // WatchDisabled An error.
 //
@@ -1459,9 +1473,9 @@ type NotFoundJSONResponse Error
 
 type RequestTooLargeJSONResponse Error
 
-type ShuttingDownJSONResponse Error
-
 type UnauthorizedJSONResponse Error
+
+type UnavailableJSONResponse Error
 
 type WatchDisabledJSONResponse Error
 
@@ -1543,12 +1557,12 @@ func (response ListFolders500JSONResponse) VisitListFoldersResponse(w http.Respo
 	return err
 }
 
-type ListFolders503JSONResponse struct{ ShuttingDownJSONResponse }
+type ListFolders503JSONResponse struct{ UnavailableJSONResponse }
 
 func (response ListFolders503JSONResponse) VisitListFoldersResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.ShuttingDownJSONResponse); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableJSONResponse); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -1588,6 +1602,20 @@ func (response GetHealth500JSONResponse) VisitGetHealthResponse(w http.ResponseW
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetHealth503JSONResponse Health
+
+func (response GetHealth503JSONResponse) VisitGetHealthResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -1641,12 +1669,12 @@ func (response GetSettings500JSONResponse) VisitGetSettingsResponse(w http.Respo
 	return err
 }
 
-type GetSettings503JSONResponse struct{ ShuttingDownJSONResponse }
+type GetSettings503JSONResponse struct{ UnavailableJSONResponse }
 
 func (response GetSettings503JSONResponse) VisitGetSettingsResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.ShuttingDownJSONResponse); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableJSONResponse); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -1733,12 +1761,12 @@ func (response UpdateSettings500JSONResponse) VisitUpdateSettingsResponse(w http
 	return err
 }
 
-type UpdateSettings503JSONResponse struct{ ShuttingDownJSONResponse }
+type UpdateSettings503JSONResponse struct{ UnavailableJSONResponse }
 
 func (response UpdateSettings503JSONResponse) VisitUpdateSettingsResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.ShuttingDownJSONResponse); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableJSONResponse); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -1796,12 +1824,12 @@ func (response GetStats500JSONResponse) VisitGetStatsResponse(w http.ResponseWri
 	return err
 }
 
-type GetStats503JSONResponse struct{ ShuttingDownJSONResponse }
+type GetStats503JSONResponse struct{ UnavailableJSONResponse }
 
 func (response GetStats503JSONResponse) VisitGetStatsResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.ShuttingDownJSONResponse); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableJSONResponse); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -1874,12 +1902,12 @@ func (response ListTorrents500JSONResponse) VisitListTorrentsResponse(w http.Res
 	return err
 }
 
-type ListTorrents503JSONResponse struct{ ShuttingDownJSONResponse }
+type ListTorrents503JSONResponse struct{ UnavailableJSONResponse }
 
 func (response ListTorrents503JSONResponse) VisitListTorrentsResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.ShuttingDownJSONResponse); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableJSONResponse); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -1995,12 +2023,12 @@ func (response AddTorrent500JSONResponse) VisitAddTorrentResponse(w http.Respons
 	return err
 }
 
-type AddTorrent503JSONResponse struct{ ShuttingDownJSONResponse }
+type AddTorrent503JSONResponse struct{ UnavailableJSONResponse }
 
 func (response AddTorrent503JSONResponse) VisitAddTorrentResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.ShuttingDownJSONResponse); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableJSONResponse); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -2082,12 +2110,12 @@ func (response DeleteTorrent500JSONResponse) VisitDeleteTorrentResponse(w http.R
 	return err
 }
 
-type DeleteTorrent503JSONResponse struct{ ShuttingDownJSONResponse }
+type DeleteTorrent503JSONResponse struct{ UnavailableJSONResponse }
 
 func (response DeleteTorrent503JSONResponse) VisitDeleteTorrentResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.ShuttingDownJSONResponse); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableJSONResponse); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -2174,12 +2202,12 @@ func (response GetTorrent500JSONResponse) VisitGetTorrentResponse(w http.Respons
 	return err
 }
 
-type GetTorrent503JSONResponse struct{ ShuttingDownJSONResponse }
+type GetTorrent503JSONResponse struct{ UnavailableJSONResponse }
 
 func (response GetTorrent503JSONResponse) VisitGetTorrentResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.ShuttingDownJSONResponse); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableJSONResponse); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -2295,12 +2323,12 @@ func (response UpdateTorrent500JSONResponse) VisitUpdateTorrentResponse(w http.R
 	return err
 }
 
-type UpdateTorrent503JSONResponse struct{ ShuttingDownJSONResponse }
+type UpdateTorrent503JSONResponse struct{ UnavailableJSONResponse }
 
 func (response UpdateTorrent503JSONResponse) VisitUpdateTorrentResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.ShuttingDownJSONResponse); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableJSONResponse); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -2387,12 +2415,12 @@ func (response ListTorrentFiles500JSONResponse) VisitListTorrentFilesResponse(w 
 	return err
 }
 
-type ListTorrentFiles503JSONResponse struct{ ShuttingDownJSONResponse }
+type ListTorrentFiles503JSONResponse struct{ UnavailableJSONResponse }
 
 func (response ListTorrentFiles503JSONResponse) VisitListTorrentFilesResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.ShuttingDownJSONResponse); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableJSONResponse); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -2508,12 +2536,12 @@ func (response SelectTorrentFiles500JSONResponse) VisitSelectTorrentFilesRespons
 	return err
 }
 
-type SelectTorrentFiles503JSONResponse struct{ ShuttingDownJSONResponse }
+type SelectTorrentFiles503JSONResponse struct{ UnavailableJSONResponse }
 
 func (response SelectTorrentFiles503JSONResponse) VisitSelectTorrentFilesResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.ShuttingDownJSONResponse); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableJSONResponse); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -2614,12 +2642,12 @@ func (response PauseTorrent500JSONResponse) VisitPauseTorrentResponse(w http.Res
 	return err
 }
 
-type PauseTorrent503JSONResponse struct{ ShuttingDownJSONResponse }
+type PauseTorrent503JSONResponse struct{ UnavailableJSONResponse }
 
 func (response PauseTorrent503JSONResponse) VisitPauseTorrentResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.ShuttingDownJSONResponse); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableJSONResponse); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -2720,12 +2748,12 @@ func (response RedownloadTorrent500JSONResponse) VisitRedownloadTorrentResponse(
 	return err
 }
 
-type RedownloadTorrent503JSONResponse struct{ ShuttingDownJSONResponse }
+type RedownloadTorrent503JSONResponse struct{ UnavailableJSONResponse }
 
 func (response RedownloadTorrent503JSONResponse) VisitRedownloadTorrentResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.ShuttingDownJSONResponse); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableJSONResponse); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -2826,12 +2854,12 @@ func (response ResumeTorrent500JSONResponse) VisitResumeTorrentResponse(w http.R
 	return err
 }
 
-type ResumeTorrent503JSONResponse struct{ ShuttingDownJSONResponse }
+type ResumeTorrent503JSONResponse struct{ UnavailableJSONResponse }
 
 func (response ResumeTorrent503JSONResponse) VisitResumeTorrentResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.ShuttingDownJSONResponse); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableJSONResponse); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -2938,12 +2966,12 @@ func (response ListWatchEvents500JSONResponse) VisitListWatchEventsResponse(w ht
 	return err
 }
 
-type ListWatchEvents503JSONResponse struct{ ShuttingDownJSONResponse }
+type ListWatchEvents503JSONResponse struct{ UnavailableJSONResponse }
 
 func (response ListWatchEvents503JSONResponse) VisitListWatchEventsResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.ShuttingDownJSONResponse); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableJSONResponse); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -3009,12 +3037,12 @@ func (response RescanWatchFolder500JSONResponse) VisitRescanWatchFolderResponse(
 	return err
 }
 
-type RescanWatchFolder503JSONResponse struct{ ShuttingDownJSONResponse }
+type RescanWatchFolder503JSONResponse struct{ UnavailableJSONResponse }
 
 func (response RescanWatchFolder503JSONResponse) VisitRescanWatchFolderResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.ShuttingDownJSONResponse); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableJSONResponse); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")

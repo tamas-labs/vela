@@ -90,14 +90,15 @@ func seedLimitReached(ratioLimit float64, minutesLimit int, uploaded, size int64
 
 // checkSeedLimitsLocked pauses the seeding torrents that reached a seed
 // limit at now. It asks the engine only when a limit is set and a torrent
-// is subject to it. A failure is logged and tried again at the next check.
+// is subject to it. A failure is logged and tried again at the next check,
+// as it is if the torrent client cannot be reached now.
 // The caller holds mu too.
 func (s *Service) checkSeedLimitsLocked(ctx context.Context, now time.Time) {
 	ratioLimit, minutesLimit := s.settings.SeedRatioLimit, s.settings.SeedTimeLimitMinutes
 	if ratioLimit == 0 && minutesLimit == 0 {
 		return
 	}
-	if !s.anySeedLimitedLocked() {
+	if !s.eng.Available() || !s.anySeedLimitedLocked() {
 		return
 	}
 	sts, err := s.eng.List(ctx)

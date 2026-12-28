@@ -1,6 +1,7 @@
 package qbittorrent
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -22,8 +23,8 @@ const (
 	// reports may still be the one before it: it refreshes the states every
 	// 1.5 seconds, later on a busy machine.
 	defaultSettleTime = 5 * time.Second
-	// defaultPollInterval is how often the engine looks whether a magnet
-	// link that needs work has its metadata.
+	// defaultPollInterval is how often the engine asks for what changed,
+	// and looks for the magnet links and trackers that need work.
 	defaultPollInterval = time.Second
 	// addTimeout bounds the wait for a torrent to appear in qBittorrent.
 	addTimeout = 10 * time.Second
@@ -48,9 +49,11 @@ type Options struct {
 	// Logger receives the engine's events; nil discards them.
 	Logger *slog.Logger
 
-	// For tests: defaultSettleTime and defaultPollInterval.
-	settleTime   time.Duration
-	pollInterval time.Duration
+	// For tests: defaultSettleTime, defaultPollInterval and
+	// defaultTrackerInterval.
+	settleTime      time.Duration
+	pollInterval    time.Duration
+	trackerInterval time.Duration
 }
 
 // LogValue logs the options with the password redacted.
@@ -73,20 +76,38 @@ func (o Options) clientOptions() qbt.Options {
 // it, and does not tell who stopped a torrent. So the engine remembers what
 // it was asked for (paused, stopped by an error) and combines that with the
 // report; see status.go.
+//
+// Get and List answer from a snapshot of the reports, which a goroutine keeps
+// up to date (see sync.go). The other methods ask qBittorrent.
 type Engine struct {
 	client *qbt.Client
 	tag    string
+	prefs  PreferenceSettings
 	logger *slog.Logger
-	settle time.Duration
+
+	settle          time.Duration
+	trackerInterval time.Duration
+
+	// rid is the ID of the last reply of sync/maindata, for the next
+	// request; only sync uses it.
+	rid int64
+
+	// limitsMu is held while the rate limits are set. limits are the last
+	// ones, nil until SetRateLimits.
+	limitsMu sync.Mutex
+	limits   *engine.RateLimits
 
 	mu       sync.Mutex
 	torrents map[engine.InfoHash]*entry
 	order    []*entry // in the order they were added
 	closed   bool
+	// available tells whether qBittorrent answered the last time.
+	available bool
+	snapshot  snapshot
 
-	stopWatcher context.CancelFunc
-	watcherDone chan struct{}
-	closeOnce   sync.Once
+	stop      context.CancelFunc // stops the goroutines
+	running   sync.WaitGroup     // the goroutines
+	closeOnce sync.Once
 }
 
 var _ engine.Engine = (*Engine)(nil)
@@ -135,6 +156,33 @@ type entryState struct {
 	// selection is the size of the selected files as SetFileSelection found
 	// it, for the time that qBittorrent still reports the old one.
 	selection selection
+
+	// report is what qBittorrent last reported of the torrent; nil once it
+	// is gone from there. It is changed in place under Engine.mu.
+	report *qbt.Torrent
+	// uploaded is the most bytes ever reported as uploaded: after a crash
+	// qBittorrent goes on from the count it saved last, but
+	// engine.Status.BytesUploaded must not shrink.
+	uploaded int64
+	// missingSince is when a snapshot first did not have the torrent, zero
+	// if the last one has it.
+	missingSince time.Time
+	// trackerMessage is why no tracker of the torrent works, as far as
+	// known, and trackersAsked when the trackers were last asked for.
+	trackerMessage string
+	trackersAsked  time.Time
+}
+
+// identify notes the ID of the torrent from a report t of it. One without
+// the metadata, which may be older, does not replace a final ID.
+func (s *entryState) identify(t qbt.Torrent) {
+	known := hasMetadata(t)
+	if s.idFinal && !known {
+		return
+	}
+	if id, err := engine.ParseInfoHash(t.Hash); err == nil {
+		s.id, s.idFinal = id, known
+	}
 }
 
 // pendingWork is the part of an AddRequest that needs the files of the
@@ -175,46 +223,61 @@ func New(ctx context.Context, opts Options) (*Engine, error) {
 		return nil, err
 	}
 	e := &Engine{
-		client:      client,
-		tag:         tag,
-		logger:      logger,
-		settle:      opts.settleTime,
-		torrents:    make(map[engine.InfoHash]*entry),
-		watcherDone: make(chan struct{}),
+		client:          client,
+		tag:             tag,
+		prefs:           opts.Preferences,
+		logger:          logger,
+		settle:          cmp.Or(opts.settleTime, defaultSettleTime),
+		trackerInterval: cmp.Or(opts.trackerInterval, defaultTrackerInterval),
+		torrents:        make(map[engine.InfoHash]*entry),
 	}
-	if e.settle <= 0 {
-		e.settle = defaultSettleTime
-	}
-	interval := opts.pollInterval
-	if interval <= 0 {
-		interval = defaultPollInterval
-	}
+	interval := cmp.Or(opts.pollInterval, defaultPollInterval)
 
-	versions, err := e.connect(ctx, opts.Preferences)
+	versions, err := e.connect(ctx)
+	if err == nil {
+		err = e.sync(ctx, false)
+	}
 	if err != nil {
 		e.logout()
 		return nil, err
 	}
-	watchCtx, stop := context.WithCancel(context.Background())
-	e.stopWatcher = stop
-	go func() {
-		defer close(e.watcherDone)
-		e.watchMetadata(watchCtx, interval)
-	}()
+	runCtx, stop := context.WithCancel(context.Background())
+	e.stop = stop
+	for _, loop := range []func(context.Context, time.Duration){e.syncLoop, e.watchMetadata, e.watchTrackers} {
+		e.running.Go(func() { loop(runCtx, interval) })
+	}
 	logger.Info("qbittorrent engine started", "version", versions.App, "webapi", versions.WebAPI, "tag", tag)
 	return e, nil
 }
 
-// connect logs in and prepares qBittorrent.
-func (e *Engine) connect(ctx context.Context, prefs PreferenceSettings) (qbt.Versions, error) {
+// connect logs in and prepares qBittorrent, also again after it was down.
+func (e *Engine) connect(ctx context.Context) (qbt.Versions, error) {
 	versions, err := e.client.Connect(ctx)
 	if err != nil {
 		return versions, fmt.Errorf("connect to qbittorrent: %w", err)
 	}
-	if err := enforcePreferences(ctx, e.client, prefs, e.logger); err != nil {
+	if err := enforcePreferences(ctx, e.client, e.prefs, e.logger); err != nil {
 		return versions, err
 	}
-	return versions, disableAltSpeedMode(ctx, e.client, e.logger)
+	if err := disableAltSpeedMode(ctx, e.client, e.logger); err != nil {
+		return versions, err
+	}
+	// qBittorrent keeps the limits, but may have been killed before it
+	// saved them.
+	e.limitsMu.Lock()
+	defer e.limitsMu.Unlock()
+	if e.limits == nil {
+		return versions, nil
+	}
+	return versions, e.setLimits(ctx, *e.limits)
+}
+
+// Available reports whether qBittorrent answered the last time it was asked
+// for the state of the torrents.
+func (e *Engine) Available() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return !e.closed && e.available
 }
 
 // Close stops the engine and logs out. qBittorrent goes on running, with its
@@ -224,8 +287,8 @@ func (e *Engine) Close() error {
 		e.mu.Lock()
 		e.closed = true
 		e.mu.Unlock()
-		e.stopWatcher()
-		<-e.watcherDone
+		e.stop()
+		e.running.Wait()
 		e.logout()
 	})
 	return nil
@@ -253,14 +316,33 @@ func (e *Engine) lookupLocked(hash engine.InfoHash) (*entry, error) {
 	return ent, nil
 }
 
-// lookup is lookupLocked for a method that only reads.
+// lookup is lookupLocked for a method that asks qBittorrent.
 func (e *Engine) lookup(ctx context.Context, hash engine.InfoHash) (*entry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	e.mu.Lock()
+	ent, err := e.lookupLocked(hash)
+	e.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return ent, e.reachable()
+}
+
+// reachable returns engine.ErrUnavailable while qBittorrent is down, for the
+// methods that need it: they fail at once then, not after a timeout, and do
+// not reach one that is back but not prepared yet.
+func (e *Engine) reachable() error {
+	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.lookupLocked(hash)
+	switch {
+	case e.closed:
+		return engine.ErrClosed
+	case !e.available:
+		return engine.ErrUnavailable
+	}
+	return nil
 }
 
 // begin returns the entry of hash for a method that changes it, with its op
@@ -322,25 +404,41 @@ func (e *Engine) currentID(ctx context.Context, ent *entry) (engine.InfoHash, er
 	return e.state(ent).id, nil
 }
 
-// find returns the torrent in qBittorrent, whoever added it, by its v1 info
-// hash. It returns false if there is none.
-func (e *Engine) find(ctx context.Context, hash engine.InfoHash) (qbt.Torrent, bool, error) {
-	list, err := e.client.Torrents(ctx, qbt.InfoFilter{Hashes: []engine.InfoHash{hash}})
-	if err != nil {
-		return qbt.Torrent{}, false, err
+// report returns what qBittorrent reports of ent now, and whether it has it.
+func (e *Engine) report(ctx context.Context, ent *entry) (qbt.Torrent, bool, error) {
+	t, found, err := e.find(ctx, e.state(ent).id, ent.hash)
+	if found {
+		e.update(ent, func(s *entryState) { s.identify(t) })
 	}
-	if len(list) == 0 {
-		// A hybrid torrent is not found by its v1 hash.
-		if list, err = e.client.Torrents(ctx, qbt.InfoFilter{}); err != nil {
+	return t, found, err
+}
+
+// find returns the torrent in qBittorrent with the v1 info hash hash, whoever
+// added it. id is the ID to try first; that of a hybrid torrent is not its v1
+// hash, so if it is not found, it is looked for among all torrents. It
+// returns false if there is none.
+func (e *Engine) find(ctx context.Context, id, hash engine.InfoHash) (qbt.Torrent, bool, error) {
+	for _, filter := range []qbt.InfoFilter{{Hashes: []engine.InfoHash{id}}, {}} {
+		list, err := e.client.Torrents(ctx, filter)
+		if err != nil {
 			return qbt.Torrent{}, false, err
 		}
-	}
-	for _, t := range list {
-		if isTorrent(t, hash) {
-			return t, true, nil
+		for _, t := range list {
+			if isTorrent(t, hash) {
+				return t, true, nil
+			}
 		}
 	}
 	return qbt.Torrent{}, false, nil
+}
+
+// engineError makes the error of a call match engine.ErrUnavailable if
+// qBittorrent did not answer or did not let vela in.
+func engineError(err error) error {
+	if errors.Is(err, qbt.ErrUnreachable) || errors.Is(err, qbt.ErrLoginFailed) || errors.Is(err, qbt.ErrBanned) {
+		return fmt.Errorf("%w: %w", engine.ErrUnavailable, err)
+	}
+	return err
 }
 
 // isTorrent tells whether t is the torrent with the v1 info hash.

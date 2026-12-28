@@ -67,6 +67,8 @@ func classify(err error) apiError {
 		return apiError{http.StatusConflict, gen.ErrorCodeMetadataPending, err.Error()}
 	case errors.Is(err, watch.ErrDisabled):
 		return apiError{http.StatusConflict, gen.ErrorCodeWatchDisabled, err.Error()}
+	case errors.Is(err, engine.ErrUnavailable):
+		return apiError{http.StatusServiceUnavailable, gen.ErrorCodeEngineUnavailable, "the torrent client is not available now, try again later"}
 	case errors.Is(err, service.ErrShuttingDown):
 		return apiError{http.StatusServiceUnavailable, gen.ErrorCodeShuttingDown, "the daemon is shutting down"}
 	default:

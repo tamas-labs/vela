@@ -236,7 +236,7 @@ func TestContractAdd(t *testing.T) {
 			}
 			rec.WriteHeader(http.StatusCreated)
 			rec.Body.WriteString(`{"id":"` + testHash + `","name":"x","state":"metadata","path":"Linux/Debian","sizeBytes":0,"doneBytes":0,"progress":0,` +
-				`"downRate":0,"upRate":0,"peers":0,"queuePosition":3,"paused":false,"pauseReason":null,"uploadedBytes":0,"addedAt":"2026-12-14T07:30:00Z","completedAt":null,"error":null}`)
+				`"downRate":0,"upRate":0,"peers":0,"queuePosition":3,"paused":false,"pauseReason":null,"uploadedBytes":0,"addedAt":"2026-12-14T07:30:00Z","completedAt":null,"error":null,"trackerMessage":null}`)
 			err := c.check(req, rec)
 			if err != nil {
 				t.Log(err)
@@ -261,7 +261,7 @@ func TestContractPauseReason(t *testing.T) {
 			rec.WriteHeader(http.StatusOK)
 			rec.Body.WriteString(`{"id":"` + testHash + `","name":"x","state":"paused","path":"","sizeBytes":1,"doneBytes":1,"progress":1,` +
 				`"downRate":0,"upRate":0,"peers":0,"queuePosition":1,"paused":false,"pauseReason":` + reason +
-				`,"uploadedBytes":2,"addedAt":"2026-12-14T07:30:00Z","completedAt":"2026-12-14T08:30:00Z","error":null}`)
+				`,"uploadedBytes":2,"addedAt":"2026-12-14T07:30:00Z","completedAt":"2026-12-14T08:30:00Z","error":null,"trackerMessage":null}`)
 			if err := c.check(req, rec); err != nil {
 				t.Errorf("check = %v, want none", err)
 			}
@@ -274,7 +274,7 @@ func TestContractPauseReason(t *testing.T) {
 func TestContractRejects(t *testing.T) {
 	c := newContract(t)
 	torrent := `{"id":"` + testHash + `","name":"x","state":"seeding","path":"","sizeBytes":1,"doneBytes":1,"progress":1,` +
-		`"downRate":0,"upRate":0,"peers":0,"queuePosition":1,"paused":false,"pauseReason":null,"uploadedBytes":0,"addedAt":"2026-12-14T07:30:00Z","completedAt":null,"error":null}`
+		`"downRate":0,"upRate":0,"peers":0,"queuePosition":1,"paused":false,"pauseReason":null,"uploadedBytes":0,"addedAt":"2026-12-14T07:30:00Z","completedAt":null,"error":null,"trackerMessage":null}`
 	for _, tc := range []struct {
 		name   string
 		target string

@@ -24,7 +24,7 @@ info:
       itself. A path may not lead out of the root.
     - An error comes as `{"error": {"code": "...", "message": "..."}}`. Clients
       branch on `code`; `message` is for people and may change.
-  version: 1.0.0
+  version: 1.1.0
   license:
     name: MIT
     identifier: MIT
@@ -51,16 +51,33 @@ paths:
     get:
       operationId: getHealth
       summary: Tell whether the daemon is up
-      description: Needs no API key, so that a monitor can call it.
+      description: |
+        Needs no API key, so that a monitor can call it. The daemon can be up
+        while its torrent client, a process of its own, is not: that is a
+        503. The daemon connects to it again on its own; until then the
+        torrents are listed as last known, and an operation that needs the
+        torrent client is answered with 503 (`engine_unavailable`).
       tags: [system]
       security: []
       responses:
         "200":
-          description: The daemon is up.
+          description: The daemon and its torrent client are up.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Health"
+        "503":
+          description: |
+            The daemon is up, but its torrent client cannot be reached: the
+            status is `engine_unavailable`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+              example:
+                status: engine_unavailable
+                version: v0.3.0
+                uptimeSeconds: 86400
         "500":
           $ref: "#/components/responses/Internal"
 
@@ -114,7 +131,7 @@ paths:
         "500":
           $ref: "#/components/responses/Internal"
         "503":
-          $ref: "#/components/responses/ShuttingDown"
+          $ref: "#/components/responses/Unavailable"
     post:
       operationId: addTorrent
       summary: Add a torrent
@@ -168,7 +185,7 @@ paths:
         "500":
           $ref: "#/components/responses/Internal"
         "503":
-          $ref: "#/components/responses/ShuttingDown"
+          $ref: "#/components/responses/Unavailable"
 
   /api/v1/torrents/{id}:
     parameters:
@@ -193,7 +210,7 @@ paths:
         "500":
           $ref: "#/components/responses/Internal"
         "503":
-          $ref: "#/components/responses/ShuttingDown"
+          $ref: "#/components/responses/Unavailable"
     patch:
       operationId: updateTorrent
       summary: Move a torrent in the queue
@@ -241,7 +258,7 @@ paths:
         "500":
           $ref: "#/components/responses/Internal"
         "503":
-          $ref: "#/components/responses/ShuttingDown"
+          $ref: "#/components/responses/Unavailable"
     delete:
       operationId: deleteTorrent
       summary: Remove a torrent
@@ -269,7 +286,7 @@ paths:
         "500":
           $ref: "#/components/responses/Internal"
         "503":
-          $ref: "#/components/responses/ShuttingDown"
+          $ref: "#/components/responses/Unavailable"
 
   /api/v1/torrents/{id}/files:
     parameters:
@@ -301,7 +318,7 @@ paths:
         "500":
           $ref: "#/components/responses/Internal"
         "503":
-          $ref: "#/components/responses/ShuttingDown"
+          $ref: "#/components/responses/Unavailable"
     put:
       operationId: selectTorrentFiles
       summary: Choose the files of a torrent to download
@@ -357,7 +374,7 @@ paths:
         "500":
           $ref: "#/components/responses/Internal"
         "503":
-          $ref: "#/components/responses/ShuttingDown"
+          $ref: "#/components/responses/Unavailable"
 
   /api/v1/torrents/{id}/pause:
     parameters:
@@ -385,7 +402,7 @@ paths:
         "500":
           $ref: "#/components/responses/Internal"
         "503":
-          $ref: "#/components/responses/ShuttingDown"
+          $ref: "#/components/responses/Unavailable"
 
   /api/v1/torrents/{id}/resume:
     parameters:
@@ -418,7 +435,7 @@ paths:
         "500":
           $ref: "#/components/responses/Internal"
         "503":
-          $ref: "#/components/responses/ShuttingDown"
+          $ref: "#/components/responses/Unavailable"
 
   /api/v1/torrents/{id}/redownload:
     parameters:
@@ -455,7 +472,7 @@ paths:
         "500":
           $ref: "#/components/responses/Internal"
         "503":
-          $ref: "#/components/responses/ShuttingDown"
+          $ref: "#/components/responses/Unavailable"
 
   /api/v1/folders:
     get:
@@ -495,7 +512,7 @@ paths:
         "500":
           $ref: "#/components/responses/Internal"
         "503":
-          $ref: "#/components/responses/ShuttingDown"
+          $ref: "#/components/responses/Unavailable"
 
   /api/v1/stats:
     get:
@@ -515,7 +532,7 @@ paths:
         "500":
           $ref: "#/components/responses/Internal"
         "503":
-          $ref: "#/components/responses/ShuttingDown"
+          $ref: "#/components/responses/Unavailable"
 
   /api/v1/settings:
     get:
@@ -538,7 +555,7 @@ paths:
         "500":
           $ref: "#/components/responses/Internal"
         "503":
-          $ref: "#/components/responses/ShuttingDown"
+          $ref: "#/components/responses/Unavailable"
     patch:
       operationId: updateSettings
       summary: Change settings
@@ -585,7 +602,7 @@ paths:
         "500":
           $ref: "#/components/responses/Internal"
         "503":
-          $ref: "#/components/responses/ShuttingDown"
+          $ref: "#/components/responses/Unavailable"
 
   /api/v1/watch/rescan:
     post:
@@ -609,7 +626,7 @@ paths:
         "500":
           $ref: "#/components/responses/Internal"
         "503":
-          $ref: "#/components/responses/ShuttingDown"
+          $ref: "#/components/responses/Unavailable"
 
   /api/v1/watch/events:
     get:
@@ -635,7 +652,7 @@ paths:
         "500":
           $ref: "#/components/responses/Internal"
         "503":
-          $ref: "#/components/responses/ShuttingDown"
+          $ref: "#/components/responses/Unavailable"
 
 components:
   securitySchemes:
@@ -722,8 +739,10 @@ components:
             error:
               code: request_too_large
               message: the request body is larger than 10 MiB
-    ShuttingDown:
-      description: The daemon is shutting down (`shutting_down`); try again later.
+    Unavailable:
+      description: |
+        The daemon is shutting down (`shutting_down`), or its torrent client
+        cannot be reached now (`engine_unavailable`); try again later.
       content:
         application/json:
           schema:
@@ -779,6 +798,7 @@ components:
         - addedAt
         - completedAt
         - error
+        - trackerMessage
       properties:
         id:
           type: string
@@ -857,6 +877,13 @@ components:
         error:
           type: [string, "null"]
           description: Why the torrent is in the `error` state; null otherwise.
+        trackerMessage:
+          type: [string, "null"]
+          description: |
+            Why no tracker of the torrent works, e.g. the text with which its
+            tracker refused it. The torrent is not stopped by it. Null while
+            a tracker works, for a torrent that does not run, and if the
+            torrent client of the daemon does not report it.
       example:
         id: c9e15763f722f23e98a29decdfae341b98d53056
         name: debian-13.2.0-amd64-netinst.iso
@@ -875,6 +902,7 @@ components:
         addedAt: "2026-12-14T07:30:00Z"
         completedAt: null
         error: null
+        trackerMessage: null
 
     PauseReason:
       type: string
@@ -1402,13 +1430,13 @@ components:
 
     Health:
       type: object
-      description: The daemon is up.
+      description: The daemon is up; `status` tells whether its torrent client is too.
       required: [status, version, uptimeSeconds]
       properties:
         status:
           type: string
-          enum: [ok]
-          x-enum-varnames: [HealthStatusOK]
+          enum: [ok, engine_unavailable]
+          x-enum-varnames: [HealthStatusOK, HealthStatusEngineUnavailable]
         version:
           type: string
           description: The version of the daemon.
@@ -1435,7 +1463,7 @@ components:
           description: The version of this API, `info.version` of this document.
       example:
         version: v0.3.0
-        apiVersion: 1.0.0
+        apiVersion: 1.1.0
 
     AddTorrentRequest:
       type: object
@@ -1490,6 +1518,7 @@ components:
         - `watch_disabled`: the watch folder is off (409)
         - `request_too_large`: the request body is too large (413)
         - `not_implemented`: the endpoint is not implemented yet (501)
+        - `engine_unavailable`: the torrent client of the daemon cannot be reached now (503)
         - `shutting_down`: the daemon is shutting down (503)
         - `internal`: any other error; the details are only in the log (500)
       enum:
@@ -1505,6 +1534,7 @@ components:
         - watch_disabled
         - request_too_large
         - not_implemented
+        - engine_unavailable
         - shutting_down
         - internal
 

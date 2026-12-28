@@ -528,6 +528,14 @@ func (s *Service) List(ctx context.Context) ([]Torrent, error) {
 	return ts, nil
 }
 
+// EngineAvailable reports whether the torrent client can be reached; see
+// engine.Engine.Available. While it cannot, Get and List report its last
+// known state, and an operation that needs it returns an error matching
+// engine.ErrUnavailable.
+func (s *Service) EngineAvailable() bool {
+	return s.eng.Available()
+}
+
 // Files returns the files of a torrent, with which are selected; see
 // engine.Engine.Files and SetFileSelection. A torrent
 // that could not be restored, or whose removal has not finished, is not in

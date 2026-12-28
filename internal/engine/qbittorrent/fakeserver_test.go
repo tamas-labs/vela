@@ -2,9 +2,11 @@ package qbittorrent
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,19 +27,29 @@ import (
 // fakeQBT is a qBittorrent in memory, with what the engine uses of the
 // WebAPI. It moves no data: a file is complete if it is on the disk with its
 // full size and is not all zeros. Like the real one, it reports the states
-// and sizes late, and answers 200 to a command for an unknown hash.
+// and sizes late, answers 200 to a command for an unknown hash, and gives each
+// session its own changes in sync/maindata.
 type fakeQBT struct {
-	// lag is how old the states of torrents/info can be.
+	// lag is how old the states of torrents/info and sync/maindata can be.
 	lag time.Duration
 
 	mu       sync.Mutex
 	prefs    map[string]any
 	torrents []*fakeTorrent
 	reported time.Time // when the states were last refreshed
-	calls    []string  // the methods called, without the login and app/
+	calls    []string  // the methods called, without the login, app/ and sync/
+	sessions map[string]*fakeSession
+	down     bool // no request is answered
 	// hook, if set, sees each request first and returns whether it answered
 	// it.
 	hook func(method string, w http.ResponseWriter, r *http.Request) bool
+}
+
+// fakeSession is a login: the rid of the last sync/maindata, and what it has
+// sent.
+type fakeSession struct {
+	rid  int64
+	sent map[string]map[string]any
 }
 
 type fakeTorrent struct {
@@ -55,12 +67,13 @@ type fakeTorrent struct {
 	checked       bool   // the data on the disk is known
 	broken        string // a state that replaces the real one, e.g. missingFiles
 	report        map[string]any
+	trackers      []qbt.Tracker
 }
 
 // newFake starts a fakeQBT with the preferences vela wants.
 func newFake(t *testing.T) (*fakeQBT, Options) {
 	t.Helper()
-	f := &fakeQBT{lag: 20 * time.Millisecond, prefs: map[string]any{}}
+	f := &fakeQBT{lag: 20 * time.Millisecond, prefs: map[string]any{}, sessions: map[string]*fakeSession{}}
 	for _, p := range preferences(settings()) {
 		f.prefs[p.key] = p.value
 	}
@@ -128,10 +141,16 @@ func (t *fakeTorrent) info() map[string]any {
 	case t.metaInfo == nil:
 		state = "metaDL"
 	}
+	refused, failed := false, false
+	for _, tr := range t.trackers {
+		refused = refused || tr.Status == qbt.TrackerError
+		failed = failed || tr.Status == qbt.TrackerNotWorking || tr.Status == qbt.TrackerUnreachable
+	}
 	return map[string]any{
 		"hash": t.id, "infohash_v1": t.v1, "name": name, "state": state, "save_path": t.savePath,
 		"content_path": content, "size": size, "total_size": total, "completed": completed,
 		"added_on": t.addedOn, "tags": t.tags, "num_seeds": 2, "num_leechs": 1, "dlspeed": 10, "upspeed": 20,
+		"uploaded": 5000, "has_tracker_error": refused && !t.stopped, "has_other_announce_error": failed && !t.stopped,
 	}
 }
 
@@ -226,6 +245,76 @@ func (f *fakeQBT) takeCalls() []string {
 	return calls
 }
 
+// setDown stops answering, or answers again.
+func (f *fakeQBT) setDown(down bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.down = down
+}
+
+// restart ends every session, as a restart of qBittorrent does.
+func (f *fakeQBT) restart() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sessions, f.down = map[string]*fakeSession{}, false
+}
+
+// reports returns what is reported of the torrents, refreshed if it is older
+// than the lag.
+func (f *fakeQBT) reports() []map[string]any {
+	if time.Since(f.reported) >= f.lag {
+		f.refresh()
+	}
+	list := make([]map[string]any, len(f.torrents))
+	for i, t := range f.torrents {
+		// Only the state and the sizes of the files are late.
+		now := t.info()
+		for _, key := range []string{"hash", "name", "total_size", "content_path", "tags"} {
+			t.report[key] = now[key]
+		}
+		list[i] = t.report
+	}
+	return list
+}
+
+// mainData returns what changed since the last reply to the session, or
+// everything if rid is not that of the reply.
+func (f *fakeQBT) mainData(s *fakeSession, rid string) map[string]any {
+	full := s.rid == 0 || rid != strconv.FormatInt(s.rid, 10)
+	if full {
+		s.sent = map[string]map[string]any{}
+	}
+	s.rid++
+	changes, removed := map[string]map[string]any{}, []string{}
+	now := map[string]map[string]any{}
+	for _, report := range f.reports() {
+		id := report["hash"].(string)
+		now[id] = maps.Clone(report)
+		delete(now[id], "hash")
+		for key, value := range now[id] {
+			if old, ok := s.sent[id][key]; !ok || old != value {
+				if changes[id] == nil {
+					changes[id] = map[string]any{}
+				}
+				changes[id][key] = value
+			}
+		}
+	}
+	for id := range s.sent {
+		if now[id] == nil {
+			removed = append(removed, id)
+		}
+	}
+	s.sent = now
+	data := map[string]any{"rid": s.rid, "torrents": changes}
+	if full {
+		data["full_update"] = true
+	} else if len(removed) > 0 {
+		data["torrents_removed"] = removed
+	}
+	return data
+}
+
 func (f *fakeQBT) count() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -236,10 +325,21 @@ func (f *fakeQBT) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	method := strings.TrimPrefix(r.URL.Path, "/api/v2/")
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.down {
+		panic(http.ErrAbortHandler) // closes the connection
+	}
 	if f.hook != nil && f.hook(method, w, r) {
 		return
 	}
-	if !strings.HasPrefix(method, "auth/") && !strings.HasPrefix(method, "app/") {
+	var session *fakeSession
+	if cookie, err := r.Cookie("SID"); err == nil {
+		session = f.sessions[cookie.Value]
+	}
+	if session == nil && method != "auth/login" {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+	if !strings.HasPrefix(method, "auth/") && !strings.HasPrefix(method, "app/") && !strings.HasPrefix(method, "sync/") {
 		f.calls = append(f.calls, method)
 	}
 	reply := func(v any) { _ = json.NewEncoder(w).Encode(v) }
@@ -253,7 +353,9 @@ func (f *fakeQBT) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	switch method {
 	case "auth/login":
-		http.SetCookie(w, &http.Cookie{Name: "SID", Value: "s", Path: "/"})
+		sid := rand.Text()
+		f.sessions[sid] = &fakeSession{}
+		http.SetCookie(w, &http.Cookie{Name: "SID", Value: sid, Path: "/"})
 		w.WriteHeader(http.StatusNoContent)
 	case "auth/logout", "transfer/setDownloadLimit", "transfer/setUploadLimit":
 	case "app/webapiVersion":
@@ -262,27 +364,25 @@ func (f *fakeQBT) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "v5.3.2")
 	case "app/preferences":
 		reply(f.prefs)
+	case "app/setPreferences":
+		var prefs map[string]any
+		_ = json.Unmarshal([]byte(r.PostFormValue("json")), &prefs)
+		maps.Copy(f.prefs, prefs)
 	case "transfer/speedLimitsMode":
 		_, _ = io.WriteString(w, "0")
 	case "torrents/add":
 		f.add(w, r)
 	case "torrents/info":
-		if time.Since(f.reported) >= f.lag {
-			f.refresh()
-		}
 		list := []map[string]any{}
 		tag, ids := r.PostFormValue("tag"), r.PostFormValue("hashes")
-		for _, t := range f.torrents {
-			if (tag == "" || t.tags == tag) && (ids == "" || slices.Contains(strings.Split(ids, "|"), t.id)) {
-				// Only the state and the sizes of the files are late.
-				now := t.info()
-				for _, key := range []string{"hash", "name", "total_size", "content_path"} {
-					t.report[key] = now[key]
-				}
-				list = append(list, t.report)
+		for _, t := range f.reports() {
+			if (tag == "" || t["tags"] == tag) && (ids == "" || slices.Contains(strings.Split(ids, "|"), t["hash"].(string))) {
+				list = append(list, t)
 			}
 		}
 		reply(list)
+	case "sync/maindata":
+		reply(f.mainData(session, r.PostFormValue("rid")))
 	case "torrents/start":
 		each(func(t *fakeTorrent) {
 			t.stopped, t.stopAfterMeta, t.broken = false, false, ""
@@ -301,11 +401,13 @@ func (f *fakeQBT) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			f.torrents = slices.DeleteFunc(f.torrents, func(o *fakeTorrent) bool { return o == t })
 		})
-	case "torrents/files", "torrents/export", "torrents/filePrio":
+	case "torrents/files", "torrents/export", "torrents/filePrio", "torrents/trackers":
 		t := f.find(r.PostFormValue("hash"))
 		switch {
 		case t == nil:
 			http.Error(w, "", http.StatusNotFound)
+		case method == "torrents/trackers":
+			reply(append([]qbt.Tracker{{URL: "** [DHT] **", Status: qbt.TrackerWorking}}, t.trackers...))
 		case method == "torrents/files":
 			reply(append([]qbt.File{}, t.files...))
 		case t.metaInfo == nil:

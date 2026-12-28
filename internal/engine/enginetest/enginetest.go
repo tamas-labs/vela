@@ -130,6 +130,9 @@ func testAddTorrent(t *testing.T, e engine.Engine) {
 	if st.BytesCompleted != 0 || st.Progress != 0 || st.BytesUploaded != 0 {
 		t.Errorf("BytesCompleted, Progress, BytesUploaded = %d, %v, %d; want zeros", st.BytesCompleted, st.Progress, st.BytesUploaded)
 	}
+	if st.TrackerMessage != "" {
+		t.Errorf("TrackerMessage = %q, want none for a torrent without a tracker", st.TrackerMessage)
+	}
 }
 
 func testAddPaused(t *testing.T, e engine.Engine) {
@@ -274,8 +277,14 @@ func testClosed(t *testing.T, e engine.Engine) {
 	ctx := t.Context()
 	data, hash := Torrent("closed.bin", 1000)
 	mustAdd(t, e, engine.AddRequest{Torrent: data, SavePath: t.TempDir()})
+	if !e.Available() {
+		t.Error("Available = false on a running engine")
+	}
 	if err := e.Close(); err != nil {
 		t.Fatalf("Close error = %v", err)
+	}
+	if e.Available() {
+		t.Error("Available = true after Close")
 	}
 
 	other, _ := Torrent("other.bin", 1000)

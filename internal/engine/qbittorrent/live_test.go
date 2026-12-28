@@ -8,6 +8,9 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -354,6 +357,39 @@ func TestLiveClient(t *testing.T) {
 	}
 	if next, err := c.MainData(ctx, full.RID); err != nil || next.FullUpdate {
 		t.Errorf("MainData(%d) = %+v, %v; want only the changes", full.RID, next, err)
+	}
+}
+
+// TestLiveTrackerRefuses adds a torrent whose tracker refuses it, and one
+// whose tracker takes it.
+func TestLiveTrackerRefuses(t *testing.T) {
+	t.Parallel()
+	e, _, _ := newLiveEngine(t)
+	ctx := t.Context()
+	// track adds a torrent with a tracker that gives reply. libtorrent asks
+	// a tracker on this machine only at the path /announce.
+	track := func(name, reply string) engine.InfoHash {
+		t.Helper()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, reply)
+		}))
+		t.Cleanup(srv.Close)
+		announce := srv.URL + "/announce"
+		data, hash := enginetest.Torrent(name, 1000)
+		data = append(fmt.Appendf(nil, "d8:announce%d:%s", len(announce), announce), data[1:]...)
+		if _, err := e.Add(ctx, engine.AddRequest{Torrent: data, SavePath: t.TempDir()}); err != nil {
+			t.Fatalf("Add error = %v", err)
+		}
+		return hash
+	}
+	fine := track("tracker-fine.bin", "d8:intervali1800e5:peers0:e")
+	refused := track("tracker-refuses.bin", "d14:failure reason18:client not allowede")
+	st := waitLive(t, e, refused, "refused", func(st engine.Status) bool { return st.TrackerMessage != "" })
+	if st.TrackerMessage != "client not allowed" || st.State != engine.StateDownloading {
+		t.Errorf("status = %+v, want the message of the tracker, still downloading", st)
+	}
+	if st, err := e.Get(ctx, fine); err != nil || st.TrackerMessage != "" {
+		t.Errorf("the torrent of the working tracker = %+v, %v; want no message", st, err)
 	}
 }
 

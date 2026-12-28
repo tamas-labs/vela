@@ -40,11 +40,20 @@ func (b *logBuffer) String() string {
 	return b.buf.String()
 }
 
+// engineUp is an EngineState that is always the same.
+type engineUp bool
+
+func (up engineUp) EngineAvailable() bool { return bool(up) }
+
 // newTestServer returns a Server that logs everything, from debug level, into
-// the returned buffer. Its API key is testAPIKey unless opts sets one.
+// the returned buffer. Its API key is testAPIKey and its torrent client is up
+// unless opts sets them.
 func newTestServer(opts Options) (*Server, *logBuffer) {
 	if opts.APIKey == "" {
 		opts.APIKey = testAPIKey
+	}
+	if opts.Engine == nil {
+		opts.Engine = engineUp(true)
 	}
 	var log logBuffer
 	opts.Logger = slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -95,6 +104,23 @@ func TestHealthAndVersion(t *testing.T) {
 	}
 	if want := (gen.Version{Version: "v1.2.3", ApiVersion: APIVersion}); version != want {
 		t.Errorf("version = %+v, want %+v", version, want)
+	}
+}
+
+// TestHealthEngineDown checks that the health is a 503, with the version of
+// the daemon, while the torrent client is down.
+func TestHealthEngineDown(t *testing.T) {
+	s, _ := newTestServer(Options{Version: "v1.2.3", Engine: engineUp(false)})
+	rec := newContract(t).serve(t, s.Handler(), httptest.NewRequest(http.MethodGet, "/api/v1/health", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", rec.Code)
+	}
+	var health gen.Health
+	if err := json.Unmarshal(rec.Body.Bytes(), &health); err != nil {
+		t.Fatal(err)
+	}
+	if health.Status != gen.HealthStatusEngineUnavailable || health.Version != "v1.2.3" {
+		t.Errorf("health = %+v, want engine_unavailable, v1.2.3", health)
 	}
 }
 
@@ -354,6 +380,7 @@ func TestClassify(t *testing.T) {
 		{fmt.Errorf("add: %w", engine.ErrAlreadyExists), http.StatusConflict, gen.ErrorCodeAlreadyExists},
 		{fmt.Errorf("pause: %w", service.ErrNotRestored), http.StatusConflict, gen.ErrorCodeNotRestored},
 		{fmt.Errorf("pause: %w", service.ErrRemovePending), http.StatusConflict, gen.ErrorCodeRemovePending},
+		{fmt.Errorf("pause: %w", engine.ErrUnavailable), http.StatusServiceUnavailable, gen.ErrorCodeEngineUnavailable},
 		{fmt.Errorf("list: %w", service.ErrShuttingDown), http.StatusServiceUnavailable, gen.ErrorCodeShuttingDown},
 		{&http.MaxBytesError{Limit: 1}, http.StatusRequestEntityTooLarge, gen.ErrorCodeRequestTooLarge},
 		{errNotImplemented, http.StatusNotImplemented, gen.ErrorCodeNotImplemented},

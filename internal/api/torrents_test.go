@@ -67,7 +67,7 @@ func newTorrentAPI(t *testing.T, limit int, rows ...store.Torrent) *torrentAPI {
 		_ = eng.Close()
 		_ = db.Close()
 	})
-	h := NewServer(Options{APIKey: testAPIKey, Torrents: svc, DownloadRoot: svc, Settings: svc}).Handler()
+	h := NewServer(Options{APIKey: testAPIKey, Engine: svc, Torrents: svc, DownloadRoot: svc, Settings: svc}).Handler()
 	return &torrentAPI{t: t, c: newContract(t), h: h, svc: svc, eng: eng, root: root}
 }
 
@@ -109,6 +109,55 @@ func wantError(t *testing.T, rec *httptest.ResponseRecorder, status int, code ge
 	}
 	if got := decodeError(t, rec).Code; got != code {
 		t.Errorf("code = %q, want %q", got, code)
+	}
+}
+
+// TestTrackerMessage reports the message of a tracker, and null without one.
+func TestTrackerMessage(t *testing.T) {
+	a := newTorrentAPI(t, 2)
+	refused := a.add("refused", "")
+	fine := a.add("fine", "")
+	if err := a.eng.Update(refused, func(st *engine.Status) { st.TrackerMessage = "client not allowed" }); err != nil {
+		t.Fatal(err)
+	}
+	var tr gen.Torrent
+	decode(t, a.get("/api/v1/torrents/"+refused.String()), &tr)
+	if tr.TrackerMessage == nil || *tr.TrackerMessage != "client not allowed" || tr.Error != nil {
+		t.Errorf("trackerMessage, error = %v, %v; want the message and null", tr.TrackerMessage, tr.Error)
+	}
+	rec := a.get("/api/v1/torrents/" + fine.String())
+	if !strings.Contains(rec.Body.String(), `"trackerMessage":null`) {
+		t.Errorf("body = %s, want trackerMessage null", rec.Body)
+	}
+}
+
+// TestEngineDown checks the API while the torrent client is down: the list
+// stays, a change is a 503, and all is well once it is back.
+func TestEngineDown(t *testing.T) {
+	a := newTorrentAPI(t, 2)
+	hash := a.add("one", "")
+	pause := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/torrents/"+hash.String()+"/pause", nil)
+		req.Header.Set("X-API-Key", testAPIKey)
+		return a.c.serve(t, a.h, req)
+	}
+	a.eng.SetAvailable(false)
+	if rec := a.get("/api/v1/health"); rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("health: status = %d, want 503", rec.Code)
+	}
+	var list []gen.Torrent
+	decode(t, a.get("/api/v1/torrents"), &list)
+	if len(list) != 1 || list[0].State != gen.TorrentStateMetadata {
+		t.Errorf("list = %+v, want the torrent as last known", list)
+	}
+	wantError(t, pause(), http.StatusServiceUnavailable, gen.ErrorCodeEngineUnavailable)
+	wantError(t, a.get("/api/v1/torrents/"+hash.String()+"/files"), http.StatusServiceUnavailable, gen.ErrorCodeEngineUnavailable)
+	a.eng.SetAvailable(true)
+	if rec := a.get("/api/v1/health"); rec.Code != http.StatusOK {
+		t.Errorf("health after the outage: status = %d, want 200", rec.Code)
+	}
+	if rec := pause(); rec.Code >= 300 {
+		t.Errorf("pause after the outage: status = %d; body: %s", rec.Code, rec.Body)
 	}
 }
 

@@ -93,6 +93,14 @@ type Engine interface {
 	// ErrInvalidInput for a negative limit.
 	SetRateLimits(ctx context.Context, limits RateLimits) error
 
+	// Available reports whether the torrent client can be reached. One that
+	// runs in this process always can, until Close; one that is a process
+	// of its own may be down. The engine then connects to it again on its
+	// own. Until it has, Get and List return what the client last reported,
+	// so no torrent seems gone or stopped, and the other methods return
+	// ErrUnavailable. It does not wait for the network.
+	Available() bool
+
 	// Close stops the engine and releases its resources. After Close every
 	// other method returns ErrClosed.
 	Close() error
@@ -115,6 +123,9 @@ var (
 	// ErrMetadataPending means the torrent has no metadata yet, so it has
 	// no files to select.
 	ErrMetadataPending = errors.New("the metadata of the torrent is not there yet")
+	// ErrUnavailable means the torrent client cannot be reached now; see
+	// Engine.Available. The call can be tried again later.
+	ErrUnavailable = errors.New("the torrent client is not available")
 	// ErrClosed means the engine was closed.
 	ErrClosed = errors.New("torrent engine is closed")
 )
@@ -261,4 +272,9 @@ type Status struct {
 	// Error describes the error that stopped the torrent; set only in
 	// StateError.
 	Error string
+	// TrackerMessage tells why no tracker of the torrent works, e.g. the
+	// text with which its tracker refused it. It does not stop the torrent,
+	// so it is not an Error; it is empty while a tracker works, in
+	// StatePaused and StateError, and for an engine that does not report it.
+	TrackerMessage string
 }

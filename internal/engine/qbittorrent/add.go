@@ -36,19 +36,24 @@ func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status,
 	if err := e.reserve(ent); err != nil {
 		return engine.Status{}, err
 	}
+	if err := e.reachable(); err != nil {
+		e.forget(ent)
+		return engine.Status{}, err
+	}
 	// Until the end no other method finds the torrent.
 	if err := e.add(ctx, ent, req); err != nil {
 		e.forget(ent)
-		return engine.Status{}, err
+		return engine.Status{}, engineError(err)
 	}
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	ent.ready = true
 	ent.changed = time.Now()
+	ent.report = &report // until the snapshot has the torrent
 	e.order = append(e.order, ent)
 	e.logger.Info("torrent added", "hash", ent.hash, "name", ent.name, "save_path", ent.savePath)
-	return ent.status(&report, ent.changed, e.settle), nil
+	return e.statusLocked(ent), nil
 }
 
 // parse reads the torrent of req. It returns its entry, and a report as
@@ -168,7 +173,7 @@ func (e *Engine) addFailed(ctx context.Context, ent *entry, started time.Time, e
 	// up. Whether the torrent is there tells which.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
-	t, found, ferr := e.find(ctx, ent.hash)
+	t, found, ferr := e.find(ctx, ent.hash, ent.hash)
 	switch {
 	case ferr != nil || !found:
 		return wrapped
@@ -189,7 +194,7 @@ func (e *Engine) waitAdded(ctx context.Context, hash engine.InfoHash) (qbt.Torre
 	ctx, cancel := context.WithTimeoutCause(ctx, addTimeout, errors.New("qbittorrent took the torrent, but does not list it"))
 	defer cancel()
 	for {
-		t, found, err := e.find(ctx, hash)
+		t, found, err := e.find(ctx, hash, hash)
 		if err == nil && found {
 			return t, nil
 		}

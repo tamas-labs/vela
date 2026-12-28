@@ -99,9 +99,10 @@ func (s *Service) setLowSpace(on bool, msg string, args ...any) {
 // pauseDownloadsLocked pauses the running torrents in StateMetadata or
 // StateDownloading for low disk space: queued, paused and seeding torrents
 // are left as they are. A failure is logged, and the next check tries
-// again. The caller holds mu too.
+// again, as it does if the torrent client cannot be reached now. The caller
+// holds mu too.
 func (s *Service) pauseDownloadsLocked(ctx context.Context) {
-	if !s.anyRunningLocked() {
+	if !s.eng.Available() || !s.anyRunningLocked() {
 		return
 	}
 	sts, err := s.eng.List(ctx)

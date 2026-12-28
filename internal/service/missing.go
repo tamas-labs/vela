@@ -185,7 +185,7 @@ func mayMissFiles(t Torrent) bool {
 func (s *Service) missingFiles(ctx context.Context, t Torrent) (int, bool) {
 	files, err := s.Files(ctx, t.InfoHash)
 	if err != nil {
-		if !errors.Is(err, engine.ErrNotFound) && !errors.Is(err, ErrShuttingDown) {
+		if !errors.Is(err, engine.ErrNotFound) && !errors.Is(err, ErrShuttingDown) && !errors.Is(err, engine.ErrUnavailable) {
 			s.logger.Warn("list the files to check", "hash", t.InfoHash, "name", t.Name, "err", err)
 		}
 		return 0, false
