@@ -174,7 +174,7 @@ func (e *Engine) linkLocked(ent *entry) {
 	t := e.snapshot.find(ent)
 	if t != nil {
 		ent.report, ent.missingSince = t, time.Time{}
-		ent.uploaded = max(ent.uploaded, t.Uploaded)
+		ent.countUpload(t)
 		ent.identify(*t)
 		if !trackerFails(t) {
 			ent.trackerMessage = ""
