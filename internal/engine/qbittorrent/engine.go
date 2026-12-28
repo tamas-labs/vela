@@ -162,8 +162,13 @@ type entryState struct {
 	report *qbt.Torrent
 	// uploaded is the most bytes ever reported as uploaded: after a crash
 	// qBittorrent goes on from the count it saved last, but
-	// engine.Status.BytesUploaded must not shrink.
-	uploaded int64
+	// engine.Status.BytesUploaded must not shrink. A torrent removed in the
+	// WebUI and added there again counts from zero: that comes on top of
+	// uploadedBefore, what uploaded was then. addedOn, when qBittorrent says
+	// it was added, tells it from one that was only away for a while.
+	uploaded       int64
+	uploadedBefore int64
+	addedOn        int64
 	// missingSince is when a snapshot first did not have the torrent, zero
 	// if the last one has it.
 	missingSince time.Time
@@ -171,6 +176,17 @@ type entryState struct {
 	// known, and trackersAsked when the trackers were last asked for.
 	trackerMessage string
 	trackersAsked  time.Time
+}
+
+// countUpload takes the uploaded bytes from a report t of the torrent.
+func (s *entryState) countUpload(t *qbt.Torrent) {
+	if t.AddedOn != 0 && t.AddedOn != s.addedOn {
+		if s.addedOn != 0 {
+			s.uploadedBefore = s.uploaded
+		}
+		s.addedOn = t.AddedOn
+	}
+	s.uploaded = max(s.uploaded, s.uploadedBefore+t.Uploaded)
 }
 
 // identify notes the ID of the torrent from a report t of it. One without

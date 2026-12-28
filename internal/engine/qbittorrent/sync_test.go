@@ -169,6 +169,54 @@ func TestUploadedDoesNotShrink(t *testing.T) {
 	}
 }
 
+// TestUploadedAddedAgain checks that a torrent removed in the WebUI and added
+// there again, whose count starts from zero, is counted on top of what it had
+// before, but one that was only away is not.
+func TestUploadedAddedAgain(t *testing.T) {
+	hash := enginetest.Hash("uploaded again")
+	ent := &entry{hash: hash}
+	ent.id, ent.ready, ent.report = hash, true, &qbt.Torrent{}
+	e := &Engine{
+		tag: "vela", settle: time.Second, logger: slog.New(slog.DiscardHandler),
+		torrents: map[engine.InfoHash]*entry{hash: ent}, order: []*entry{ent},
+	}
+	at := time.Now()
+	for i, step := range []struct {
+		name              string
+		addedOn, reported int64 // addedOn is 0 if the torrent is not there
+		want              int64
+	}{
+		{"first", 1000, 100, 100},
+		{"missing", 0, 0, 100},
+		{"gone", 0, 0, 100},
+		{"back, the same one", 1000, 100, 100},
+		{"missing again", 0, 0, 100},
+		{"gone again", 0, 0, 100},
+		{"added again", 2000, 0, 100},
+		{"it uploads", 2000, 50, 150},
+		{"an older count after a crash", 2000, 40, 150},
+		{"it goes on", 2000, 70, 170},
+		{"added again between two rounds, with an earlier clock", 1500, 5, 175},
+		{"it uploads too", 1500, 10, 180},
+	} {
+		torrents := ""
+		if step.addedOn != 0 {
+			torrents = fmt.Sprintf(`"%s":{"infohash_v1":"%s","state":"stalledUP","added_on":%d,"uploaded":%d}`,
+				hash, hash, step.addedOn, step.reported)
+		}
+		var data qbt.MainData
+		if err := json.Unmarshal([]byte(`{"rid":1,"full_update":true,"torrents":{`+torrents+`}}`), &data); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.apply(data, at.Add(time.Duration(i)*2*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if st, err := e.Get(t.Context(), hash); err != nil || st.BytesUploaded != step.want {
+			t.Errorf("%s: BytesUploaded = %d, %v; want %d", step.name, st.BytesUploaded, err, step.want)
+		}
+	}
+}
+
 // TestReadsDoNotCall checks that Get and List send no request.
 func TestReadsDoNotCall(t *testing.T) {
 	e, f := newFakeEngine(t)
