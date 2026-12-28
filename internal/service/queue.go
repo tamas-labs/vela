@@ -338,6 +338,10 @@ func (s *Service) Remove(ctx context.Context, hash engine.InfoHash, deleteFiles 
 	if err != nil {
 		return err
 	}
+	if ent.waiting {
+		// The engine would not find it, but the torrent client may have it.
+		return fmt.Errorf("remove torrent: %s: %w: %w", hash, errWaiting, engine.ErrUnavailable)
+	}
 	if deleteFiles {
 		if err := s.checkSaveDir(ent); err != nil {
 			return fmt.Errorf("delete the files of %s: %w", hash, err)
@@ -455,6 +459,8 @@ func (s *Service) runningLocked(hash engine.InfoHash) (*entry, error) {
 		return nil, err
 	}
 	switch {
+	case ent.waiting:
+		return nil, fmt.Errorf("%s: %w: %w", hash, errWaiting, engine.ErrUnavailable)
 	case ent.removing:
 		return nil, fmt.Errorf("%s: %w; only Remove works on it", hash, ErrRemovePending)
 	case ent.broken != nil:
@@ -539,7 +545,8 @@ func (s *Service) startQueuedLocked(ctx context.Context) {
 // magnet links, the completion of downloads and the errors that stop
 // torrents, counts the uploaded bytes, and starts queued torrents when a
 // download finishes or fails. It also deletes the saved rows that Remove
-// could not. Once every seedInterval it checks the seed limits and saves the
+// could not, and goes on with a restore the torrent client did not let end.
+// Once every seedInterval it checks the seed limits and saves the
 // uploaded bytes, and once every spaceCheckInterval the free space. It
 // returns when Close is called, after the round it is in. Its calls run on
 // abort, so Close can cancel the round when it stops waiting. A round holds
@@ -561,6 +568,7 @@ func (s *Service) poll(interval time.Duration) {
 		case <-ticker.C:
 			s.opMu.Lock()
 			s.applyRateLimitsLocked(ctx)
+			s.restoreWaitingLocked(ctx)
 			s.watchLocked(ctx)
 			s.mu.Lock()
 			s.startQueuedLocked(ctx)
@@ -600,7 +608,7 @@ func (s *Service) watchLocked(ctx context.Context) {
 	}
 	s.countUploadsLocked(sts)
 	for _, st := range sts {
-		if ent, ok := s.torrents[st.InfoHash]; ok {
+		if ent, ok := s.torrents[st.InfoHash]; ok && ent.broken == nil {
 			s.saveChangesLocked(ctx, ent, st)
 		}
 	}

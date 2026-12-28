@@ -16,7 +16,8 @@ import (
 // Add adds a torrent from a magnet link or .torrent file. The info hash is
 // computed here, so a torrent the engine already has is refused without
 // asking qBittorrent; one that qBittorrent has from someone else is refused
-// too, with the same error.
+// too, with the same error. One it kept from an earlier run of vela is taken
+// over (see reconcile.go).
 //
 // A torrent with files to skip, or with files to look for (req.Completed),
 // must not download anything before that is done: a .torrent file is added
@@ -41,7 +42,17 @@ func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status,
 		return engine.Status{}, err
 	}
 	// Until the end no other method finds the torrent.
-	if err := e.add(ctx, ent, req); err != nil {
+	t, kept, err := e.kept(ctx, ent)
+	switch {
+	case err != nil:
+	case kept:
+		report = t
+		err = e.adopt(ctx, ent, req, t)
+	default:
+		err = e.add(ctx, ent, req)
+		e.noteForeign(err)
+	}
+	if err != nil {
 		e.forget(ent)
 		return engine.Status{}, engineError(err)
 	}
@@ -52,7 +63,11 @@ func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status,
 	ent.changed = time.Now()
 	ent.report = &report // until the snapshot has the torrent
 	e.order = append(e.order, ent)
-	e.logger.Info("torrent added", "hash", ent.hash, "name", ent.name, "save_path", ent.savePath)
+	msg := "torrent added"
+	if kept {
+		msg = "torrent taken over from qbittorrent"
+	}
+	e.logger.Info(msg, "hash", ent.hash, "name", ent.name, "save_path", ent.savePath)
 	return e.statusLocked(ent), nil
 }
 
@@ -246,7 +261,7 @@ func (e *Engine) prepare(ctx context.Context, ent *entry, w *pendingWork) error 
 		err = e.client.Stop(ctx, id)
 	case !paused:
 		err = e.client.Start(ctx, id)
-	case w.completed:
+	case w.completed && !w.checked:
 		// A torrent added stopped is not checked, so it would be reported
 		// with nothing downloaded until it is started.
 		err = e.client.Recheck(ctx, id)

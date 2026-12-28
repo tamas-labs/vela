@@ -133,6 +133,7 @@ func TestAddDuplicate(t *testing.T) {
 		t.Errorf("Add again called %v, want no request", calls)
 	}
 
+	opts.Tag = "other"
 	other := startFakeEngine(t, opts)
 	if _, err := other.Add(t.Context(), engine.AddRequest{Torrent: data, SavePath: "/x"}); !errors.Is(err, engine.ErrAlreadyExists) {
 		t.Errorf("Add of a foreign torrent: error = %v, want ErrAlreadyExists", err)

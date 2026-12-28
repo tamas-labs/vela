@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/tamas-labs/vela/internal/engine/anacrolix"
 	"github.com/tamas-labs/vela/internal/engine/enginetest"
 	"github.com/tamas-labs/vela/internal/engine/qbittorrent/qbt"
+	"github.com/tamas-labs/vela/internal/service"
 )
 
 // waitLive polls Get until ok accepts the status.
@@ -269,6 +271,110 @@ func TestLiveGone(t *testing.T) {
 	}
 	if err := e.Remove(ctx, hash, true); err != nil {
 		t.Errorf("Remove error = %v; a torrent that is gone must be removable", err)
+	}
+}
+
+// TestLiveReconcile restarts vela while qBittorrent keeps its torrents, after
+// it lost them, after vela lost one, and with another download root.
+func TestLiveReconcile(t *testing.T) {
+	t.Parallel()
+	_, c, opts := newLiveEngine(t) // for its cleanup
+	d := newDaemonWith(t, opts)
+	ctx := t.Context()
+	d.start(10)
+	full := func(tr service.Torrent) bool { return !tr.CompletedAt.IsZero() && tr.State == engine.StateSeeding }
+	seeds, seedsHash, file := liveData(t, "seeds", d.root)
+	paused, pausedHash, _ := liveData(t, "paused-seed", d.root)
+	loads, loadsHash := enginetest.Torrent("loads.bin", 1000)
+	magnet := enginetest.Hash("live reconcile")
+	d.add(seeds, "", false)
+	d.add(paused, "", false)
+	d.add(loads, "", false)
+	if _, err := d.svc.Add(ctx, service.Source{Magnet: enginetest.Magnet(magnet, "magnet")}, "", false); err != nil {
+		t.Fatal(err)
+	}
+	d.wait(seedsHash, "complete", full)
+	d.wait(pausedHash, "complete", full)
+	if err := d.svc.Pause(ctx, pausedHash); err != nil {
+		t.Fatal(err)
+	}
+	inQBT := func() map[string]qbt.Torrent {
+		t.Helper()
+		list, err := c.Torrents(ctx, qbt.InfoFilter{Tag: opts.Tag})
+		if err != nil {
+			t.Fatal(err)
+		}
+		byHash := map[string]qbt.Torrent{}
+		for _, torrent := range list {
+			byHash[torrent.InfohashV1] = torrent
+		}
+		return byHash
+	}
+	check := func(what string) {
+		t.Helper()
+		d.wait(seedsHash, what+": seeding", full)
+		d.wait(pausedHash, what+": paused and complete", func(tr service.Torrent) bool {
+			return tr.State == engine.StatePaused && tr.Progress == 1
+		})
+		d.waitState(loadsHash, engine.StateDownloading)
+		d.waitState(magnet, engine.StateMetadata)
+		if order := d.order(); !slices.Equal(order, []engine.InfoHash{seedsHash, pausedHash, loadsHash, magnet}) {
+			t.Errorf("%s: order = %v", what, order)
+		}
+	}
+	check("at first")
+	before := inQBT()
+
+	d.start(10)
+	check("kept")
+	d.wantLog("torrents reconciled", "kept=4", "added=0", "misplaced=0", "stopped=0")
+	for hash, torrent := range inQBT() {
+		if torrent.AddedOn != before[hash].AddedOn {
+			t.Errorf("torrent %s was added again", hash)
+		}
+	}
+
+	d.stop()
+	for hash := range before {
+		id, err := engine.ParseInfoHash(hash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Delete(ctx, false, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.start(10)
+	check("lost")
+	d.wantLog("torrents reconciled", "kept=0", "added=4", "misplaced=0", "stopped=0")
+
+	d.stop()
+	if err := d.db.DeleteTorrent(ctx, loadsHash); err != nil {
+		t.Fatal(err)
+	}
+	d.start(10)
+	d.wantLog("torrents reconciled", "kept=3", "added=0", "misplaced=0", "stopped=1")
+	stopped := func(hash engine.InfoHash) {
+		t.Helper()
+		for deadline := time.Now().Add(20 * time.Second); phases[inQBT()[hash.String()].State] != phaseStopped; time.Sleep(50 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("torrent %s is not stopped in time: %+v", hash, inQBT()[hash.String()])
+			}
+		}
+	}
+	stopped(loadsHash)
+
+	d.root = t.TempDir()
+	d.start(10)
+	d.wantLog("torrents reconciled", "misplaced=3", "stopped=1")
+	d.waitState(seedsHash, engine.StateError)
+	stopped(seedsHash)
+	if err := d.svc.Remove(ctx, seedsHash, true); err != nil {
+		t.Errorf("Remove error = %v", err)
+	}
+	time.Sleep(time.Second) // qBittorrent would delete them in the background
+	if _, err := os.Stat(file); err != nil {
+		t.Errorf("the files in the other directory: %v, want them kept", err)
 	}
 }
 

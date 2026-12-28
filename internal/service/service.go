@@ -172,6 +172,9 @@ type Service struct {
 	changed  chan struct{}
 	torrents map[engine.InfoHash]*entry
 	queue    []engine.InfoHash // the queued torrents, the next to start first
+	// restoring is set until every saved torrent has been put back in the
+	// engine, under opMu; see restoreRowsLocked.
+	restoring bool
 
 	// The rate limits the engine has, once set, and the last failure to
 	// set them; under opMu. See applyRateLimitsLocked.
@@ -255,6 +258,9 @@ type entry struct {
 	// removing is set with broken when the torrent is removed but its saved
 	// row is not deleted yet; the poll loop tries again.
 	removing bool
+	// waiting is set with broken for a saved torrent whose restore, or
+	// whose removal, waits for the torrent client; see waitLocked.
+	waiting bool
 }
 
 // Source is a torrent to add: exactly one of Magnet and Torrent is set.
@@ -295,7 +301,10 @@ type Torrent struct {
 // saved in st back in eng, in their order: a paused torrent stays paused, a
 // completed one seeds, and the others go through the download queue. A
 // torrent that cannot be restored is reported in StateError (see
-// ErrNotRestored) and the others still start. The caller keeps ownership of
+// ErrNotRestored) and the others still start. If the torrent client becomes
+// unavailable meanwhile, the torrents left are restored once it is back; until
+// then they are in StateError too, and Add and every operation on them return
+// an error matching engine.ErrUnavailable. The caller keeps ownership of
 // eng and st: Close closes neither, and the caller closes them after Close.
 func New(ctx context.Context, eng engine.Engine, st store.Store, opts Options) (*Service, error) {
 	if opts.AltSpeed == (AltSpeed{}) {
@@ -411,6 +420,10 @@ func (s *Service) Add(ctx context.Context, src Source, dir string, paused bool) 
 
 	s.lock()
 	defer s.unlock()
+	if s.restoring {
+		// The torrent may be one that still waits.
+		return Torrent{}, fmt.Errorf("add torrent: the saved torrents are not all restored yet: %w", engine.ErrUnavailable)
+	}
 	queue := false
 	if !paused {
 		active, err := s.activeLocked(ctx)
