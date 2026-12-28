@@ -47,6 +47,13 @@ func (e *Engine) Resume(ctx context.Context, hash engine.InfoHash) error {
 		return err
 	}
 	defer ent.op.Unlock()
+	if e.state(ent).misplaced {
+		if ok, err := e.resumeMisplaced(ctx, ent); err != nil {
+			return callError("resume", hash, err)
+		} else if !ok {
+			return nil
+		}
+	}
 	id, err := e.currentID(ctx, ent)
 	if err != nil {
 		return callError("resume", hash, err)
@@ -73,6 +80,9 @@ func (e *Engine) Verify(ctx context.Context, hash engine.InfoHash) error {
 	if err == nil && !found {
 		err = errGone
 	}
+	if err == nil {
+		err = e.stillMisplaced(ent, t)
+	}
 	if err != nil {
 		return callError("verify", hash, err)
 	}
@@ -95,16 +105,24 @@ func (e *Engine) Verify(ctx context.Context, hash engine.InfoHash) error {
 }
 
 // Remove takes the torrent out of qBittorrent, which deletes the files, with
-// deleteFiles, in the background.
+// deleteFiles, in the background. If the torrent is saved in another directory
+// than vela has it, e.g. as it was moved in the WebUI, its files stay: the
+// caller did not mean, nor check, that one.
 func (e *Engine) Remove(ctx context.Context, hash engine.InfoHash, deleteFiles bool) error {
 	ent, err := e.begin(ctx, hash)
 	if err != nil {
 		return err
 	}
 	defer ent.op.Unlock()
-	_, found, err := e.report(ctx, ent)
+	t, found, err := e.report(ctx, ent)
 	if err != nil {
 		return callError("remove", hash, err)
+	}
+	if found && deleteFiles {
+		if err := ent.placeError(t); err != nil {
+			e.logger.Warn("the files of a removed torrent are not deleted", "hash", hash, "err", err)
+			deleteFiles = false
+		}
 	}
 	if !found && deleteFiles {
 		e.logger.Warn("the files of a removed torrent are not deleted", "hash", hash, "save_path", ent.savePath, "err", errGone)

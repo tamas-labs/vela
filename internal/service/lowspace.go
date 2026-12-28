@@ -169,21 +169,27 @@ func (s *Service) endLowSpacePausesLocked(ctx context.Context) {
 
 // restoreSpaceLocked decides the guard before the saved torrents are put
 // back: it was on if a torrent was saved paused for low disk space, and the
-// free space turns it on or off from there. Once it is off, the saved
-// pauses for low disk space end in rows, so the restore starts those
-// torrents in their order; a failure to save is logged, and the first check
-// of the poll loop tries again. The caller holds mu too.
-func (s *Service) restoreSpaceLocked(ctx context.Context, rows []store.Torrent) {
-	lowSpace := func(row store.Torrent) bool {
-		return !row.Removing && row.PauseReason == string(PauseLowDiskSpace)
-	}
-	s.lowSpace.Store(slices.ContainsFunc(rows, lowSpace))
+// free space turns it on or off from there. The caller holds mu too.
+func (s *Service) restoreSpaceLocked(rows []store.Torrent) {
+	s.lowSpace.Store(slices.ContainsFunc(rows, savedLowSpace))
 	s.decideSpaceLocked()
+}
+
+// savedLowSpace reports whether a saved torrent is paused for low disk space.
+func savedLowSpace(row store.Torrent) bool {
+	return !row.Removing && row.PauseReason == string(PauseLowDiskSpace)
+}
+
+// endSavedSpacePausesLocked ends the saved pauses for low disk space in rows,
+// torrents about to be restored, if the guard is off: the restore starts
+// them in their order. A failure to save is logged, and the first check of
+// the poll loop tries again.
+func (s *Service) endSavedSpacePausesLocked(ctx context.Context, rows []store.Torrent) {
 	if s.lowSpace.Load() {
 		return
 	}
 	for i, row := range rows {
-		if !lowSpace(row) {
+		if !savedLowSpace(row) {
 			continue
 		}
 		if err := s.savePauseReason(ctx, row.InfoHash, "", row.SeedLimitExempt); err != nil {

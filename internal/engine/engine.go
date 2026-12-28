@@ -18,7 +18,8 @@ type Engine interface {
 	// metadata is there, unless req.Paused is set.
 	//
 	// It returns ErrInvalidInput for an invalid request and ErrAlreadyExists
-	// when a torrent with the same info hash was already added.
+	// when a torrent with the same info hash was already added. An engine
+	// that is a Reconciler takes over a torrent its client kept.
 	Add(ctx context.Context, req AddRequest) (Status, error)
 
 	// Get returns the status of one torrent.
@@ -104,6 +105,21 @@ type Engine interface {
 	// Close stops the engine and releases its resources. After Close every
 	// other method returns ErrClosed.
 	Close() error
+}
+
+// Reconciler is an Engine whose torrent client keeps its torrents itself, so
+// it still has them when the daemon starts again. Its Add takes over such a
+// torrent, with the pause and the file selection of the request and without
+// checking its data again; if the client saves it in another directory, the
+// torrent goes to StateError.
+type Reconciler interface {
+	Engine
+
+	// Restored tells the engine that every saved torrent was added. It
+	// stops those that the client kept but that were not added, and leaves
+	// them and their files there. It returns ErrUnavailable if the torrent
+	// client cannot be reached; it can be called again then.
+	Restored(ctx context.Context) error
 }
 
 // Errors returned by Engine methods, possibly wrapped; test them with

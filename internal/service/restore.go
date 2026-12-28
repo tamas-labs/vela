@@ -25,63 +25,163 @@ var ErrNotRestored = errors.New("torrent could not be restored")
 // at the next start; only Remove works on it. Test for it with errors.Is.
 var ErrRemovePending = errors.New("removal not finished")
 
+// errWaiting is the reason of a saved torrent that waits for the torrent
+// client, which was not available when its turn came at startup; see
+// waitLocked. It is not saved: it passes.
+var errWaiting = errors.New("the torrent client was not available at startup, trying again")
+
 // restore puts the saved torrents back in the engine, in their order in the
 // queue, before the poll loop starts. A torrent that cannot be restored is
 // kept in StateError and the others go on; the removal of a torrent the user
-// removed is finished instead. Only a failure to read the store is returned.
+// removed is finished instead. If the torrent client becomes unavailable
+// meanwhile, the torrents left wait, and the poll loop goes on with them.
+// Only a failure to read the store is returned.
 func (s *Service) restore(ctx context.Context) error {
 	rows, err := s.store.ListTorrents(ctx)
 	if err != nil {
 		return fmt.Errorf("read the saved torrents: %w", err)
 	}
 	s.lock()
-	defer s.unlock()
-	s.restoreSpaceLocked(ctx, rows)
-	active, restored, failed := 0, 0, 0
-	for _, row := range rows {
+	s.restoreSpaceLocked(rows)
+	s.unlock()
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	s.restoreRowsLocked(ctx, rows)
+	return nil
+}
+
+// restoreWaitingLocked goes on with a restore that the torrent client did not
+// let end, once it is available again. The rows are read again, as Move may
+// have changed their order.
+func (s *Service) restoreWaitingLocked(ctx context.Context) {
+	if !s.restoring || !s.eng.Available() {
+		return
+	}
+	rows, err := s.store.ListTorrents(ctx)
+	if err != nil {
+		s.logger.Warn("read the saved torrents", "err", err)
+		return
+	}
+	s.restoreRowsLocked(ctx, rows)
+}
+
+// restoreRowsLocked restores the torrents of rows that the service does not
+// have yet, or that wait. Then it tells an engine that keeps its torrents
+// itself that these were all. It sets restoring if the torrent client did not
+// let it end. It takes mu for one torrent at a time, so Get and List do not
+// wait for all of them.
+func (s *Service) restoreRowsLocked(ctx context.Context, rows []store.Torrent) {
+	rows = slices.DeleteFunc(rows, func(row store.Torrent) bool {
+		ent, ok := s.torrents[row.InfoHash]
+		return ok && !ent.waiting
+	})
+	s.restoring = true
+	s.endSavedSpacePausesLocked(ctx, rows)
+	active, err := s.activeLocked(ctx)
+	if err != nil {
+		s.waitLocked(rows, err)
+		return
+	}
+	restored, failed, removed := 0, 0, 0
+	for i, row := range rows {
+		s.mu.Lock()
 		if row.Removing {
-			s.finishRemovalLocked(ctx, row)
-			continue
+			err = s.finishRemovalLocked(ctx, row)
+		} else {
+			err = s.restoreLocked(ctx, row, &active)
 		}
-		if err := s.restoreLocked(ctx, row, &active); err != nil {
+		// What passes is not an error of the torrent.
+		waits := err != nil && (errors.Is(err, engine.ErrUnavailable) || ctx.Err() != nil)
+		if err != nil && !waits {
 			failed++
 			s.notRestoredLocked(ctx, row, err)
-			continue
 		}
-		restored++
+		s.mu.Unlock()
+		switch {
+		case waits:
+			s.waitLocked(rows[i:], err)
+			return
+		case err != nil:
+		case row.Removing:
+			removed++
+		default:
+			restored++
+		}
 	}
-	s.logger.Info("torrents restored", "count", restored, "queued", len(s.queue), "failed", failed,
-		"removed", len(rows)-restored-failed, "low_disk_space", s.lowSpace.Load())
-	return nil
+	if len(rows) > 0 || len(s.torrents) == 0 {
+		s.logger.Info("torrents restored", "count", restored, "queued", len(s.queue), "failed", failed,
+			"removed", removed, "low_disk_space", s.lowSpace.Load())
+	}
+	if r, ok := s.eng.(engine.Reconciler); ok {
+		if err := r.Restored(ctx); err != nil {
+			s.logger.Warn("end the restore in the torrent client", "err", err)
+			if errors.Is(err, engine.ErrUnavailable) {
+				return
+			}
+		}
+	}
+	s.restoring = false
+}
+
+// waitLocked keeps the torrents of rows for when the torrent client is
+// available again: until then they are reported in StateError, and nothing of
+// that is saved. err is why it is not. It takes mu.
+func (s *Service) waitLocked(rows []store.Torrent, err error) {
+	s.logger.Warn("the torrent client is not available, the saved torrents left are restored once it is",
+		"waiting", len(rows), "err", err)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, row := range rows {
+		ent := savedEntry(row)
+		ent.waiting = true
+		what := ErrNotRestored
+		if row.Removing {
+			what = ErrRemovePending
+		}
+		ent.broken = &engine.Status{
+			InfoHash: row.InfoHash,
+			Name:     row.Name,
+			State:    engine.StateError,
+			AddedAt:  row.AddedAt,
+			Error:    fmt.Errorf("%w: %w", what, errWaiting).Error(),
+		}
+		s.torrents[row.InfoHash] = ent
+	}
 }
 
 // finishRemovalLocked finishes the removal of a saved torrent that the user
 // removed before the daemon stopped: it is not put back in the engine, its
-// files are deleted if the user asked for that, and its row is deleted. If
-// the row cannot be deleted, the poll loop tries again. The caller holds
-// mu too.
-func (s *Service) finishRemovalLocked(ctx context.Context, row store.Torrent) {
-	if row.DeleteFiles {
-		if err := s.deleteFilesLocked(ctx, row); err != nil {
-			s.logger.Warn("delete the files of a removed torrent", "hash", row.InfoHash, "name", row.Name, "err", err)
+// files are deleted if the user asked for that, and its row is deleted. A
+// torrent client that keeps its torrents itself may still have it, so it is
+// taken out there. If the row cannot be deleted, the poll loop tries again.
+// The only error it returns is that the torrent client is not available, or
+// ctx is done: the row stays then. The caller holds mu too.
+func (s *Service) finishRemovalLocked(ctx context.Context, row store.Torrent) error {
+	_, keeps := s.eng.(engine.Reconciler)
+	if keeps || (row.DeleteFiles && row.HasMetaInfo) {
+		if err := s.takeOutLocked(ctx, row); errors.Is(err, engine.ErrUnavailable) || ctx.Err() != nil {
+			return cmp.Or(err, ctx.Err())
+		} else if err != nil {
+			s.logger.Warn("take a removed torrent out of the engine", "hash", row.InfoHash, "name", row.Name,
+				"delete_files", row.DeleteFiles, "err", err)
 		}
 	}
+	delete(s.torrents, row.InfoHash)
 	if err := s.store.DeleteTorrent(ctx, row.InfoHash); err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.removePendingLocked(row.InfoHash, savedEntry(row), engine.Status{Name: row.Name, AddedAt: row.AddedAt}, err)
-		return
-	}
-	s.logger.Info("removal finished", "hash", row.InfoHash, "name", row.Name)
-}
-
-// deleteFilesLocked deletes the files of a removed torrent, which the engine
-// may not have done before the daemon stopped. Only the engine knows the
-// files, so the torrent goes into it paused, from its saved metainfo, and
-// out again with its files; the save directory is checked first, as Remove
-// checks it. Without metainfo the files are not known and stay.
-func (s *Service) deleteFilesLocked(ctx context.Context, row store.Torrent) error {
-	if !row.HasMetaInfo {
 		return nil
 	}
+	s.logger.Info("removal finished", "hash", row.InfoHash, "name", row.Name)
+	return nil
+}
+
+// takeOutLocked takes a removed torrent out of the engine, with its files if
+// the user asked for that, which the engine may not have done before the
+// daemon stopped. Only the engine knows the files, so the torrent goes into
+// it paused, from its saved metainfo, and out again; the save directory is
+// checked first, as Remove checks it. Without metainfo the files are known
+// only to a torrent client that kept the torrent.
+func (s *Service) takeOutLocked(ctx context.Context, row store.Torrent) error {
 	rel, err := cleanDir(row.SavePath)
 	if err != nil {
 		return err
@@ -89,16 +189,24 @@ func (s *Service) deleteFilesLocked(ctx context.Context, row store.Torrent) erro
 	if _, err := s.checkDir(rel); err != nil {
 		return err
 	}
-	full, err := s.store.GetTorrent(ctx, row.InfoHash)
-	if err != nil {
-		return fmt.Errorf("read the saved metainfo: %w", err)
-	}
-	st, err := s.eng.Add(ctx, engine.AddRequest{
-		Torrent:  full.MetaInfo,
+	req := engine.AddRequest{
+		Magnet:   row.Magnet,
 		SavePath: filepath.Join(s.dir, rel),
 		Paused:   true,
 		AddedAt:  row.AddedAt,
-	})
+	}
+	if row.HasMetaInfo {
+		full, err := s.store.GetTorrent(ctx, row.InfoHash)
+		if err != nil {
+			return fmt.Errorf("read the saved metainfo: %w", err)
+		}
+		req.Magnet, req.Torrent = "", full.MetaInfo
+	}
+	st, err := s.eng.Add(ctx, req)
+	if errors.Is(err, engine.ErrAlreadyExists) {
+		// From a try that ended between the two; if not, Remove fails.
+		st.InfoHash, err = row.InfoHash, nil
+	}
 	if err != nil {
 		return fmt.Errorf("add to the engine: %w", err)
 	}
@@ -109,7 +217,7 @@ func (s *Service) deleteFilesLocked(ctx context.Context, row store.Torrent) erro
 		}
 		return err
 	}
-	if err := s.eng.Remove(ctx, row.InfoHash, true); err != nil {
+	if err := s.eng.Remove(ctx, row.InfoHash, row.DeleteFiles); err != nil {
 		return fmt.Errorf("remove torrent: %w", err)
 	}
 	return nil
@@ -172,8 +280,11 @@ func (s *Service) restoreLocked(ctx context.Context, row store.Torrent, active *
 	ent.hasMeta = row.HasMetaInfo
 	// The engine's first reading is the base of the count.
 	ent.engUploaded = st.BytesUploaded
+	// A torrent client that kept the torrent may have uploaded while the
+	// daemon did not run.
+	ent.uploaded = max(ent.uploaded, st.BytesUploaded)
 	s.torrents[row.InfoHash] = ent
-	if stopped || completed {
+	if stopped || completed || st.State == engine.StateError {
 		return nil
 	}
 	// The engine may have every piece although the completion was not saved

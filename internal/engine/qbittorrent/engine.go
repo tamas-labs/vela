@@ -70,7 +70,9 @@ func (o Options) clientOptions() qbt.Options {
 }
 
 // Engine implements engine.Engine with a qBittorrent that runs on this
-// machine. It knows only the torrents it added itself.
+// machine. It knows only the torrents that were added to it; those that
+// qBittorrent kept from an earlier run have its tag, and Add takes them over
+// (see reconcile.go).
 //
 // qBittorrent reports a state up to seconds after the command that caused
 // it, and does not tell who stopped a torrent. So the engine remembers what
@@ -104,6 +106,9 @@ type Engine struct {
 	// available tells whether qBittorrent answered the last time.
 	available bool
 	snapshot  snapshot
+	// foreign counts the torrents Add refused as they are in qBittorrent
+	// without the tag.
+	foreign int
 
 	stop      context.CancelFunc // stops the goroutines
 	running   sync.WaitGroup     // the goroutines
@@ -146,6 +151,11 @@ type entryState struct {
 	idFinal bool
 	// err is the error the engine itself stopped the torrent with.
 	err string
+	// adopted is set if Add took the torrent over from qBittorrent, and
+	// misplaced if it was saved in another directory there: that is err, and
+	// the torrent is not started until its location is set back.
+	adopted   bool
+	misplaced bool
 	// pending is the work left for when a magnet link has its metadata; nil
 	// if there is none.
 	pending *pendingWork
@@ -206,6 +216,9 @@ func (s *entryState) identify(t qbt.Torrent) {
 type pendingWork struct {
 	skip      []int
 	completed bool
+	// checked tells that qBittorrent knows what it has of the data, so a
+	// completed torrent needs no check when it stays paused.
+	checked bool
 	// failed is set once a failure was logged, so that it is logged once.
 	failed bool
 }

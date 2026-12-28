@@ -66,6 +66,7 @@ type fakeTorrent struct {
 	stopAfterMeta bool
 	checked       bool   // the data on the disk is known
 	broken        string // a state that replaces the real one, e.g. missingFiles
+	uploaded      int64  // on top of the 5000 bytes every torrent has uploaded
 	report        map[string]any
 	trackers      []qbt.Tracker
 }
@@ -150,7 +151,7 @@ func (t *fakeTorrent) info() map[string]any {
 		"hash": t.id, "infohash_v1": t.v1, "name": name, "state": state, "save_path": t.savePath,
 		"content_path": content, "size": size, "total_size": total, "completed": completed,
 		"added_on": t.addedOn, "tags": t.tags, "num_seeds": 2, "num_leechs": 1, "dlspeed": 10, "upspeed": 20,
-		"uploaded": 5000, "has_tracker_error": refused && !t.stopped, "has_other_announce_error": failed && !t.stopped,
+		"uploaded": 5000 + t.uploaded, "has_tracker_error": refused && !t.stopped, "has_other_announce_error": failed && !t.stopped,
 	}
 }
 
@@ -269,7 +270,7 @@ func (f *fakeQBT) reports() []map[string]any {
 	for i, t := range f.torrents {
 		// Only the state and the sizes of the files are late.
 		now := t.info()
-		for _, key := range []string{"hash", "name", "total_size", "content_path", "tags"} {
+		for _, key := range []string{"hash", "name", "total_size", "save_path", "content_path", "tags"} {
 			t.report[key] = now[key]
 		}
 		list[i] = t.report
