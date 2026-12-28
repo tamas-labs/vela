@@ -211,6 +211,14 @@ func (e *Engine) Port() int {
 	return e.client.LocalPort()
 }
 
+// Available reports whether the engine is not closed: the torrent client runs
+// in this process.
+func (e *Engine) Available() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return !e.closed
+}
+
 // Close stops the client, closes every peer connection and the piece
 // completion database. Calling it again returns the first result.
 func (e *Engine) Close() error {

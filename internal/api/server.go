@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/tamas-labs/vela/internal/api/gen"
+	"github.com/tamas-labs/vela/internal/service"
 )
 
 // errNotImplemented is returned by the endpoints that are not implemented
@@ -15,7 +16,7 @@ import (
 var errNotImplemented = errors.New("not implemented")
 
 // APIVersion is the version of the API, info.version of api/openapi.yaml.
-const APIVersion = "1.0.0"
+const APIVersion = "1.1.0"
 
 // The timeouts of the HTTP server. ReadTimeout leaves time to upload a
 // .torrent file.
@@ -26,6 +27,15 @@ const (
 	idleTimeout       = 120 * time.Second
 )
 
+// EngineState is what /health needs of the service; *service.Service
+// implements it.
+type EngineState interface {
+	// EngineAvailable reports whether the torrent client can be reached.
+	EngineAvailable() bool
+}
+
+var _ EngineState = (*service.Service)(nil)
+
 // Options configure a Server.
 type Options struct {
 	// Version is the version of the daemon, for /health and /version.
@@ -33,6 +43,9 @@ type Options struct {
 	// APIKey is the key every request but GET /api/v1/health must send in the
 	// X-API-Key header. Empty lets no such request through.
 	APIKey string
+	// Engine serves /health. Every server but one in a test of other
+	// endpoints needs it.
+	Engine EngineState
 	// Torrents serves the endpoints of the torrents and the counts of
 	// /stats. Every server but one in a test of other endpoints needs it.
 	Torrents Torrents
@@ -58,6 +71,7 @@ type Options struct {
 type Server struct {
 	version  string
 	apiKey   string
+	engine   EngineState
 	torrents Torrents
 	root     DownloadRoot
 	settings Settings
@@ -75,6 +89,7 @@ func NewServer(opts Options) *Server {
 	s := &Server{
 		version:  opts.Version,
 		apiKey:   opts.APIKey,
+		engine:   opts.Engine,
 		torrents: opts.Torrents,
 		root:     opts.DownloadRoot,
 		settings: opts.Settings,
@@ -145,13 +160,19 @@ func (s *Server) uptime() int64 {
 	return int64(time.Since(s.started) / time.Second)
 }
 
-// GetHealth tells that the daemon is up.
+// GetHealth tells that the daemon is up, and with a 503 if its torrent
+// client is not.
 func (s *Server) GetHealth(context.Context, gen.GetHealthRequestObject) (gen.GetHealthResponseObject, error) {
-	return gen.GetHealth200JSONResponse{
+	health := gen.Health{
 		Status:        gen.HealthStatusOK,
 		Version:       s.version,
 		UptimeSeconds: s.uptime(),
-	}, nil
+	}
+	if !s.engine.EngineAvailable() {
+		health.Status = gen.HealthStatusEngineUnavailable
+		return gen.GetHealth503JSONResponse(health), nil
+	}
+	return gen.GetHealth200JSONResponse(health), nil
 }
 
 // GetVersion returns the version of the daemon and of the API.

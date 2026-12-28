@@ -20,6 +20,7 @@ type Engine struct {
 	order    []engine.InfoHash // in the order added
 	closed   bool
 	limits   engine.RateLimits // set by SetRateLimits
+	down     bool              // set by SetAvailable
 }
 
 type torrent struct {
@@ -101,6 +102,9 @@ func (e *Engine) Add(ctx context.Context, req engine.AddRequest) (engine.Status,
 	defer e.mu.Unlock()
 	if e.closed {
 		return engine.Status{}, engine.ErrClosed
+	}
+	if e.down {
+		return engine.Status{}, engine.ErrUnavailable
 	}
 	if _, ok := e.torrents[t.status.InfoHash]; ok {
 		return engine.Status{}, fmt.Errorf("add %s: %w", t.status.InfoHash, engine.ErrAlreadyExists)
@@ -284,6 +288,33 @@ func (e *Engine) lookup(ctx context.Context, hash engine.InfoHash) (*torrent, er
 	return t, nil
 }
 
+// reach is lookup for the methods that need the torrent client: they fail
+// while SetAvailable has it down. The caller holds e.mu.
+func (e *Engine) reach(ctx context.Context, hash engine.InfoHash) (*torrent, error) {
+	t, err := e.lookup(ctx, hash)
+	if err == nil && e.down {
+		return nil, engine.ErrUnavailable
+	}
+	return t, err
+}
+
+// Available reports what SetAvailable set, true at first; false once the
+// engine is closed.
+func (e *Engine) Available() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return !e.closed && !e.down
+}
+
+// SetAvailable lets a test take the torrent client down and bring it back.
+// Meanwhile Get, List and Update work as before, and the methods that need
+// the client return engine.ErrUnavailable.
+func (e *Engine) SetAvailable(available bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.down = !available
+}
+
 // Get returns the status of one torrent.
 func (e *Engine) Get(ctx context.Context, hash engine.InfoHash) (engine.Status, error) {
 	e.mu.Lock()
@@ -318,7 +349,7 @@ func (e *Engine) List(ctx context.Context) ([]engine.Status, error) {
 func (e *Engine) Pause(ctx context.Context, hash engine.InfoHash) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	t, err := e.lookup(ctx, hash)
+	t, err := e.reach(ctx, hash)
 	if err != nil {
 		return err
 	}
@@ -336,7 +367,7 @@ func (e *Engine) Pause(ctx context.Context, hash engine.InfoHash) error {
 func (e *Engine) Resume(ctx context.Context, hash engine.InfoHash) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	t, err := e.lookup(ctx, hash)
+	t, err := e.reach(ctx, hash)
 	if err != nil {
 		return err
 	}
@@ -355,7 +386,7 @@ func (e *Engine) Resume(ctx context.Context, hash engine.InfoHash) error {
 func (e *Engine) Verify(ctx context.Context, hash engine.InfoHash) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	t, err := e.lookup(ctx, hash)
+	t, err := e.reach(ctx, hash)
 	if err != nil {
 		return err
 	}
@@ -388,7 +419,7 @@ func (e *Engine) Verifies(hash engine.InfoHash) int {
 func (e *Engine) Remove(ctx context.Context, hash engine.InfoHash, _ bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if _, err := e.lookup(ctx, hash); err != nil {
+	if _, err := e.reach(ctx, hash); err != nil {
 		return err
 	}
 	delete(e.torrents, hash)
@@ -401,7 +432,7 @@ func (e *Engine) Remove(ctx context.Context, hash engine.InfoHash, _ bool) error
 func (e *Engine) MetaInfo(ctx context.Context, hash engine.InfoHash) ([]byte, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	t, err := e.lookup(ctx, hash)
+	t, err := e.reach(ctx, hash)
 	if err != nil {
 		return nil, err
 	}
@@ -415,7 +446,7 @@ func (e *Engine) MetaInfo(ctx context.Context, hash engine.InfoHash) ([]byte, er
 func (e *Engine) Files(ctx context.Context, hash engine.InfoHash) ([]engine.File, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	t, err := e.lookup(ctx, hash)
+	t, err := e.reach(ctx, hash)
 	if err != nil {
 		return nil, err
 	}
@@ -440,7 +471,7 @@ func (e *Engine) Files(ctx context.Context, hash engine.InfoHash) ([]engine.File
 func (e *Engine) SetFileSelection(ctx context.Context, hash engine.InfoHash, skip []int) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	t, err := e.lookup(ctx, hash)
+	t, err := e.reach(ctx, hash)
 	if err != nil {
 		return err
 	}
@@ -553,6 +584,9 @@ func (e *Engine) SetRateLimits(ctx context.Context, limits engine.RateLimits) er
 	defer e.mu.Unlock()
 	if e.closed {
 		return engine.ErrClosed
+	}
+	if e.down {
+		return engine.ErrUnavailable
 	}
 	e.limits = limits
 	return nil

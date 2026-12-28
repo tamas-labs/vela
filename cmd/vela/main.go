@@ -233,6 +233,7 @@ func runDaemon(ctx context.Context, cfg config.Config, logger *slog.Logger, star
 	srv := api.NewServer(api.Options{
 		Version:      version,
 		APIKey:       apiKey,
+		Engine:       svc,
 		Torrents:     svc,
 		DownloadRoot: svc,
 		Settings:     svc,

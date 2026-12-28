@@ -18,7 +18,7 @@ func callError(what string, hash engine.InfoHash, err error) error {
 	if errors.Is(err, qbt.ErrNotFound) {
 		err = errGone
 	}
-	return fmt.Errorf("%s %s: %w", what, hash, err)
+	return fmt.Errorf("%s %s: %w", what, hash, engineError(err))
 }
 
 // Pause stops the torrent. One stopped by an error keeps its error.
@@ -146,12 +146,20 @@ func (e *Engine) SetRateLimits(ctx context.Context, limits engine.RateLimits) er
 	if err := limits.Validate(); err != nil {
 		return err
 	}
-	e.mu.Lock()
-	closed := e.closed
-	e.mu.Unlock()
-	if closed {
-		return engine.ErrClosed
+	if err := e.reachable(); err != nil {
+		return err
 	}
+	e.limitsMu.Lock()
+	defer e.limitsMu.Unlock()
+	if err := e.setLimits(ctx, limits); err != nil {
+		return engineError(err)
+	}
+	e.limits = &limits
+	return nil
+}
+
+// setLimits sends the rate limits. The caller holds e.limitsMu.
+func (e *Engine) setLimits(ctx context.Context, limits engine.RateLimits) error {
 	if err := e.client.SetDownloadLimit(ctx, limits.Download); err != nil {
 		return fmt.Errorf("set the download rate limit: %w", err)
 	}
@@ -162,8 +170,8 @@ func (e *Engine) SetRateLimits(ctx context.Context, limits engine.RateLimits) er
 }
 
 // watchMetadata looks, every interval, whether a magnet link with work left
-// from Add has its metadata, and does that work. It asks qBittorrent only
-// while there is such a torrent, and returns when ctx is cancelled.
+// from Add has its metadata in the snapshot, and does that work. It returns
+// when ctx is cancelled.
 func (e *Engine) watchMetadata(ctx context.Context, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -173,28 +181,16 @@ func (e *Engine) watchMetadata(ctx context.Context, interval time.Duration) {
 			return
 		case <-ticker.C:
 		}
-		var waiting []*entry
-		var ids []engine.InfoHash
+		var ready []*entry
 		e.mu.Lock()
 		for _, ent := range e.order {
-			if ent.pending != nil {
-				waiting = append(waiting, ent)
-				ids = append(ids, ent.id)
+			if e.available && ent.pending != nil && ent.report != nil && hasMetadata(*ent.report) {
+				ready = append(ready, ent)
 			}
 		}
 		e.mu.Unlock()
-		if len(waiting) == 0 {
-			continue
-		}
-		reports, err := e.reports(ctx, waiting, qbt.InfoFilter{Hashes: ids})
-		if err != nil {
-			e.logger.Debug("cannot ask qbittorrent for the metadata of magnet links", "err", err)
-			continue
-		}
-		for _, ent := range waiting {
-			if t, ok := reports[ent]; ok && hasMetadata(t) {
-				e.finishPending(ctx, ent)
-			}
+		for _, ent := range ready {
+			e.finishPending(ctx, ent)
 		}
 	}
 }

@@ -503,10 +503,12 @@ func isDownloading(state engine.State) bool {
 }
 
 // startQueuedLocked starts queued torrents, lowest QueuePos first, while there are
-// free slots; while the free space guard is on, it starts none. A failure is logged, not returned: the call that freed the slot
-// has succeeded, and the next poll tries again. The caller holds mu too.
+// free slots; while the free space guard is on, or the torrent client cannot
+// be reached, it starts none. A failure is logged, not returned: the call
+// that freed the slot has succeeded, and the next poll tries again. The
+// caller holds mu too.
 func (s *Service) startQueuedLocked(ctx context.Context) {
-	if len(s.queue) == 0 || s.lowSpace.Load() {
+	if len(s.queue) == 0 || s.lowSpace.Load() || !s.eng.Available() {
 		return
 	}
 	active, err := s.activeLocked(ctx)
@@ -620,7 +622,7 @@ func (s *Service) anyRunningLocked() bool {
 func (s *Service) saveChangesLocked(ctx context.Context, ent *entry, st engine.Status) {
 	hash := st.InfoHash
 	ent.downloading = isDownloading(st.State)
-	if !ent.hasMeta && st.Size > 0 {
+	if !ent.hasMeta && st.Size > 0 && s.eng.Available() {
 		// The metadata is there; the metainfo may still be on its way in a
 		// test engine, so nil is tried again.
 		mi, err := s.eng.MetaInfo(ctx, hash)

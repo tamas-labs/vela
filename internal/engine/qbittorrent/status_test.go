@@ -90,13 +90,14 @@ func TestOutdatedReport(t *testing.T) {
 		want            engine.State
 		size, completed int64
 	}{
-		"just started":              {entryState{changed: recent}, complete("stoppedUP"), engine.StateSeeding, 100, 100},
-		"started, stopped in WebUI": {entryState{changed: old}, complete("stoppedUP"), engine.StatePaused, 100, 100},
-		"error cleared just now":    {entryState{changed: recent}, complete("missingFiles"), engine.StateDownloading, 100, 100},
-		"just paused":               {entryState{paused: true}, complete("uploading"), engine.StatePaused, 100, 100},
-		"own error, paused":         {entryState{paused: true, err: "x"}, complete("stoppedUP"), engine.StateError, 100, 100},
-		"check just started":        {entryState{checked: recent, changed: recent}, complete("stalledUP"), engine.StateDownloading, 100, 100},
-		"check long ago":            {entryState{checked: old, changed: old}, complete("stalledUP"), engine.StateSeeding, 100, 100},
+		"just started":                    {entryState{changed: recent}, complete("stoppedUP"), engine.StateSeeding, 100, 100},
+		"started, stopped in WebUI":       {entryState{changed: old}, complete("stoppedUP"), engine.StatePaused, 100, 100},
+		"error cleared just now":          {entryState{changed: recent}, complete("missingFiles"), engine.StateDownloading, 100, 100},
+		"error, started after the report": {entryState{changed: now.Add(10 * settle)}, complete("error"), engine.StateDownloading, 100, 100},
+		"just paused":                     {entryState{paused: true}, complete("uploading"), engine.StatePaused, 100, 100},
+		"own error, paused":               {entryState{paused: true, err: "x"}, complete("stoppedUP"), engine.StateError, 100, 100},
+		"check just started":              {entryState{checked: recent, changed: recent}, complete("stalledUP"), engine.StateDownloading, 100, 100},
+		"check long ago":                  {entryState{checked: old, changed: old}, complete("stalledUP"), engine.StateSeeding, 100, 100},
 		"stopped for its metadata": {
 			entryState{pending: &pendingWork{}},
 			&qbt.Torrent{State: "stoppedDL", TotalSize: 100, Size: 100}, engine.StateDownloading, 100, 0,

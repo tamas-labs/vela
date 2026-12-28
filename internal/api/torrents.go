@@ -106,8 +106,8 @@ func (s *Server) files(ctx context.Context, hash engine.InfoHash) ([]gen.Torrent
 }
 
 // torrentDTO is the answer for a torrent: the only place that maps the
-// service's torrent to the API's. The times are in UTC; completedAt and
-// error are null when there is none.
+// service's torrent to the API's. The times are in UTC; completedAt, error
+// and trackerMessage are null when there is none.
 func torrentDTO(t service.Torrent) gen.Torrent {
 	dto := gen.Torrent{
 		Id:            t.InfoHash.String(),
@@ -138,6 +138,10 @@ func torrentDTO(t service.Torrent) gen.Torrent {
 	if t.State == engine.StateError && t.Error != "" {
 		msg := t.Error
 		dto.Error = &msg
+	}
+	if t.TrackerMessage != "" {
+		msg := t.TrackerMessage
+		dto.TrackerMessage = &msg
 	}
 	return dto
 }

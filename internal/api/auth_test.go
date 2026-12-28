@@ -67,7 +67,7 @@ func TestAPIKeyRequired(t *testing.T) {
 // requests that pass without the key, whatever key they send.
 func TestHealthNeedsNoKey(t *testing.T) {
 	c := newContract(t)
-	h := NewServer(Options{APIKey: testAPIKey}).Handler()
+	h := NewServer(Options{APIKey: testAPIKey, Engine: engineUp(true)}).Handler()
 	for _, key := range []string{"", "wrong-api-key-0123456789", testAPIKey} {
 		for _, method := range []string{http.MethodGet, http.MethodHead} {
 			req := httptest.NewRequest(method, "/api/v1/health", nil)
@@ -141,7 +141,7 @@ func TestAPIKeyBeforeBody(t *testing.T) {
 // TestEmptyAPIKeyLetsNothingThrough checks that a server without a key
 // refuses every request but /health, an empty X-API-Key header too.
 func TestEmptyAPIKeyLetsNothingThrough(t *testing.T) {
-	h := NewServer(Options{}).Handler()
+	h := NewServer(Options{Engine: engineUp(true)}).Handler()
 	for _, set := range []bool{false, true} {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/version", nil)
 		if set {

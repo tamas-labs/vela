@@ -15,16 +15,15 @@ type Versions struct {
 }
 
 // Torrent is a torrent of the torrent list (torrents/info), with the fields
-// the engine uses.
+// the engine uses. The URL of its tracker is not among them: that of a private
+// tracker holds the user's passkey.
 type Torrent struct {
 	// Hash identifies the torrent in the API: the v1 info hash, or for a
 	// torrent with a v2 one, a hybrid torrent too, that hash cut to 40
 	// digits.
 	Hash string `json:"hash"`
-	// InfohashV1 and InfohashV2 are the info hashes; empty if the torrent
-	// has none of that version.
+	// InfohashV1 is the v1 info hash; empty if the torrent has none.
 	InfohashV1 string `json:"infohash_v1"`
-	InfohashV2 string `json:"infohash_v2"`
 	// Name is the name shown: for a magnet link that of the link, if it has
 	// one, also once the metadata is there.
 	Name string `json:"name"`
@@ -41,8 +40,6 @@ type Torrent struct {
 	TotalSize int64 `json:"total_size"`
 	// Completed is the number of bytes of the selected files downloaded.
 	Completed int64 `json:"completed"`
-	// Progress is from 0 to 1.
-	Progress float64 `json:"progress"`
 	// DLSpeed and UPSpeed are in bytes per second.
 	DLSpeed int64 `json:"dlspeed"`
 	UPSpeed int64 `json:"upspeed"`
@@ -52,16 +49,16 @@ type Torrent struct {
 	// NumSeeds and NumLeechs are the connected seeds and leechers.
 	NumSeeds  int `json:"num_seeds"`
 	NumLeechs int `json:"num_leechs"`
-	// AddedOn and CompletionOn are Unix times; CompletionOn is not positive
-	// until the download completes.
-	AddedOn      int64 `json:"added_on"`
-	CompletionOn int64 `json:"completion_on"`
+	// AddedOn is a Unix time.
+	AddedOn int64 `json:"added_on"`
 	// Tags is the list of tags, joined by commas.
 	Tags string `json:"tags"`
-	// Tracker is the URL of the tracker in use; empty if none works.
-	Tracker string `json:"tracker"`
-	// TrackersCount is the number of trackers of the torrent.
-	TrackersCount int `json:"trackers_count"`
+	// HasTrackerError tells that a tracker answered with an error, e.g.
+	// refused the torrent, and HasOtherAnnounceError that an announce failed
+	// in another way, e.g. no answer came. Another tracker may work. An
+	// older qBittorrent does not report them.
+	HasTrackerError       bool `json:"has_tracker_error"`
+	HasOtherAnnounceError bool `json:"has_other_announce_error"`
 }
 
 // HasTag reports whether the torrent has tag.

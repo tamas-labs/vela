@@ -364,7 +364,9 @@ func TestPausedCompleteIsChecked(t *testing.T) {
 
 // TestGone removes a torrent in qBittorrent, behind the engine.
 func TestGone(t *testing.T) {
-	e, f := newFakeEngine(t)
+	f, opts := newFake(t)
+	opts.settleTime = 100 * time.Millisecond
+	e := startFakeEngine(t, opts)
 	ctx := t.Context()
 	data, hash := enginetest.Torrent("gone.bin", 1000)
 	add(t, e, engine.AddRequest{Torrent: data})
@@ -372,6 +374,7 @@ func TestGone(t *testing.T) {
 	f.torrents = nil
 	f.mu.Unlock()
 
+	waitStatus(t, e, hash, "in error", func(st engine.Status) bool { return st.State == engine.StateError })
 	list, err := e.List(ctx)
 	if err != nil || len(list) != 1 || list[0].State != engine.StateError || list[0].Error != errGone.Error() || list[0].Name != "gone.bin" {
 		t.Errorf("List = %+v, %v; want gone.bin in error", list, err)
@@ -392,7 +395,9 @@ func TestTagRemoved(t *testing.T) {
 	e, f := newFakeEngine(t)
 	data, hash := enginetest.Torrent("untagged.bin", 1000)
 	add(t, e, engine.AddRequest{Torrent: data})
-	f.change(t, hash, func(ft *fakeTorrent) { ft.tags = "" })
+	waitStatus(t, e, hash, "reported", func(st engine.Status) bool { return st.Peers > 0 })
+	f.change(t, hash, func(ft *fakeTorrent) { ft.tags, ft.savePath = "", "/moved" })
+	waitReport(t, e, hash, "without its tag", func(r *qbt.Torrent) bool { return r.Tags == "" && r.SavePath == "/moved" })
 	if list, err := e.List(t.Context()); err != nil || len(list) != 1 || list[0].State != engine.StateDownloading {
 		t.Errorf("List = %+v, %v; want the torrent downloading", list, err)
 	}
@@ -403,9 +408,9 @@ func TestStatusNumbers(t *testing.T) {
 	e, _ := newFakeEngine(t)
 	data, hash := enginetest.Torrent("numbers.bin", 1000)
 	add(t, e, engine.AddRequest{Torrent: data})
-	st, err := e.Get(t.Context(), hash)
-	if err != nil || st.Peers != 3 || st.DownloadRate != 10 || st.UploadRate != 20 {
-		t.Errorf("Get = %+v, %v; want 3 peers and the rates 10, 20", st, err)
+	st := waitStatus(t, e, hash, "reported", func(st engine.Status) bool { return st.Peers > 0 })
+	if st.Peers != 3 || st.DownloadRate != 10 || st.UploadRate != 20 || st.BytesUploaded != 5000 {
+		t.Errorf("Get = %+v; want 3 peers, the rates 10, 20 and 5000 bytes uploaded", st)
 	}
 }
 
@@ -423,7 +428,6 @@ func TestFailedCommands(t *testing.T) {
 		"torrents/delete":           func() error { return e.Remove(ctx, hash, false) },
 		"torrents/files":            func() error { return e.SetFileSelection(ctx, hash, nil) },
 		"torrents/export":           func() error { _, err := e.MetaInfo(ctx, hash); return err },
-		"torrents/info":             func() error { _, err := e.List(ctx); return err },
 		"transfer/setDownloadLimit": func() error { return e.SetRateLimits(ctx, engine.RateLimits{Download: 1}) },
 		"transfer/setUploadLimit":   func() error { return e.SetRateLimits(ctx, engine.RateLimits{Upload: 1}) },
 	} {

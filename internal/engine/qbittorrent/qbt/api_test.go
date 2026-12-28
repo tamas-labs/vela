@@ -210,15 +210,15 @@ func TestTorrents(t *testing.T) {
 			Hash: hashA().String(), InfohashV1: hashA().String(),
 			Name: "debian-13.2.0-arm64-netinst.iso", State: "stalledUP", SavePath: "/volume1/downloads/Linux",
 			ContentPath: "/volume1/downloads/Linux/debian-13.2.0-arm64-netinst.iso",
-			Size:        734003200, TotalSize: 734003200, Completed: 734003200, Progress: 1,
-			UPSpeed: 16384, Uploaded: 792723456, NumLeechs: 1, AddedOn: 1765900000, CompletionOn: 1765903600,
-			Tags: "vela", Tracker: "http://bttracker.debian.org:6969/announce", TrackersCount: 1,
+			Size:        734003200, TotalSize: 734003200, Completed: 734003200,
+			UPSpeed: 16384, Uploaded: 792723456, NumLeechs: 1, AddedOn: 1765900000,
+			Tags: "vela",
 		},
 		{
 			Hash: hashB().String(), InfohashV1: hashB().String(),
 			Name: hashB().String(), State: "metaDL", SavePath: "/volume1/downloads/Filmek",
 			ContentPath: "/volume1/downloads/Filmek/" + hashB().String(),
-			TotalSize:   -1, AddedOn: 1765995000, CompletionOn: -28800, Tags: "kezi, vela",
+			TotalSize:   -1, AddedOn: 1765995000, Tags: "kezi, vela",
 		},
 	}
 	if !reflect.DeepEqual(list, want) {
@@ -290,8 +290,8 @@ func TestMainData(t *testing.T) {
 	want := Torrent{
 		Hash: hashB().String(), InfohashV1: hashB().String(),
 		Name: "Big Buck Bunny", State: "downloading", SavePath: "/volume1/downloads/Filmek",
-		Size: 276445467, TotalSize: 276445467, Completed: 1048576, Progress: 0.0037,
-		DLSpeed: 1048576, NumSeeds: 4, AddedOn: 1765995000, CompletionOn: -28800, Tags: "vela",
+		Size: 276445467, TotalSize: 276445467, Completed: 1048576,
+		DLSpeed: 1048576, NumSeeds: 4, AddedOn: 1765995000, Tags: "vela",
 	}
 	if got != want {
 		t.Errorf("after the partial update =\n%+v\nwant\n%+v (the fields not in the update kept)", got, want)

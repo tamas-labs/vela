@@ -47,6 +47,9 @@ var (
 	// ErrBanned means qBittorrent refuses every login from this address,
 	// after too many failed ones.
 	ErrBanned = errors.New("qbittorrent refused the login: the address is banned after too many failed logins")
+	// ErrUnreachable means no answer came: qBittorrent does not run, or
+	// does not answer in time.
+	ErrUnreachable = errors.New("qbittorrent cannot be reached")
 	// ErrUnsupportedVersion means the WebAPI is older than MinWebAPIVersion.
 	ErrUnsupportedVersion = errors.New("unsupported qbittorrent version")
 	// ErrReplyTooLarge means a reply was longer than the client reads.
@@ -268,6 +271,9 @@ func (c *Client) send(ctx context.Context, req request) (*http.Response, error) 
 	if err != nil {
 		// The error names the URL, which holds no secret: the login sends
 		// the password in the body.
+		if ctx.Err() == nil {
+			err = fmt.Errorf("%w: %w", ErrUnreachable, err)
+		}
 		return nil, fmt.Errorf("qbittorrent %s: %w", req.method, err)
 	}
 	return resp, nil

@@ -66,12 +66,16 @@ trap 'exit 130' INT TERM
 # The tests move no data between machines: no DHT, no peer exchange, no
 # search on the local network, and no port opened on the router. TCP only:
 # the peer of the tests has no uTP, which qBittorrent would try first, and
-# then wait up to a minute before it tries TCP.
+# then wait up to a minute before it tries TCP. Only the loopback interface:
+# from another one the tracker of the tests cannot be reached, and
+# qBittorrent reports a tracker only once it has tried every interface.
 mkdir -p "$profile/qBittorrent/config"
 cat >"$profile/qBittorrent/config/qBittorrent.conf" <<'EOC'
 [BitTorrent]
 Session\BTProtocol=TCP
 Session\DHTEnabled=false
+Session\Interface=lo
+Session\InterfaceName=lo
 Session\LSDEnabled=false
 Session\PeXEnabled=false
 
