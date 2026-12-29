@@ -2,7 +2,7 @@
 
 A lightweight torrent daemon for a Synology DS218play NAS (arm64, 1 GB RAM), controlled over a REST API. The torrent engine is a [qBittorrent](https://www.qbittorrent.org) running next to the daemon, or [anacrolix/torrent](https://github.com/anacrolix/torrent) inside it, see [Torrent engine](#torrent-engine); a React Native client is built separately.
 
-Status: early development. Phases 0–2 are done (project foundations, the torrent engine, persistence): the daemon restores its torrents at startup and keeps downloading and seeding them, but it has no REST API yet, so torrents can only be added with `vela-dev -persist`. The API is phase 3. The plan is in [docs/](docs/).
+Status: in use on a DS218play, not released yet. The daemon is controlled over its [REST API](api/openapi.yaml), restores its torrents at startup, and has speed and seed limits, a download queue, a watch folder and a guard against a full disk. Of the plan, phases 0–3 (with 2b, the qBittorrent engine) and 5 are done; of phase 4, the installation on the NAS, only the trial of several days is left ([#122](https://github.com/tamas-labs/vela/issues/122)). The React Native client is phase 6. The plan is in [docs/](docs/), in Hungarian.
 
 ## Build
 
@@ -135,7 +135,7 @@ go run ./cmd/vela-dev -dest Filmek/Teszt "magnet:?xt=urn:btih:..."
 - In qBittorrent its torrents have the tag `vela-dev`, and at the end it takes them out again; their files stay. After a crash they stay there, stopped by the next run of `vela-dev`. With `-persist` they get the tag `vela` and stay, for the daemon. The memory it prints is its own, not that of qBittorrent.
 - Over `MaxActiveDownloads`, the extra torrents are queued.
 - It keeps no state between runs: its database is a temporary file, so it neither reads nor changes the daemon's `vela.db`.
-- With `-persist` it uses the daemon's `vela.db` in `DataDir` instead. The torrents it adds stay there, and `vela` restores them at its next start; the torrents saved there before are restored in `vela-dev` too. This is for trying a restart by hand before the REST API exists. `vela` must not be running. Adding a torrent that is saved already fails. Until the API can remove torrents, the only way to clear the list is to delete `vela.db` (and its `-wal` and `-shm` files) while `vela` is stopped.
+- With `-persist` it uses the daemon's `vela.db` in `DataDir` instead. The torrents it adds stay there, and `vela` restores them at its next start; the torrents saved there before are restored in `vela-dev` too. This is for trying a restart by hand. `vela` must not be running. Adding a torrent that is saved already fails. To remove the torrents, start `vela` and use `DELETE /api/v1/torrents/{id}`.
 - Every second it prints a line per torrent, with the process's resident memory, e.g.
 
   ```
