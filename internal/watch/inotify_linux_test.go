@@ -29,10 +29,23 @@ func TestInotify(t *testing.T) {
 	e.scans(1)
 	want := map[engine.InfoHash]string{}
 
-	// A folder created deep at once, then a file written in it.
+	// A folder created deep at once, with a file in it. The file is moved in,
+	// as the scan of the new folder could find one half written.
 	y, yh := enginetest.Torrent("y.mkv", 1000)
-	e.write("Filmek/Sub/Deep/y.torrent", y)
+	if err := os.WriteFile(filepath.Join(outside, "y.torrent"), y, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(e.abs("Filmek/Sub/Deep"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(outside, "y.torrent"), e.abs("Filmek/Sub/Deep/y.torrent")); err != nil {
+		t.Fatal(err)
+	}
 	want[yh] = "Filmek/Sub/Deep"
+	e.events(1)
+
+	// A file written in a watched folder, whose scan is over: only the end of
+	// the writing tells of it.
 	x, xh := enginetest.Torrent("x.mkv", 1000)
 	e.write("Filmek/x.torrent", x)
 	want[xh] = "Filmek"
