@@ -545,9 +545,16 @@ sudo systemctl restart pkg-vela-qbt
 
 ### Updating a vela that has no `Engine` yet
 
-A `config.yaml` from before the choice of the engine has no `Engine`, and the default is qBittorrent. Without its password the new vela does not start, and `update.sh` goes back to the old one. So, before that deploy, install qBittorrent as above, but instead of running `install.sh`, add `Engine` and `QBittorrent` to `config.yaml`, and do not restart vela: the old version refuses the fields it does not know, and reads the file only when it starts. Then deploy, and run `install.sh` at the end. To stay on the torrent client inside vela, add only `Engine: anacrolix`.
+A `config.yaml` from before the choice of the engine has no `Engine`, and the default is qBittorrent. Without its password the new vela does not start. `install-qbt.sh` may only come with this deploy, so update vela with the client inside it first. Before the deploy, on the NAS:
 
-If the deploy goes back to the old version all the same (exit code 2, as that does not start with the new fields), take them out of `config.yaml` and run `sudo systemctl restart pkg-vela`.
+```sh
+cd /volume1/apps/vela
+grep '^Engine:' config.yaml || printf '\nEngine: anacrolix\n' >> config.yaml
+```
+
+Do not restart vela until the deploy: the old version refuses the fields it does not know, and reads the file only when it starts. Then deploy. To stay on the client inside vela, stop here. To change to qBittorrent, follow this section from its start: run `install-qbt.sh`, change `Engine` and add `QBittorrent` in `config.yaml`, and run `install.sh`.
+
+If the new version does not start, going back fails too (exit code 2), as the old one refuses `Engine`: take it out of `config.yaml` and run `sudo systemctl restart pkg-vela`.
 
 The torrents stay in the list. qBittorrent checks their files once, which takes a while, and downloads only what is missing.
 
@@ -585,7 +592,7 @@ curl -m 5 http://nas.local:8081/      # connection refused, or a timeout
 
 ### Its idle memory
 
-A few minutes after its start, without torrents:
+A few minutes after its start, before vela uses it, as it must have no torrents:
 
 ```sh
 grep -E '^(VmRSS|VmHWM)' "/proc/$(pidof qbittorrent-nox)/status"   # now / peak, in kB
