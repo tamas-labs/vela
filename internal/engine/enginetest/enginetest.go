@@ -1,6 +1,7 @@
 package enginetest
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -53,12 +54,16 @@ func Run(t *testing.T, newEngine NewEngine) {
 	t.Run("MetaInfo", func(t *testing.T) { testMetaInfo(t, newEngine) })
 }
 
+// mustAdd adds a torrent, and removes it at the end of t: it must not write
+// into a directory of t.TempDir that is being deleted.
 func mustAdd(t *testing.T, e engine.Engine, req engine.AddRequest) engine.Status {
 	t.Helper()
 	st, err := e.Add(t.Context(), req)
 	if err != nil {
 		t.Fatalf("Add(%s) error = %v", describe(req), err)
 	}
+	// It fails if the test removed the torrent or closed the engine.
+	t.Cleanup(func() { _ = e.Remove(context.Background(), st.InfoHash, false) })
 	return st
 }
 
@@ -280,11 +285,18 @@ func testClosed(t *testing.T, e engine.Engine) {
 	if !e.Available() {
 		t.Error("Available = false on a running engine")
 	}
+	info := e.Info()
+	if info.Name == "" || info.Version == "" {
+		t.Errorf("Info = %+v, want a name and a version", info)
+	}
 	if err := e.Close(); err != nil {
 		t.Fatalf("Close error = %v", err)
 	}
 	if e.Available() {
 		t.Error("Available = true after Close")
+	}
+	if got := e.Info(); got != info {
+		t.Errorf("Info after Close = %+v, want %+v as before", got, info)
 	}
 
 	other, _ := Torrent("other.bin", 1000)

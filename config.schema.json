@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/tamas-labs/vela/main/config.schema.json",
   "title": "vela configuration",
-  "description": "Configuration file of the vela torrent daemon (vela --config <file>). Every field is optional. Order of precedence: built-in defaults < this file < VELA_ environment variables.",
+  "description": "Configuration file of the vela torrent daemon (vela --config <file>). Every field is optional, but Engine qbittorrent, the default, needs QBittorrent.Username and QBittorrent.Password. Order of precedence: built-in defaults < this file < VELA_ environment variables.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -46,6 +46,34 @@
       "type": "string",
       "default": "",
       "examples": ["/volume1/apps/vela/logs/vela.log"]
+    },
+    "Engine": {
+      "description": "The torrent engine. qbittorrent drives a qBittorrent (qbittorrent-nox 5.x) that runs on this machine as a process of its own; it needs QBittorrent.Username and QBittorrent.Password. anacrolix is a torrent client inside the daemon, which needs no other program; the tracker nCore does not accept it. Env: VELA_ENGINE.",
+      "enum": ["qbittorrent", "anacrolix"],
+      "default": "qbittorrent"
+    },
+    "QBittorrent": {
+      "description": "The address and the login of the WebUI of qBittorrent, for Engine qbittorrent; the other engine ignores them.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "URL": {
+          "description": "Address of the WebUI: http and a loopback host, as the password goes over it unencrypted. Env: VELA_QBITTORRENT_URL.",
+          "type": "string",
+          "pattern": "^http://(localhost|127(\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}|\\[::1\\])(:0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?/?$",
+          "default": "http://127.0.0.1:8081"
+        },
+        "Username": {
+          "description": "User name of the WebUI; install-qbt.sh leaves it admin. Engine qbittorrent needs it. Env: VELA_QBITTORRENT_USERNAME.",
+          "type": "string",
+          "default": ""
+        },
+        "Password": {
+          "description": "Password of the WebUI. Engine qbittorrent needs it; the daemon never logs it. Env: VELA_QBITTORRENT_PASSWORD.",
+          "type": "string",
+          "default": ""
+        }
+      }
     },
     "PeerPort": {
       "description": "TCP and UDP port of the BitTorrent protocol. Forward it on the router so that peers can connect. Env: VELA_PEER_PORT.",

@@ -35,7 +35,7 @@ CGO nélkül építünk (`CGO_ENABLED=0`), hogy a cross-compile egy paranccsal m
 
 ## Architektúra
 
-A teljes szerver egyetlen Go folyamat a NAS-on, négy belső réteggel. A mobilapp ebből csak a REST API-t látja.
+A szerver egy Go folyamat a NAS-on, négy belső réteggel. A torrenteket alapból egy mellette futó qBittorrent (`qbittorrent-nox`) kezeli, amelyet a Vela a helyi WebAPI-n át vezérel; a másik motor, az anacrolix, a Vela folyamatán belül fut. A mobilapp ebből csak a REST API-t látja.
 
 ![Diagram: Az app csak a REST API-val beszél, a motor a service réteg mögött marad (Vela architektúra · 4 réteg a NAS-on)](images/chart-06832ea7f6451fc8.png)
 
@@ -54,16 +54,17 @@ A teljes szerver egyetlen Go folyamat a NAS-on, négy belső réteggel. A mobila
 + Engine interfész → Letöltési mappa: fájlok
 + Engine interfész ↔ Internet
 
-A függőségek felülről lefelé mutatnak: az API a service-t hívja, a service a motort és az állapottárat. Így a motor cserélhető, és a tesztekben mockolható.
+A függőségek felülről lefelé mutatnak: az API a service-t hívja, a service a motort és az állapottárat. Így a motor cserélhető, és a tesztekben mockolható. A motort az `Engine` konfigmező választja ki (`qbittorrent` vagy `anacrolix`), és mindkettőre ugyanaz a szerződésteszt fut.
 
 ## Technológiai stack
 
-A szerver tisztán Go-ban készül, külső webes keretrendszer nélkül. A torrent protokollt az anacrolix/torrent könyvtár adja.
+A szerver tisztán Go-ban készül, külső webes keretrendszer nélkül. A torrent protokollt a qBittorrent vagy az anacrolix/torrent könyvtár adja.
 
 | Réteg | Választás | Miért |
 | --- | --- | --- |
 | Nyelv | Go (aktuális stabil) | egy statikus bináris, egyszerű arm64 cross-compile |
-| Torrent motor | [github.com/anacrolix/torrent](https://pkg.go.dev/github.com/anacrolix/torrent) | második motor; a NAS-on alapból a qBittorrent (qbittorrent-nox 5.x, a helyi WebAPI-n át) fut, mert az nCore csak engedélyezett klienst fogad el (2b. fázis) |
+| Torrent motor | qBittorrent (qbittorrent-nox 5.x, a helyi WebAPI-n át) | az alapértelmezett motor, mert az nCore csak engedélyezett klienst fogad el (2b. fázis) |
+| Második motor | [github.com/anacrolix/torrent](https://pkg.go.dev/github.com/anacrolix/torrent) | a Vela folyamatán belül fut, más program nem kell hozzá |
 | Adattárolás a motorban | fájlalapú storage + bolt piece completion | CGO nélkül működik |
 | HTTP | `net/http` (mintás routing) | nincs szükség keretrendszerre |
 | Saját állapot | SQLite, pure-Go meghajtóval (`modernc.org/sqlite`) | a népszerűbb megoldás, CGO nélkül is fut |
@@ -82,7 +83,7 @@ vela/
 ├── cmd/vela/main.go      # belépési pont, konfig betöltése, leállítás
 ├── internal/
 │   ├── config/               # env + YAML konfiguráció
-│   ├── engine/               # anacrolix/torrent wrapper, Engine interfész
+│   ├── engine/               # Engine interfész, qBittorrent WebAPI kliens, anacrolix/torrent wrapper
 │   ├── store/                # saját állapot (torrentlista, beállítások)
 │   ├── service/              # üzleti logika: add, pause, remove, limitek
 │   └── api/                  # HTTP handlerek, middleware, DTO-k
@@ -155,7 +156,7 @@ Minden issue akkor kész, ha a hozzá tartozó tesztek zöldek a CI-ban. A Claud
 
 - **Unit:** a `service` réteg egy mockolt `Engine` interfésszel.
 - **API:** `net/http/httptest`, minden végponthoz sikeres és hibás eset.
-- **Integráció:** két anacrolix kliens a teszten belül, az egyik seedel egy generált kis fájlt, a másik letölti. Nincs hálózati függőség.
+- **Integráció:** két anacrolix kliens a teszten belül, az egyik seedel egy generált kis fájlt, a másik letölti. Nincs hálózati függőség. A qBittorrent motor tesztjei a CI-ban egy valódi, rögzített verziójú qbittorrent-nox ellen is futnak.
 - **NAS-on:** többnapos próba, közben a memória (RSS) és a CPU figyelése; újraindítás közben futó letöltéssel.
 - **CI:** `go vet`, golangci-lint, `go test -race ./...`, arm64 build.
 

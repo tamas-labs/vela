@@ -43,8 +43,9 @@ func TestMain(m *testing.M) {
 
 // testEnv returns a valid environment with the directories in a temporary
 // directory (the download root exists, the data directory does not yet), a
-// free peer port, a free API port on the loopback, the API key testAPIKey and
-// no DHT (no network traffic), plus the extra variables.
+// free peer port, a free API port on the loopback, the API key testAPIKey, no
+// DHT (no network traffic) and the engine that needs no other program, plus
+// the extra variables.
 func testEnv(t *testing.T, extra map[string]string) map[string]string {
 	t.Helper()
 	root := t.TempDir()
@@ -57,6 +58,7 @@ func testEnv(t *testing.T, extra map[string]string) map[string]string {
 		"VELA_PEER_PORT":    strconv.Itoa(freePort(t)),
 		"VELA_LISTEN_ADDR":  "127.0.0.1:" + strconv.Itoa(freePort(t)),
 		"VELA_DHT":          "false",
+		"VELA_ENGINE":       "anacrolix",
 		"VELA_API_KEY":      testAPIKey,
 	}
 	maps.Copy(vars, extra)
@@ -367,6 +369,8 @@ func TestRunInvalid(t *testing.T) {
 		{"invalid log level", nil, map[string]string{"VELA_LOG_LEVEL": "verbose"}, `config: LogLevel "verbose" is invalid`},
 		{"missing config file", []string{"--config", "/nonexistent/vela.yaml"}, nil, "config: open config file"},
 		{"extra argument", []string{"serve"}, nil, "unexpected arguments"},
+		{"unknown engine", nil, map[string]string{"VELA_ENGINE": "transmission"}, `config: invalid Engine "transmission"`},
+		{"no login of qBittorrent", nil, map[string]string{"VELA_ENGINE": "qbittorrent", "VELA_QBITTORRENT_USERNAME": "admin"}, "config: QBittorrent.Password is empty"},
 		{"invalid peer port", nil, map[string]string{"VELA_PEER_PORT": "0"}, "config: PeerPort 0 is invalid"},
 	}
 	for _, tt := range tests {
@@ -380,6 +384,30 @@ func TestRunInvalid(t *testing.T) {
 				t.Errorf("the daemon started despite the error:\n%s", stderr.String())
 			}
 		})
+	}
+}
+
+// TestRunQBittorrentDown selects qBittorrent where nothing answers: the daemon
+// does not start, and its password is not in the log.
+func TestRunQBittorrentDown(t *testing.T) {
+	const password = "secret-password-0123"
+	vars := testEnv(t, map[string]string{
+		"VELA_ENGINE":               "qbittorrent",
+		"VELA_QBITTORRENT_URL":      "http://127.0.0.1:" + strconv.Itoa(freePort(t)),
+		"VELA_QBITTORRENT_USERNAME": "admin",
+		"VELA_QBITTORRENT_PASSWORD": password,
+		"VELA_LOG_LEVEL":            "debug",
+	})
+	var stdout, stderr bytes.Buffer
+	err := run(context.Background(), nil, &stdout, &stderr, lookup(vars))
+	if err == nil || !strings.Contains(err.Error(), "torrent client: connect to qbittorrent") {
+		t.Fatalf("run() error = %v, want one about the connection to qBittorrent", err)
+	}
+	if !strings.Contains(stderr.String(), "config.Engine=qbittorrent") || !strings.Contains(stderr.String(), "config.QBittorrent.Password=set") {
+		t.Errorf("the log does not show the engine and that the password is set:\n%s", stderr.String())
+	}
+	if strings.Contains(stderr.String()+err.Error(), password) {
+		t.Errorf("the password is in the output: %v\n%s", err, stderr.String())
 	}
 }
 

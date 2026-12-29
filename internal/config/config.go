@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"net"
+	"net/netip"
 	"os"
 	"slices"
 	"strconv"
@@ -41,6 +42,10 @@ type Config struct {
 	// LogFile is the file the daemon logs to, rotated by size; its directory
 	// must exist. Empty means stderr.
 	LogFile string `yaml:"LogFile"`
+	// Engine is the torrent engine: qbittorrent or anacrolix.
+	Engine string `yaml:"Engine"`
+	// QBittorrent is how the qbittorrent engine reaches qBittorrent.
+	QBittorrent QBittorrent `yaml:"QBittorrent"`
 	// PeerPort is the TCP and UDP port of the BitTorrent protocol; forward
 	// it on the router.
 	PeerPort int `yaml:"PeerPort"`
@@ -79,6 +84,28 @@ type Config struct {
 	// MinFreeSpaceBytes pauses the downloads while the volume of
 	// DownloadDir has less free space than this, in bytes; 0 is off.
 	MinFreeSpaceBytes int64 `yaml:"MinFreeSpaceBytes"`
+}
+
+// The values of Engine.
+const (
+	// EngineQBittorrent drives a qBittorrent that runs on this machine as a
+	// process of its own, over its WebAPI; see QBittorrent.
+	EngineQBittorrent = "qbittorrent"
+	// EngineAnacrolix is the anacrolix/torrent client, in the daemon itself.
+	EngineAnacrolix = "anacrolix"
+)
+
+// QBittorrent is the address and the login of the WebUI of qBittorrent, for
+// Engine qbittorrent. A section of Config: its YAML keys are under
+// QBittorrent, and its VELA_ variables start with VELA_QBITTORRENT_.
+type QBittorrent struct {
+	// URL is the address of the WebUI: http and a loopback host, as the
+	// password goes over it unencrypted.
+	URL string `yaml:"URL"`
+	// Username and Password are the login of the WebUI. Engine qbittorrent
+	// needs both; see CheckEngine.
+	Username string `yaml:"Username"`
+	Password string `yaml:"Password"`
 }
 
 // DefaultMinFreeSpaceBytes is the default MinFreeSpaceBytes: 5 GiB.
@@ -147,6 +174,9 @@ func Defaults() Config {
 		LogLevel:    "info",
 		LogFormat:   "text",
 
+		Engine:      EngineQBittorrent,
+		QBittorrent: QBittorrent{URL: "http://127.0.0.1:8081"},
+
 		PeerPort:           51413,
 		MaxConnsPerTorrent: 25,
 		DHT:                true,
@@ -186,6 +216,10 @@ func envVars(c *Config) []envVar {
 		{"VELA_LOG_LEVEL", &c.LogLevel},
 		{"VELA_LOG_FORMAT", &c.LogFormat},
 		{"VELA_LOG_FILE", &c.LogFile},
+		{"VELA_ENGINE", &c.Engine},
+		{"VELA_QBITTORRENT_URL", &c.QBittorrent.URL},
+		{"VELA_QBITTORRENT_USERNAME", &c.QBittorrent.Username},
+		{"VELA_QBITTORRENT_PASSWORD", &c.QBittorrent.Password},
 		{"VELA_PEER_PORT", &c.PeerPort},
 		{"VELA_MAX_CONNS_PER_TORRENT", &c.MaxConnsPerTorrent},
 		{"VELA_DHT", &c.DHT},
@@ -254,7 +288,8 @@ func (v envVar) set(val string) error {
 // path is not empty), then the VELA_ environment variables. An environment
 // variable that is set but empty is ignored. The result is validated, and the
 // error lists every invalid value at once, from the environment and from the
-// result; the directories are not touched, see EnsureDirs.
+// result; the directories are not touched, see EnsureDirs, and the login of the
+// torrent engine may be missing, see CheckEngine.
 func Load(path string, lookupEnv LookupEnvFunc) (Config, error) {
 	cfg := Defaults()
 
@@ -325,6 +360,12 @@ func (c Config) Validate() error {
 	}
 	if !slices.Contains(logFormats(), c.LogFormat) {
 		errs = append(errs, fmt.Errorf("LogFormat %q is invalid, want one of %s", c.LogFormat, strings.Join(logFormats(), ", ")))
+	}
+	if c.Engine != EngineQBittorrent && c.Engine != EngineAnacrolix {
+		errs = append(errs, fmt.Errorf("invalid Engine %q, want %s or %s", c.Engine, EngineQBittorrent, EngineAnacrolix))
+	}
+	if err := validateQBittorrentURL(c.QBittorrent.URL); err != nil {
+		errs = append(errs, err)
 	}
 	if c.PeerPort < 1 || c.PeerPort > 65535 {
 		errs = append(errs, fmt.Errorf("PeerPort %d is invalid, want 1-65535", c.PeerPort))
@@ -454,6 +495,51 @@ func validateAPIKey(key string) error {
 	return nil
 }
 
+// validateQBittorrentURL accepts http://host:port, with a loopback host. The
+// error shows the address only if it cannot hold a password.
+func validateQBittorrentURL(address string) error {
+	const want = "want http://127.0.0.1:port: http, a loopback host, and nothing after the port"
+	if strings.Contains(address, "@") {
+		return fmt.Errorf("QBittorrent.URL is invalid: it has a user name or a password, which go in QBittorrent.Username and QBittorrent.Password; %s", want)
+	}
+	invalid := fmt.Errorf("QBittorrent.URL %q is invalid, %s", address, want)
+	host, ok := strings.CutPrefix(address, "http://")
+	if !ok {
+		return invalid
+	}
+	host = strings.TrimSuffix(host, "/")
+	if i := strings.LastIndexByte(host, ':'); i >= 0 && !strings.HasSuffix(host, "]") {
+		if n, err := strconv.ParseUint(host[i+1:], 10, 16); err != nil || n == 0 {
+			return invalid
+		}
+		host = host[:i]
+	}
+	if host == "localhost" || host == "[::1]" {
+		return nil
+	}
+	if ip, err := netip.ParseAddr(host); err != nil || !ip.Is4() || !ip.IsLoopback() {
+		return invalid
+	}
+	return nil
+}
+
+// CheckEngine checks that what the torrent engine needs is set: Engine
+// qbittorrent needs the login of qBittorrent. It is not part of Load, so that
+// the commands that do not use the engine work without it.
+func (c Config) CheckEngine() error {
+	if c.Engine != EngineQBittorrent {
+		return nil
+	}
+	var errs []error
+	if c.QBittorrent.Username == "" {
+		errs = append(errs, errors.New("QBittorrent.Username is empty, Engine qbittorrent needs it"))
+	}
+	if c.QBittorrent.Password == "" {
+		errs = append(errs, errors.New("QBittorrent.Password is empty, Engine qbittorrent needs it"))
+	}
+	return errors.Join(errs...)
+}
+
 // SlogLevel returns LogLevel as a slog.Level. It expects a validated Config
 // and falls back to info.
 func (c Config) SlogLevel() slog.Level {
@@ -527,21 +613,36 @@ func checkWritable(dir string) error {
 	return nil
 }
 
-// LogValue logs the configuration as a group. Secrets are redacted: of the
-// API key it tells only whether it is set.
-func (c Config) LogValue() slog.Value {
-	apiKey := "unset"
-	if c.APIKey != "" {
-		apiKey = "set"
+// redacted tells only whether a secret is set.
+func redacted(secret string) string {
+	if secret == "" {
+		return "unset"
 	}
+	return "set"
+}
+
+// LogValue logs the section, with the password redacted.
+func (q QBittorrent) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("URL", q.URL),
+		slog.String("Username", q.Username),
+		slog.String("Password", redacted(q.Password)),
+	)
+}
+
+// LogValue logs the configuration as a group. Secrets are redacted: of the
+// API key and the password of qBittorrent it tells only whether they are set.
+func (c Config) LogValue() slog.Value {
 	return slog.GroupValue(
 		slog.String("ListenAddr", c.ListenAddr),
-		slog.String("APIKey", apiKey),
+		slog.String("APIKey", redacted(c.APIKey)),
 		slog.String("DataDir", c.DataDir),
 		slog.String("DownloadDir", c.DownloadDir),
 		slog.String("LogLevel", c.LogLevel),
 		slog.String("LogFormat", c.LogFormat),
 		slog.String("LogFile", c.LogFile),
+		slog.String("Engine", c.Engine),
+		slog.Attr{Key: "QBittorrent", Value: c.QBittorrent.LogValue()},
 		slog.Int("PeerPort", c.PeerPort),
 		slog.Int("MaxConnsPerTorrent", c.MaxConnsPerTorrent),
 		slog.Bool("DHT", c.DHT),

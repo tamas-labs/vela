@@ -1,6 +1,6 @@
 # Running vela on the Synology NAS
 
-Manual steps for the DS218play (DSM 7.4). They put the binaries on the NAS, try them by hand (sections 5–9), then install vela as a service that starts at boot (section 12) and set up the network (section 14). Section 15 adds qBittorrent, the second torrent engine.
+Manual steps for the DS218play (DSM 7.4). They put the binaries on the NAS, try them by hand (sections 5–9), then install vela as a service that starts at boot (section 12) and set up the network (section 14). Section 15 installs qBittorrent, the torrent engine vela uses by default; until then vela is tried with its built-in one (`Engine: anacrolix`).
 
 The layout on the NAS:
 
@@ -94,8 +94,10 @@ On the NAS:
 ```sh
 cd /volume1/apps/vela
 ./vela --version
-sudo -u vela ./vela        # the defaults are the NAS paths, no config needed
+sudo -u vela env VELA_ENGINE=anacrolix ./vela   # the defaults are the NAS paths, no config needed
 ```
+
+`VELA_ENGINE=anacrolix` selects the torrent client inside vela: without it, vela needs qBittorrent and its login (section 15).
 
 The log goes to the terminal:
 
@@ -125,7 +127,7 @@ This is the baseline that later measurements are compared with. Measure the idle
 ```sh
 cd /volume1/apps/vela
 sudo -v                                           # asks for the password now, not in the background
-sudo -u vela ./vela 2>/tmp/vela.log &
+sudo -u vela env VELA_ENGINE=anacrolix ./vela 2>/tmp/vela.log &
 sleep 60
 pid="$(pidof vela)"; echo "$pid"
 grep -E '^(VmRSS|VmHWM)' "/proc/$pid/status"     # now / peak, in kB
@@ -156,7 +158,7 @@ Stop `vela` first (`sudo systemctl stop pkg-vela`, if it is a service): `vela-de
 
 ```sh
 cd /volume1/apps/vela
-sudo -u vela ./vela-dev -dest Teszt/Egy "magnet:?xt=urn:btih:..."
+sudo -u vela ./vela-dev -engine anacrolix -dest Teszt/Egy "magnet:?xt=urn:btih:..."
 sha256sum /volume1/downloads/Teszt/Egy/*.iso   # compare with Debian's SHA256SUMS
 ```
 
@@ -165,6 +167,7 @@ sha256sum /volume1/downloads/Teszt/Egy/*.iso   # compare with Debian's SHA256SUM
 - prints a status line every second;
 - ends with `complete in …` and `peak RSS …`;
 - takes several magnet links or `.torrent` files, for the test with three downloads at once;
+- with `-engine qbittorrent --config config.yaml`, runs the torrents in qBittorrent (section 15), and takes them out at the end; `pkg-vela-qbt` must run;
 - with `-persist`, saves the torrents in the database of `vela`, so that `vela` restores them at its next start.
 
 See the README of the repository for its flags.
@@ -212,6 +215,8 @@ cd /volume1/apps/vela
 sudo chown "$(id -un)":vela config.yaml && sudo chmod 640 config.yaml
 sudo sh deploy/nas-check.sh; echo "exit code: $?"   # no FAIL line, 0
 ```
+
+The example selects qBittorrent as the torrent engine, and vela does not start without its password: do section 15 before section 12, or set `Engine: anacrolix`.
 
 `nas-check.sh` changes nothing. It checks:
 
@@ -275,7 +280,7 @@ An error that stops the daemon is the last line of the log (`exiting with an err
 
 ## 12. The service
 
-`install.sh` makes vela a systemd service, `pkg-vela`: it starts at boot, stops cleanly at shutdown, and starts again 5 seconds after a crash. It needs `config.yaml` (section 10). Set `LogFile` in it too (section 11), so that the log survives a restart of the NAS.
+`install.sh` makes vela a systemd service, `pkg-vela`: it starts at boot, stops cleanly at shutdown, and starts again 5 seconds after a crash. It needs `config.yaml` (section 10), with the password of qBittorrent (section 15) or `Engine: anacrolix`. Set `LogFile` in it too (section 11), so that the log survives a restart of the NAS.
 
 Stop a vela started by hand (Ctrl+C, or `sudo kill -INT "$(pidof vela)"`), then on the NAS:
 
@@ -493,7 +498,7 @@ These are the connections that peers opened: vela itself does not connect out fr
 
 ## 15. qBittorrent
 
-qBittorrent is to be the torrent engine of vela on the NAS, as nCore accepts only the clients on its list. It runs as a service of its own, `pkg-vela-qbt`, and vela will control it over its WebAPI. **vela does not use it yet**: until it can, qBittorrent only runs next to it, without torrents.
+qBittorrent is the torrent engine of vela on the NAS, as nCore accepts only the clients on its list. It runs as a service of its own, `pkg-vela-qbt`, and vela controls it over its WebAPI.
 
 After a deploy, on the NAS:
 
@@ -505,9 +510,25 @@ The script:
 
 - writes the first configuration, in `data/qbittorrent`: the WebUI listens on `127.0.0.1` only, and qBittorrent opens no port on the router (UPnP);
 - installs, enables and starts the service;
-- replaces the temporary password that qBittorrent makes up at its first start with a random one, and saves it in `/volume1/apps/vela/qbittorrent.password`. It does not print it. The user name is `admin`. vela will need both; do not share the file.
+- replaces the temporary password that qBittorrent makes up at its first start with a random one, and saves it in `/volume1/apps/vela/qbittorrent.password`. It does not print it. The user name is `admin`. Do not share the file.
 
-It can be run again at any time: it restarts qBittorrent, and keeps a password that works. Then run `install.sh` again: it makes vela start after qBittorrent and stop before it.
+It can be run again at any time: it restarts qBittorrent, and keeps a password that works.
+
+Then give the password to vela. Print it on the NAS, and copy it into `config.yaml`:
+
+```sh
+sudo cat /volume1/apps/vela/qbittorrent.password
+```
+
+```yaml
+Engine: qbittorrent
+QBittorrent:
+  URL: http://127.0.0.1:8081
+  Username: admin
+  Password: "<the password>"
+```
+
+Run `nas-check.sh` after the edit: no other user may read `config.yaml`. Last, run `install.sh` (again, if vela is a service already): it makes vela start after qBittorrent and stop before it, and restarts it.
 
 ```sh
 sudo sh /volume1/apps/vela/deploy/install.sh
@@ -515,6 +536,20 @@ systemctl show -p Requires -p After pkg-vela | grep -o pkg-vela-qbt.service   # 
 ```
 
 From then on vela needs `pkg-vela-qbt`: stopping or restarting it stops or restarts vela too.
+
+If vela does not start, the end of its log file says why. After a wrong password (`qbittorrent refused the login`), correct `config.yaml`, then restart qBittorrent, which restarts vela too: after five failed logins it refuses every login for an hour, but forgets that when it restarts.
+
+```sh
+sudo systemctl restart pkg-vela-qbt
+```
+
+### Updating a vela that has no `Engine` yet
+
+A `config.yaml` from before the choice of the engine has no `Engine`, and the default is qBittorrent. Without its password the new vela does not start, and `update.sh` goes back to the old one. So, before that deploy, install qBittorrent as above, but instead of running `install.sh`, add `Engine` and `QBittorrent` to `config.yaml`, and do not restart vela: the old version refuses the fields it does not know, and reads the file only when it starts. Then deploy, and run `install.sh` at the end. To stay on the torrent client inside vela, add only `Engine: anacrolix`.
+
+If the deploy goes back to the old version all the same (exit code 2, as that does not start with the new fields), take them out of `config.yaml` and run `sudo systemctl restart pkg-vela`.
+
+The torrents stay in the list. qBittorrent checks their files once, which takes a while, and downloads only what is missing.
 
 ### Checking it
 
@@ -534,6 +569,12 @@ jar="$(mktemp)"
 sudo cat qbittorrent.password | tr -d '\n' | curl -s -c "$jar" --data-urlencode username=admin --data-urlencode password@- http://127.0.0.1:8081/api/v2/auth/login
 curl -s -b "$jar" http://127.0.0.1:8081/api/v2/app/version; echo   # v5.3.2
 rm "$jar"
+```
+
+On the development machine, with `VELA_API_KEY` set as in section 9, vela tells which client it runs with; `warning` is `null` for a version that nCore accepts:
+
+```sh
+curl -s -H @<(printf 'X-API-Key: %s\n' "$VELA_API_KEY") http://nas.local:8090/api/v1/stats | jq .engine
 ```
 
 On the development machine it must not answer:
@@ -569,12 +610,13 @@ sudo systemctl stop pkg-vela-qbt       # stops vela too
 sudo sed -i '/Password_PBKDF2=/d' /volume1/apps/vela/data/qbittorrent/qBittorrent/config/qBittorrent.conf
 sudo chown vela /volume1/apps/vela/data/qbittorrent/qBittorrent/config/qBittorrent.conf
 sudo sh /volume1/apps/vela/deploy/install-qbt.sh
-sudo systemctl start pkg-vela
 ```
 
-### Removing it
+Copy the new password into `config.yaml`, then `sudo systemctl start pkg-vela`.
 
-vela must not need it any more, so its drop-in goes too. The downloads stay.
+### Going back to the client inside vela, and removing qBittorrent
+
+Set `Engine: anacrolix` in `config.yaml`. qBittorrent must stop then: it would go on running the same torrents, and hold the peer port, so that vela does not start. vela must not need its service any more, so the drop-in goes too. The torrents and the downloads stay.
 
 ```sh
 sudo systemctl stop pkg-vela-qbt

@@ -15,7 +15,7 @@ import (
 
 	"github.com/tamas-labs/vela/internal/config"
 	"github.com/tamas-labs/vela/internal/engine"
-	"github.com/tamas-labs/vela/internal/engine/anacrolix"
+	"github.com/tamas-labs/vela/internal/engine/engines"
 	"github.com/tamas-labs/vela/internal/service"
 	"github.com/tamas-labs/vela/internal/store/sqlite"
 )
@@ -42,9 +42,17 @@ func main() {
 	}
 }
 
+// devTag marks the torrents of vela-dev in qBittorrent, so that the daemon,
+// whose tag is another one, leaves them alone.
+const devTag = "vela-dev"
+
+// removeTimeout bounds taking the torrents out of qBittorrent at the end.
+const removeTimeout = 10 * time.Second
+
 // options are the command line settings of run.
 type options struct {
 	configPath string
+	engine     string // in place of the one of the configuration; empty: no
 	dest       string
 	seed       bool
 	persist    bool
@@ -61,11 +69,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 		return err
 	}
 
-	cfg, err := config.Load(opts.configPath, lookupEnv)
+	cfg, err := config.Load(opts.configPath, withEngine(lookupEnv, opts.engine))
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
-	if err := cfg.EnsureDirs(); err != nil {
+	if err := errors.Join(cfg.EnsureDirs(), cfg.CheckEngine()); err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
 	window, err := cfg.AltSpeed.Window()
@@ -111,14 +119,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 		}
 	}()
 
-	eng, err := anacrolix.New(startCtx, anacrolix.Options{
-		DataDir:            cfg.DataDir,
-		DownloadDir:        cfg.DownloadDir,
-		PeerPort:           cfg.PeerPort,
-		MaxConnsPerTorrent: cfg.MaxConnsPerTorrent,
-		DHT:                cfg.DHT,
-		Logger:             logger.With("component", "torrent"),
-	})
+	engOpts := engines.Options{Logger: logger.With("component", "torrent")}
+	if !opts.persist {
+		engOpts.Tag = devTag
+	}
+	eng, err := engines.New(startCtx, cfg, engOpts)
 	if err != nil {
 		return fmt.Errorf("torrent client: %w", err)
 	}
@@ -158,6 +163,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 
 	out := &printer{w: stdout}
 	hashes := make([]engine.InfoHash, 0, len(opts.sources))
+	if !opts.persist {
+		defer func() { err = errors.Join(err, removeAdded(eng, svc, hashes)) }()
+	}
 	for _, src := range opts.sources {
 		t, err := svc.Add(startCtx, src, opts.dest, false)
 		if err != nil {
@@ -176,6 +184,39 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 	return watch(ctx, svc, hashes, opts, out)
 }
 
+// withEngine returns lookupEnv with the engine of the -engine flag, if it was
+// given, in the variable that selects the engine, so that it is checked like
+// the rest of the configuration.
+func withEngine(lookupEnv config.LookupEnvFunc, name string) config.LookupEnvFunc {
+	if name == "" {
+		return lookupEnv
+	}
+	return func(key string) (string, bool) {
+		if key == "VELA_ENGINE" {
+			return name, true
+		}
+		return lookupEnv(key)
+	}
+}
+
+// removeAdded takes the torrents out of an engine whose torrent client keeps
+// them itself (qBittorrent), where they would go on running; their files stay.
+// Any other engine forgets them when it is closed.
+func removeAdded(eng engine.Engine, svc *service.Service, hashes []engine.InfoHash) error {
+	if _, ok := eng.(engine.Reconciler); !ok {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), removeTimeout)
+	defer cancel()
+	var errs []error
+	for _, hash := range hashes {
+		if err := svc.Remove(ctx, hash, false); err != nil {
+			errs = append(errs, fmt.Errorf("take torrent %s out of the torrent client: %w", hash, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // parseArgs parses the command line. It returns nil options, and no error,
 // when only the version was asked for.
 func parseArgs(args []string, stdout, stderr io.Writer) (*options, error) {
@@ -189,6 +230,7 @@ func parseArgs(args []string, stdout, stderr io.Writer) (*options, error) {
 	opts := &options{}
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	fs.StringVar(&opts.configPath, "config", "", "path to the YAML config `file` (optional; VELA_ environment variables override it)")
+	fs.StringVar(&opts.engine, "engine", "", "torrent `engine`, qbittorrent or anacrolix (default: Engine of the configuration)")
 	fs.StringVar(&opts.dest, "dest", "", "save `directory` relative to DownloadDir, created if missing (default: DownloadDir itself)")
 	fs.BoolVar(&opts.seed, "seed", false, "keep seeding after the downloads complete, until interrupted")
 	fs.BoolVar(&opts.persist, "persist", false, "save the torrents in the database of vela (in DataDir), so vela restores them; vela must not be running")

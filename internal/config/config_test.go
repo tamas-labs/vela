@@ -46,6 +46,11 @@ ListenAddr: "127.0.0.1:9000"
 LogLevel: debug
 LogFormat: json
 LogFile: /srv/logs/vela.log
+Engine: anacrolix
+QBittorrent:
+  URL: http://localhost:9091
+  Username: admin
+  Password: file-password
 MaxConnsPerTorrent: 40
 DownloadRateLimit: 2000
 AltSpeed:
@@ -64,6 +69,8 @@ MinFreeSpaceBytes: 0
 		"VELA_DOWNLOAD_DIR":                       "/srv/downloads",
 		"VELA_LOG_FORMAT":                         "", // set but empty: ignored
 		"VELA_UNKNOWN":                            "x",
+		"VELA_ENGINE":                             "qbittorrent",
+		"VELA_QBITTORRENT_PASSWORD":               "env-password",
 		"VELA_PEER_PORT":                          "6881",
 		"VELA_MAX_CONNS_PER_TORRENT":              "10",
 		"VELA_MAX_ACTIVE_DOWNLOADS":               "5",
@@ -91,6 +98,13 @@ MinFreeSpaceBytes: 0
 		LogLevel:    "warn",               // env over file
 		LogFormat:   "json",               // empty env leaves the file value
 		LogFile:     "/srv/logs/vela.log", // file over default
+
+		Engine: "qbittorrent", // env over file
+		QBittorrent: QBittorrent{
+			URL:      "http://localhost:9091", // file over default
+			Username: "admin",                 // file over default
+			Password: "env-password",          // env over file
+		},
 
 		PeerPort:           6881,    // env over default
 		MaxConnsPerTorrent: 10,      // env over file
@@ -327,6 +341,21 @@ func TestLoadInvalid(t *testing.T) {
 			name:    "APIKey with a space",
 			file:    "APIKey: \"with a space 0123456789\"\n",
 			wantErr: []string{"APIKey has a character other than visible ASCII"},
+		},
+		{
+			name:    "Engine unknown",
+			file:    "Engine: transmission\n",
+			wantErr: []string{`invalid Engine "transmission", want qbittorrent or anacrolix`},
+		},
+		{
+			name:    "QBittorrent.URL of another machine",
+			env:     map[string]string{"VELA_QBITTORRENT_URL": "http://nas.local:8081"},
+			wantErr: []string{`QBittorrent.URL "http://nas.local:8081" is invalid, want http://127.0.0.1:port`},
+		},
+		{
+			name:    "QBittorrent unknown key",
+			file:    "QBittorrent:\n  User: admin\n",
+			wantErr: []string{"parse config file", "User"},
 		},
 		{
 			name:    "DHT is not a boolean in the file",
@@ -617,8 +646,10 @@ func TestEveryFieldHasEnvVar(t *testing.T) {
 }
 
 // upperSnake turns ListenAddr into LISTEN_ADDR, keeps an acronym such as DHT
-// together, and ends one before the next word: APIKey is API_KEY.
+// together, and ends one before the next word: APIKey is API_KEY. QBittorrent
+// is one word.
 func upperSnake(s string) string {
+	s = strings.ReplaceAll(s, "QBittorrent", "Qbittorrent")
 	isUpper := func(c byte) bool { return c >= 'A' && c <= 'Z' }
 	var b strings.Builder
 	for i := range len(s) {
@@ -644,6 +675,7 @@ func TestUpperSnake(t *testing.T) {
 		"PeerPort":           "PEER_PORT",
 		"AltSpeed":           "ALT_SPEED",
 		"TimeZone":           "TIME_ZONE",
+		"QBittorrent":        "QBITTORRENT",
 	} {
 		if got := upperSnake(in); got != want {
 			t.Errorf("upperSnake(%q) = %q, want %q", in, got, want)
@@ -703,7 +735,7 @@ func TestLogValueSection(t *testing.T) {
 	var buf strings.Builder
 	cfg := Defaults()
 	cfg.NewLogger(&buf).Info("starting", "config", cfg)
-	for _, want := range []string{"config.AltSpeed.Enabled=false", "config.AltSpeed.Days=mon,tue,wed,thu,fri", "config.AltSpeed.From=08:00", "config.TimeZone=Europe/Budapest", "config.WatchFolder.Enabled=false", "config.WatchFolder.RescanIntervalHours=0", "config.WatchFolder.ProcessedAction=keep"} {
+	for _, want := range []string{"config.AltSpeed.Enabled=false", "config.AltSpeed.Days=mon,tue,wed,thu,fri", "config.AltSpeed.From=08:00", "config.TimeZone=Europe/Budapest", "config.WatchFolder.Enabled=false", "config.WatchFolder.RescanIntervalHours=0", "config.WatchFolder.ProcessedAction=keep", "config.Engine=qbittorrent", "config.QBittorrent.URL=http://127.0.0.1:8081"} {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("log line %q, want %s", buf.String(), want)
 		}
@@ -770,5 +802,71 @@ func TestLogValueHidesAPIKey(t *testing.T) {
 		if err == nil || strings.Contains(err.Error(), bad) {
 			t.Errorf("Load() with APIKey %q: error = %v, want one that does not show the key", bad, err)
 		}
+	}
+}
+
+// TestLogValueHidesPassword checks that no log line shows the password of
+// qBittorrent, in either format, nor does an error about the configuration.
+func TestLogValueHidesPassword(t *testing.T) {
+	const password = "secret-password-0123"
+	for _, format := range logFormats() {
+		for _, tc := range []struct {
+			password, want string
+		}{
+			{"", "unset"},
+			{password, "set"},
+		} {
+			cfg := Defaults()
+			cfg.LogFormat = format
+			cfg.QBittorrent.Username = "admin"
+			cfg.QBittorrent.Password = tc.password
+			var buf strings.Builder
+			logger := cfg.NewLogger(&buf)
+			logger.Info("starting", "config", cfg)
+			logger.Info("section", "section", cfg.QBittorrent)
+			want := map[string]string{"text": "Password=" + tc.want, "json": `"Password":"` + tc.want + `"`}[format]
+			if strings.Count(buf.String(), want) != 2 || !strings.Contains(buf.String(), "admin") {
+				t.Errorf("%s log %q, want %s in both lines, and the user name", format, buf.String(), want)
+			}
+			if tc.password != "" && strings.Contains(buf.String(), tc.password) {
+				t.Errorf("%s log %q shows the password", format, buf.String())
+			}
+		}
+	}
+
+	_, err := Load("", env(map[string]string{
+		"VELA_QBITTORRENT_URL":      "http://admin:" + password + "@127.0.0.1:8081",
+		"VELA_QBITTORRENT_PASSWORD": password,
+	}))
+	if err == nil || strings.Contains(err.Error(), password) {
+		t.Errorf("Load() with a password in the URL: error = %v, want one that does not show it", err)
+	}
+}
+
+func TestCheckEngine(t *testing.T) {
+	for _, tt := range []struct {
+		name             string
+		engine           string
+		username, passwd string
+		wantErr          []string
+	}{
+		{"qbittorrent without a login", EngineQBittorrent, "", "", []string{"QBittorrent.Username is empty", "QBittorrent.Password is empty"}},
+		{"qbittorrent without a password", EngineQBittorrent, "admin", "", []string{"QBittorrent.Password is empty"}},
+		{"qbittorrent", EngineQBittorrent, "admin", "password", nil},
+		{"anacrolix", EngineAnacrolix, "", "", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := Defaults()
+			cfg.Engine, cfg.QBittorrent.Username, cfg.QBittorrent.Password = tt.engine, tt.username, tt.passwd
+			err := cfg.CheckEngine()
+			if (err == nil) != (len(tt.wantErr) == 0) {
+				t.Fatalf("CheckEngine() error = %v, want %q", err, tt.wantErr)
+			}
+			for _, want := range tt.wantErr {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("CheckEngine() error = %q, want it to contain %q", err, want)
+				}
+			}
+		})
 	}
 }

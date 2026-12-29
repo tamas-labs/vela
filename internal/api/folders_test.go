@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"testing"
@@ -176,6 +177,32 @@ func TestStatsEmpty(t *testing.T) {
 	}
 }
 
+// TestStatsEngine checks that /stats describes the torrent client, with a null
+// warning if there is none.
+func TestStatsEngine(t *testing.T) {
+	a := newTorrentAPI(t, 1)
+	for _, tc := range []struct {
+		info engine.Info
+		want map[string]any
+	}{
+		{
+			engine.Info{Name: "qbittorrent", Version: "v5.3.2"},
+			map[string]any{"name": "qbittorrent", "version": "v5.3.2", "warning": nil},
+		},
+		{
+			engine.Info{Name: "qbittorrent", Version: "v5.4.0rc1", Warning: "a pre-release"},
+			map[string]any{"name": "qbittorrent", "version": "v5.4.0rc1", "warning": "a pre-release"},
+		},
+	} {
+		a.eng.SetInfo(tc.info)
+		var got map[string]any
+		decode(t, a.get("/api/v1/stats"), &got)
+		if !reflect.DeepEqual(got["engine"], tc.want) {
+			t.Errorf("engine of the stats = %v, want %v", got["engine"], tc.want)
+		}
+	}
+}
+
 // TestStatsAltSpeedActive checks that /stats reports the alternative rate
 // limits while they apply.
 func TestStatsAltSpeedActive(t *testing.T) {
@@ -225,7 +252,7 @@ func (s stubSettings) LowDiskSpaceActive(context.Context) (bool, error) {
 
 func TestStatsAltSpeedError(t *testing.T) {
 	a := newTorrentAPI(t, 1)
-	h := NewServer(Options{APIKey: testAPIKey, Torrents: a.svc, DownloadRoot: a.svc, Settings: stubSettings{a.svc, service.ErrShuttingDown}}).Handler()
+	h := NewServer(Options{APIKey: testAPIKey, Engine: a.svc, Torrents: a.svc, DownloadRoot: a.svc, Settings: stubSettings{a.svc, service.ErrShuttingDown}}).Handler()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/stats", nil)
 	req.Header.Set("X-API-Key", testAPIKey)
 	if rec := a.c.serve(t, h, req); rec.Code != http.StatusServiceUnavailable {
@@ -259,7 +286,7 @@ func TestDownloadRootErrors(t *testing.T) {
 		{errors.New("statfs /volume1/downloads: input/output error"), http.StatusInternalServerError, http.StatusInternalServerError},
 	} {
 		t.Run(tc.err.Error(), func(t *testing.T) {
-			h := NewServer(Options{APIKey: testAPIKey, Torrents: a.svc, DownloadRoot: stubRoot{tc.err}, Settings: a.svc}).Handler()
+			h := NewServer(Options{APIKey: testAPIKey, Engine: a.svc, Torrents: a.svc, DownloadRoot: stubRoot{tc.err}, Settings: a.svc}).Handler()
 			for target, want := range map[string]int{"/api/v1/folders": tc.folders, "/api/v1/stats": tc.stats} {
 				req := httptest.NewRequest(http.MethodGet, target, nil)
 				req.Header.Set("X-API-Key", testAPIKey)
@@ -272,7 +299,7 @@ func TestDownloadRootErrors(t *testing.T) {
 	}
 
 	// Unsupported: the space is null.
-	h := NewServer(Options{APIKey: testAPIKey, Torrents: a.svc, DownloadRoot: stubRoot{errors.ErrUnsupported}, Settings: a.svc}).Handler()
+	h := NewServer(Options{APIKey: testAPIKey, Engine: a.svc, Torrents: a.svc, DownloadRoot: stubRoot{errors.ErrUnsupported}, Settings: a.svc}).Handler()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/stats", nil)
 	req.Header.Set("X-API-Key", testAPIKey)
 	var got map[string]any
@@ -352,7 +379,7 @@ func (s lowSpaceFailing) LowDiskSpaceActive(context.Context) (bool, error) {
 
 func TestStatsLowDiskSpaceError(t *testing.T) {
 	a := newTorrentAPI(t, 1)
-	h := NewServer(Options{APIKey: testAPIKey, Torrents: a.svc, DownloadRoot: a.svc, Settings: lowSpaceFailing{stubSettings{svc: a.svc}, service.ErrShuttingDown}}).Handler()
+	h := NewServer(Options{APIKey: testAPIKey, Engine: a.svc, Torrents: a.svc, DownloadRoot: a.svc, Settings: lowSpaceFailing{stubSettings{svc: a.svc}, service.ErrShuttingDown}}).Handler()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/stats", nil)
 	req.Header.Set("X-API-Key", testAPIKey)
 	if rec := a.c.serve(t, h, req); rec.Code != http.StatusServiceUnavailable {

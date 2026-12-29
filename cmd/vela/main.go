@@ -18,7 +18,7 @@ import (
 
 	"github.com/tamas-labs/vela/internal/api"
 	"github.com/tamas-labs/vela/internal/config"
-	"github.com/tamas-labs/vela/internal/engine/anacrolix"
+	"github.com/tamas-labs/vela/internal/engine/engines"
 	"github.com/tamas-labs/vela/internal/logfile"
 	"github.com/tamas-labs/vela/internal/service"
 	"github.com/tamas-labs/vela/internal/store/sqlite"
@@ -105,7 +105,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
-	err = cfg.EnsureDirs()
+	err = errors.Join(cfg.EnsureDirs(), cfg.CheckEngine())
 	if err != nil {
 		err = fmt.Errorf("config: %w", err)
 	}
@@ -116,7 +116,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 		return runDaemon(ctx, cfg, cfg.NewLogger(stderr), started)
 	}
 
-	// Opened even if a directory is missing, so that the log tells why the
+	// Opened even if a directory or the login of qBittorrent is missing, so that the log tells why the
 	// daemon did not start.
 	logFile, openErr := logfile.Open(cfg.LogFile, stderr)
 	if openErr != nil {
@@ -138,7 +138,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv
 }
 
 // runDaemon runs the daemon with a loaded configuration, whose directories
-// exist, until ctx is cancelled. started is when the process started.
+// exist and whose engine has what it needs, until ctx is cancelled. started is when the process started.
 func runDaemon(ctx context.Context, cfg config.Config, logger *slog.Logger, started time.Time) error {
 	window, err := cfg.AltSpeed.Window()
 	if err != nil {
@@ -174,14 +174,7 @@ func runDaemon(ctx context.Context, cfg config.Config, logger *slog.Logger, star
 		logger.Info("api key created; vela apikey show prints it", "component", "api")
 	}
 
-	eng, err := anacrolix.New(startCtx, anacrolix.Options{
-		DataDir:            cfg.DataDir,
-		DownloadDir:        cfg.DownloadDir,
-		PeerPort:           cfg.PeerPort,
-		MaxConnsPerTorrent: cfg.MaxConnsPerTorrent,
-		DHT:                cfg.DHT,
-		Logger:             logger.With("component", "torrent"),
-	})
+	eng, err := engines.New(startCtx, cfg, engines.Options{Logger: logger.With("component", "torrent")})
 	if err != nil {
 		return errors.Join(fmt.Errorf("torrent client: %w", err), closeDB(db))
 	}

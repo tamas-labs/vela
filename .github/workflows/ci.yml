@@ -55,6 +55,18 @@ jobs:
       - name: make test
         run: make test
 
+      # The qBittorrent engine against a real qBittorrent. The version and the
+      # checksum are pinned in scripts/qbt-version.sh, like those of the NAS;
+      # qbt-test.sh checks the binary from the cache too.
+      - name: cache qbittorrent-nox
+        uses: actions/cache@v6
+        with:
+          path: dist/qbittorrent-nox-*
+          key: qbittorrent-nox-${{ runner.arch }}-${{ hashFiles('scripts/qbt-version.sh') }}
+
+      - name: make test-qbt
+        run: scripts/qbt-test.sh make test-qbt
+
       # Fails on a vulnerability the code reaches, also one published since
       # the last change: fix it with a version bump in a PR of its own.
       - name: govulncheck
