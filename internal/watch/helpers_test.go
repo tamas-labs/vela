@@ -308,10 +308,13 @@ func (e *env) write(rel string, data []byte) {
 	}
 }
 
-// scans waits until the log has n scans of the watch folder.
+// scans waits until the log has n scans of the watch folder, and the last one
+// is over: its line comes before its end, and until then a Rescan starts none.
 func (e *env) scans(n int) {
 	e.t.Helper()
-	waitFor(e.t, fmt.Sprintf("%d scans", n), func() bool { return e.logs.count("watch folder scanned") >= n })
+	waitFor(e.t, fmt.Sprintf("%d scans", n), func() bool {
+		return e.logs.count("watch folder scanned") >= n && !e.w.scanning.Load()
+	})
 }
 
 // events waits until the watch folder has processed n files, and returns

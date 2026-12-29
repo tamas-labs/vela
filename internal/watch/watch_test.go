@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/tamas-labs/vela/internal/engine"
@@ -173,37 +174,41 @@ func TestRemovedNotAddedAgain(t *testing.T) {
 }
 
 // TestHalfCopied checks that a file whose size keeps changing is not
-// processed, and is once it stops.
+// processed, and is once it stops. In a synctest bubble the time stands still
+// while the test or the watcher works, so a slow machine cannot make a pause
+// between two writes as long as the wait of the watcher.
 func TestHalfCopied(t *testing.T) {
-	x, xh := enginetest.Torrent("x.mkv", 1000)
-	e := newEnv(t, setup{watch: on()})
-	e.scans(1)
-	n := e.notifier()
-	e.write("x.torrent", x[:len(x)/2])
-	n.send(t, e.root, fileWritten, "x.torrent")
-	f, err := os.OpenFile(e.abs("x.torrent"), os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, b := range x[len(x)/2 : len(x)/2+15] {
-		time.Sleep(stableDelay / 2)
-		if _, err := f.Write([]byte{b}); err != nil {
+	synctest.Test(t, func(t *testing.T) {
+		x, xh := enginetest.Torrent("x.mkv", 1000)
+		e := newEnv(t, setup{watch: on()})
+		e.scans(1)
+		n := e.notifier()
+		e.write("x.torrent", x[:len(x)/2])
+		n.send(t, e.root, fileWritten, "x.torrent")
+		f, err := os.OpenFile(e.abs("x.torrent"), os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if evs, _ := e.w.Events(t.Context()); len(evs) != 0 {
-		t.Fatalf("events while the file was copied = %+v, want none", evs)
-	}
-	e.write("x.torrent", x)
-	n.send(t, e.root, fileWritten, "x.torrent")
-	evs := e.events(1)
-	wantResults(t, evs, ResultAdded)
-	if evs[0].InfoHash != xh {
-		t.Errorf("event %+v, want the hash %s", evs[0], xh)
-	}
+		for _, b := range x[len(x)/2 : len(x)/2+15] {
+			time.Sleep(stableDelay / 2)
+			if _, err := f.Write([]byte{b}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if evs, _ := e.w.Events(t.Context()); len(evs) != 0 {
+			t.Fatalf("events while the file was copied = %+v, want none", evs)
+		}
+		e.write("x.torrent", x)
+		n.send(t, e.root, fileWritten, "x.torrent")
+		evs := e.events(1)
+		wantResults(t, evs, ResultAdded)
+		if evs[0].InfoHash != xh {
+			t.Errorf("event %+v, want the hash %s", evs[0], xh)
+		}
+	})
 }
 
 // TestRescanFindsMissed checks that a rescan finds a file the watching
@@ -385,11 +390,8 @@ func TestMovedAway(t *testing.T) {
 	e.scans(1)
 	n := e.notifier()
 	n.send(t, e.root, dirMovedAway, "a")
-	waitFor(t, "the watches removed", func() bool { return !n.watched(e.abs("a/b/c")) })
-	for _, d := range []string{"a", "a/b"} {
-		if n.watched(e.abs(d)) {
-			t.Errorf("%s still watched", d)
-		}
+	for _, d := range []string{"a", "a/b", "a/b/c"} { // removed in any order
+		waitFor(t, "the watch of "+d+" removed", func() bool { return !n.watched(e.abs(d)) })
 	}
 	if !n.watched(e.abs("ab")) {
 		t.Error("ab, a sibling, is not watched")
@@ -542,27 +544,30 @@ func TestCleanup(t *testing.T) {
 }
 
 // TestRescanInterval checks that the interval rescans, and that a change
-// of it applies.
+// of it applies. It runs in a synctest bubble, as the interval is only a
+// little longer than the wait of a file, which every scan starts again.
 func TestRescanInterval(t *testing.T) {
-	x, _ := enginetest.Torrent("x.mkv", 1000)
-	hour := 50 * time.Millisecond
-	e := newEnv(t, setup{watch: on(), opts: func(o *Options) { o.hour = hour }})
-	e.scans(1)
-	time.Sleep(3 * hour)
-	if got := e.logs.count("reason=interval"); got != 0 {
-		t.Fatalf("%d scans by the interval, want none while it is 0", got)
-	}
-	hours := 1
-	if _, err := e.svc.UpdateSettings(t.Context(), service.SettingsPatch{
-		WatchFolder: &service.WatchFolderPatch{RescanIntervalHours: &hours},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	e.write("x.torrent", x) // no event
-	wantResults(t, e.events(1), ResultAdded)
-	if e.logs.count("reason=interval") == 0 {
-		t.Errorf("log = %s, want a scan by the interval", e.logs)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		x, _ := enginetest.Torrent("x.mkv", 1000)
+		hour := 50 * time.Millisecond
+		e := newEnv(t, setup{watch: on(), opts: func(o *Options) { o.hour = hour }})
+		e.scans(1)
+		time.Sleep(3 * hour)
+		if got := e.logs.count("reason=interval"); got != 0 {
+			t.Fatalf("%d scans by the interval, want none while it is 0", got)
+		}
+		hours := 1
+		if _, err := e.svc.UpdateSettings(t.Context(), service.SettingsPatch{
+			WatchFolder: &service.WatchFolderPatch{RescanIntervalHours: &hours},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		e.write("x.torrent", x) // no event
+		wantResults(t, e.events(1), ResultAdded)
+		if e.logs.count("reason=interval") == 0 {
+			t.Errorf("log = %s, want a scan by the interval", e.logs)
+		}
+	})
 }
 
 // failingService fails Get once, then passes every call to the service.
