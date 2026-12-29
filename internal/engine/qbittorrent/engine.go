@@ -15,6 +15,9 @@ import (
 	"github.com/tamas-labs/vela/internal/engine/qbittorrent/qbt"
 )
 
+// Name is the name of the engine, in the configuration and in Info.
+const Name = "qbittorrent"
+
 // DefaultTag is the tag of the torrents vela adds, if Options has none.
 const DefaultTag = "vela"
 
@@ -105,7 +108,9 @@ type Engine struct {
 	closed   bool
 	// available tells whether qBittorrent answered the last time.
 	available bool
-	snapshot  snapshot
+	// version is the version qBittorrent reported at the last connect.
+	version  string
+	snapshot snapshot
 	// foreign counts the torrents Add refused as they are in qBittorrent
 	// without the tag.
 	foreign int
@@ -285,6 +290,7 @@ func (e *Engine) connect(ctx context.Context) (qbt.Versions, error) {
 	if err != nil {
 		return versions, fmt.Errorf("connect to qbittorrent: %w", err)
 	}
+	e.setVersion(versions.App)
 	if err := enforcePreferences(ctx, e.client, e.prefs, e.logger); err != nil {
 		return versions, err
 	}
@@ -299,6 +305,26 @@ func (e *Engine) connect(ctx context.Context) (qbt.Versions, error) {
 		return versions, nil
 	}
 	return versions, e.setLimits(ctx, *e.limits)
+}
+
+// setVersion notes the version of qBittorrent. If it is a new one, e.g. after
+// an update of qBittorrent, and should not be used, that is logged.
+func (e *Engine) setVersion(version string) {
+	e.mu.Lock()
+	changed := version != e.version
+	e.version = version
+	e.mu.Unlock()
+	if warning := versionWarning(version); changed && warning != "" {
+		e.logger.Warn("this version of qbittorrent should not be used", "version", version, "reason", warning)
+	}
+}
+
+// Info returns the version qBittorrent reported when the engine last
+// connected to it, with a warning if nCore does not accept it.
+func (e *Engine) Info() engine.Info {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return engine.Info{Name: Name, Version: e.version, Warning: versionWarning(e.version)}
 }
 
 // Available reports whether qBittorrent answered the last time it was asked

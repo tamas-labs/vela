@@ -24,7 +24,7 @@ info:
       itself. A path may not lead out of the root.
     - An error comes as `{"error": {"code": "...", "message": "..."}}`. Clients
       branch on `code`; `message` is for people and may change.
-  version: 1.1.0
+  version: 1.2.0
   license:
     name: MIT
     identifier: MIT
@@ -1046,7 +1046,7 @@ components:
     Stats:
       type: object
       description: The totals of the daemon.
-      required: [downRate, upRate, torrents, freeBytes, totalBytes, altSpeedActive, lowDiskSpaceActive, version, uptimeSeconds]
+      required: [downRate, upRate, torrents, freeBytes, totalBytes, altSpeedActive, lowDiskSpaceActive, version, uptimeSeconds, engine]
       properties:
         downRate:
           type: integer
@@ -1089,6 +1089,8 @@ components:
           format: int64
           minimum: 0
           description: The seconds since the daemon started.
+        engine:
+          $ref: "#/components/schemas/EngineInfo"
       example:
         downRate: 5242880
         upRate: 131072
@@ -1105,6 +1107,35 @@ components:
         lowDiskSpaceActive: false
         version: v0.3.0
         uptimeSeconds: 86400
+        engine:
+          name: qbittorrent
+          version: v5.3.2
+          warning: null
+
+    EngineInfo:
+      type: object
+      description: The torrent client that the daemon runs with.
+      required: [name, version, warning]
+      properties:
+        name:
+          type: string
+          description: The name of the torrent client, `qbittorrent` or `anacrolix`, as `Engine` of the configuration.
+        version:
+          type: string
+          description: |
+            The version of the torrent client. While it cannot be reached (see
+            `/api/v1/health`), the one it last reported.
+        warning:
+          type: [string, "null"]
+          description: |
+            Why this version of the torrent client should not be used, for
+            people: a qBittorrent that is older than 5.2.2, a beta or a
+            release candidate, which the tracker nCore does not accept. Null
+            if there is nothing to say.
+      example:
+        name: qbittorrent
+        version: v5.2.0
+        warning: qBittorrent 5.2.0 is older than 5.2.2, the oldest version that nCore accepts
 
     Settings:
       type: object
@@ -1463,7 +1494,7 @@ components:
           description: The version of this API, `info.version` of this document.
       example:
         version: v0.3.0
-        apiVersion: 1.1.0
+        apiVersion: 1.2.0
 
     AddTorrentRequest:
       type: object

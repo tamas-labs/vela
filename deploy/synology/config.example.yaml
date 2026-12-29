@@ -5,7 +5,8 @@
 # of deploy/synology/README.md. After a change: sudo systemctl restart pkg-vela
 #
 # It is config.example.yaml of the repository, but logs to a file, as JSON.
-# Every field is optional and has the value of the NAS here. A VELA_
+# Every field is optional and has the value of the NAS here; only
+# QBittorrent.Password must be filled in, see section 15 there. A VELA_
 # environment variable overrides the matching field of this file.
 #
 # Keep passwords and keys out of the copy in the repository: it is public.
@@ -37,6 +38,23 @@ LogFormat: json
 # compressed (vela.log.1.gz is the newest). Empty: the log goes to stderr.
 # Env: VELA_LOG_FILE
 LogFile: /volume1/apps/vela/logs/vela.log
+
+# The torrent engine. qbittorrent drives a qBittorrent (qbittorrent-nox 5.x)
+# that runs on this machine as a process of its own, and needs the login below.
+# anacrolix is a torrent client inside the daemon, which needs no other program;
+# the tracker nCore does not accept it. Env: VELA_ENGINE
+Engine: qbittorrent
+
+# The address and the login of the WebUI of qBittorrent, for Engine
+# qbittorrent. URL: http and a loopback host only, as the password goes over it
+# unencrypted. On the NAS install-qbt.sh sets a random password, for the user
+# admin, and saves it in /volume1/apps/vela/qbittorrent.password.
+# Env: VELA_QBITTORRENT_URL, VELA_QBITTORRENT_USERNAME,
+# VELA_QBITTORRENT_PASSWORD
+QBittorrent:
+  URL: http://127.0.0.1:8081
+  Username: admin
+  Password: ""
 
 # TCP and UDP port of the BitTorrent protocol; forward it on the router.
 # Env: VELA_PEER_PORT

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/tamas-labs/vela/internal/api/gen"
+	"github.com/tamas-labs/vela/internal/engine"
 	"github.com/tamas-labs/vela/internal/service"
 )
 
@@ -16,7 +17,7 @@ import (
 var errNotImplemented = errors.New("not implemented")
 
 // APIVersion is the version of the API, info.version of api/openapi.yaml.
-const APIVersion = "1.1.0"
+const APIVersion = "1.2.0"
 
 // The timeouts of the HTTP server. ReadTimeout leaves time to upload a
 // .torrent file.
@@ -27,11 +28,13 @@ const (
 	idleTimeout       = 120 * time.Second
 )
 
-// EngineState is what /health needs of the service; *service.Service
-// implements it.
+// EngineState is what /health and /stats need of the service to tell about
+// the torrent client; *service.Service implements it.
 type EngineState interface {
 	// EngineAvailable reports whether the torrent client can be reached.
 	EngineAvailable() bool
+	// EngineInfo describes the torrent client.
+	EngineInfo() engine.Info
 }
 
 var _ EngineState = (*service.Service)(nil)
@@ -43,7 +46,7 @@ type Options struct {
 	// APIKey is the key every request but GET /api/v1/health must send in the
 	// X-API-Key header. Empty lets no such request through.
 	APIKey string
-	// Engine serves /health. Every server but one in a test of other
+	// Engine serves /health and engine of /stats. Every server but one in a test of other
 	// endpoints needs it.
 	Engine EngineState
 	// Torrents serves the endpoints of the torrents and the counts of

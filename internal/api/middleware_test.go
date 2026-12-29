@@ -45,6 +45,8 @@ type engineUp bool
 
 func (up engineUp) EngineAvailable() bool { return bool(up) }
 
+func (engineUp) EngineInfo() engine.Info { return engine.Info{Name: "fake", Version: "v0.0.0"} }
+
 // newTestServer returns a Server that logs everything, from debug level, into
 // the returned buffer. Its API key is testAPIKey and its torrent client is up
 // unless opts sets them.

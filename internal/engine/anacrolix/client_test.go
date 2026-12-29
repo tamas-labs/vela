@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -316,5 +317,33 @@ func closeEngine(t *testing.T, e *Engine) {
 	t.Helper()
 	if err := e.Close(); err != nil {
 		t.Errorf("Close() error = %v", err)
+	}
+}
+
+// TestModuleVersion checks that Info finds the version of anacrolix/torrent
+// in the build information, a replaced module and a binary without it
+// included.
+func TestModuleVersion(t *testing.T) {
+	if got := moduleVersion(debug.ReadBuildInfo()); !strings.HasPrefix(got, "v1.") {
+		t.Errorf("moduleVersion of the test = %q, want that of go.mod", got)
+	}
+	dep := &debug.Module{Path: modulePath, Version: "v1.2.3"}
+	replaced := &debug.Module{Path: modulePath, Version: "v1.2.3", Replace: &debug.Module{Path: "example.com/fork", Version: "v1.2.4"}}
+	local := &debug.Module{Path: modulePath, Version: "v1.2.3", Replace: &debug.Module{Path: "../torrent"}}
+	other := &debug.Module{Path: "github.com/anacrolix/dht/v2", Version: "v2.0.0"}
+	for _, tt := range []struct {
+		name string
+		info *debug.BuildInfo
+		want string
+	}{
+		{"required", &debug.BuildInfo{Deps: []*debug.Module{other, dep}}, "v1.2.3"},
+		{"replaced", &debug.BuildInfo{Deps: []*debug.Module{replaced}}, "v1.2.4"},
+		{"replaced by a directory", &debug.BuildInfo{Deps: []*debug.Module{local}}, "unknown"},
+		{"not there", &debug.BuildInfo{Deps: []*debug.Module{other}}, "unknown"},
+		{"no build information", nil, "unknown"},
+	} {
+		if got := moduleVersion(tt.info, tt.info != nil); got != tt.want {
+			t.Errorf("%s: moduleVersion = %q, want %q", tt.name, got, tt.want)
+		}
 	}
 }

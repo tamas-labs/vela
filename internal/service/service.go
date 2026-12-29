@@ -549,6 +549,11 @@ func (s *Service) EngineAvailable() bool {
 	return s.eng.Available()
 }
 
+// EngineInfo describes the torrent client; see engine.Engine.Info.
+func (s *Service) EngineInfo() engine.Info {
+	return s.eng.Info()
+}
+
 // Files returns the files of a torrent, with which are selected; see
 // engine.Engine.Files and SetFileSelection. A torrent
 // that could not be restored, or whose removal has not finished, is not in

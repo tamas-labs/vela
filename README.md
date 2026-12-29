@@ -1,6 +1,6 @@
 # vela
 
-A lightweight torrent daemon for a Synology DS218play NAS (arm64, 1 GB RAM), controlled over a REST API. The torrent engine is [anacrolix/torrent](https://github.com/anacrolix/torrent); a React Native client is built separately.
+A lightweight torrent daemon for a Synology DS218play NAS (arm64, 1 GB RAM), controlled over a REST API. The torrent engine is a [qBittorrent](https://www.qbittorrent.org) running next to the daemon, or [anacrolix/torrent](https://github.com/anacrolix/torrent) inside it, see [Torrent engine](#torrent-engine); a React Native client is built separately.
 
 Status: early development. Phases 0–2 are done (project foundations, the torrent engine, persistence): the daemon restores its torrents at startup and keeps downloading and seeding them, but it has no REST API yet, so torrents can only be added with `vela-dev -persist`. The API is phase 3. The plan is in [docs/](docs/).
 
@@ -32,11 +32,11 @@ Binaries are built with `CGO_ENABLED=0`.
 
 The REST API is described in [api/openapi.yaml](api/openapi.yaml) (OpenAPI 3.1). `make gen` generates its Go models, server interface and routing into `internal/api/gen` with [oapi-codegen](https://github.com/oapi-codegen/oapi-codegen); the generated code is committed and never edited by hand. To change the API, edit the spec, run `make gen` and commit both; CI fails if the generated code is not up to date. The tests of the endpoints check every response against the spec (kin-openapi, a test-only dependency).
 
-`scripts/qbt-test.sh make test-qbt` runs the tests of the qBittorrent engine, the contract test of the engines among them, against a real qBittorrent: the script downloads the pinned `qbittorrent-nox` ([scripts/qbt-version.sh](scripts/qbt-version.sh)) once to `dist/`, starts it on `127.0.0.1` with an empty temporary profile, and deletes that at the end. Without a command, the script keeps qBittorrent running until Ctrl+C. `make test` runs the same contract test on a qBittorrent in memory.
+`scripts/qbt-test.sh make test-qbt` runs the tests of the qBittorrent engine, the contract test of the engines among them, and one each of `vela` and `vela-dev`, against a real qBittorrent: the script downloads the pinned `qbittorrent-nox` ([scripts/qbt-version.sh](scripts/qbt-version.sh)) once to `dist/`, starts it on `127.0.0.1` with an empty temporary profile, and deletes that at the end. Without a command, the script keeps qBittorrent running until Ctrl+C. `make test` runs the same contract test on a qBittorrent in memory.
 
 `make vuln` runs [govulncheck](https://go.dev/doc/security/vuln/), pinned in [tools/go.mod](tools/go.mod), like oapi-codegen. That is a module of its own, so the tools' dependencies do not change the daemon's. govulncheck needs network access for the vulnerability database. To update a tool: `go -C tools get -tool golang.org/x/vuln/cmd/govulncheck@latest && go -C tools mod tidy` (for oapi-codegen: `github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@latest`, then `make gen`).
 
-CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every PR and on `main`: `make tidy-check`, `make gen` with a check that nothing changed, `go vet`, golangci-lint, `make test`, `make vuln`, shellcheck, the tests of `deploy.sh`, `nas-check.sh`, `install.sh`, `logs.sh` and `smoke.sh` and `make build-arm64`. It uploads `vela-linux-arm64` and `vela-dev-linux-arm64` as artifacts, kept for 14 days. `main` only takes rebase merges: its history is linear.
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every PR and on `main`: `make tidy-check`, `make gen` with a check that nothing changed, `go vet`, golangci-lint, `make test`, `make test-qbt` with the pinned qBittorrent, `make vuln`, shellcheck, the tests of `deploy.sh`, `nas-check.sh`, `install.sh`, `logs.sh` and `smoke.sh` and `make build-arm64`. It uploads `vela-linux-arm64` and `vela-dev-linux-arm64` as artifacts, kept for 14 days. `main` only takes rebase merges: its history is linear.
 
 `scripts/deploy.sh` builds the NAS binaries, copies them to the NAS over SSH, and updates the service there (`NAS_HOST=nas.local NAS_USER=admin scripts/deploy.sh`). The switch is [update.sh](deploy/synology/update.sh), which runs on the NAS: it saves the database first, and goes back to the old version if the new one does not start. The steps on the NAS are in [deploy/synology/README.md](deploy/synology/README.md). The test of both, `bash scripts/deploy_test.sh`, runs without a NAS.
 
@@ -44,7 +44,7 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every PR and o
 
 `deploy/synology/install.sh` runs on the NAS too: it installs vela as a systemd service, [pkg-vela.service](deploy/synology/pkg-vela.service), that starts at boot and after a crash (`sudo sh /volume1/apps/vela/deploy/install.sh`). Its test, `bash scripts/install_test.sh`, runs without a NAS.
 
-`deploy/synology/install-qbt.sh` installs qBittorrent there as a service of its own, [pkg-vela-qbt.service](deploy/synology/pkg-vela-qbt.service), with a random password (`sudo sh /volume1/apps/vela/deploy/install-qbt.sh`); vela does not use it yet. `deploy.sh` uploads the static binary of [userdocs/qbittorrent-nox-static](https://github.com/userdocs/qbittorrent-nox-static), pinned with its checksum in [scripts/qbt-version.sh](scripts/qbt-version.sh). Its test, `bash scripts/install_qbt_test.sh`, runs without a NAS.
+`deploy/synology/install-qbt.sh` installs qBittorrent there as a service of its own, [pkg-vela-qbt.service](deploy/synology/pkg-vela-qbt.service), with a random password (`sudo sh /volume1/apps/vela/deploy/install-qbt.sh`); vela runs it as its [torrent engine](#torrent-engine). `deploy.sh` uploads the static binary of [userdocs/qbittorrent-nox-static](https://github.com/userdocs/qbittorrent-nox-static), pinned with its checksum in [scripts/qbt-version.sh](scripts/qbt-version.sh). Its test, `bash scripts/install_qbt_test.sh`, runs without a NAS.
 
 `scripts/logs.sh` follows the log file of the daemon on the NAS over SSH (`NAS_HOST=nas.local NAS_USER=admin scripts/logs.sh`). Its test, `bash scripts/logs_test.sh`, runs without a NAS.
 
@@ -57,15 +57,31 @@ cp config.example.yaml config.yaml   # config.yaml is git-ignored
 ./vela --config config.yaml
 ```
 
+The defaults are those of the NAS: `Engine: qbittorrent` needs a qBittorrent and its login. On a development machine `Engine: anacrolix` (or `VELA_ENGINE=anacrolix`) needs neither.
+
 The daemon logs to stderr, or to [a file](#log-file), and stops on Ctrl+C (SIGINT) or SIGTERM with exit code 0; a second Ctrl+C ends it at once if the shutdown hangs. An invalid configuration stops it at startup with exit code 1 and a message naming every invalid field.
 
-At startup the daemon first opens its own database, `vela.db` in `DataDir` (SQLite), and brings its schema up to date. If the database cannot be opened, a schema migration fails (it is rolled back), or the schema is newer than this version of vela knows, the daemon does not start. Then the torrent client listens on `PeerPort` (TCP for the peers, UDP for the DHT; uTP is off, as its pure Go implementation can stall a transfer) and opens its piece completion database, `.torrent.bolt.db` in `DataDir`. If the port is taken or the database cannot be opened (for example because another vela uses the same `DataDir`), the daemon does not start. The piece completion database is synced to disk on every save, so a power cut does not damage it. One damaged earlier (for example by a power cut under an earlier version, which did not sync) is checked at startup: the daemon logs a warning, renames it to `.torrent.bolt.db.damaged` and starts with an empty one. Every torrent is then hashed again, and only the missing pieces are downloaded. Port forwarding is not automatic: forward `PeerPort` on the router by hand, and never `ListenAddr`: the API is for the local network or a VPN. For the NAS, the steps are in [deploy/synology/README.md](deploy/synology/README.md#14-the-network).
+At startup the daemon first opens its own database, `vela.db` in `DataDir` (SQLite), and brings its schema up to date. If the database cannot be opened, a schema migration fails (it is rolled back), or the schema is newer than this version of vela knows, the daemon does not start. Then the torrent engine starts. With `Engine: qbittorrent` that is the connection to qBittorrent, see [Torrent engine](#torrent-engine). With `Engine: anacrolix` the torrent client listens on `PeerPort` (TCP for the peers, UDP for the DHT; uTP is off, as its pure Go implementation can stall a transfer) and opens its piece completion database, `.torrent.bolt.db` in `DataDir`. If the port is taken or the database cannot be opened (for example because another vela uses the same `DataDir`), the daemon does not start. The piece completion database is synced to disk on every save, so a power cut does not damage it. One damaged earlier (for example by a power cut under an earlier version, which did not sync) is checked at startup: the daemon logs a warning, renames it to `.torrent.bolt.db.damaged` and starts with an empty one. Every torrent is then hashed again, and only the missing pieces are downloaded. Port forwarding is not automatic: forward `PeerPort` on the router by hand, and never `ListenAddr`: the API is for the local network or a VPN. For the NAS, the steps are in [deploy/synology/README.md](deploy/synology/README.md#14-the-network).
 
 Last, the daemon puts the saved torrents back, in their order, with the save directories, the time they were added and the pauses they had. A torrent with saved metainfo needs no peer for its metadata. A completed torrent seeds at once, without checking its data again; if its files are gone from the disk, it stops with the error "files are missing", and nothing is downloaded until it is resumed; with `AutoRedownloadMissing` on (see [Configuration](#configuration)) its missing files are downloaded again on their own. A saved torrent that cannot be restored (for example because its save directory is now a symbolic link) is reported with an error, and the others still start.
 
 Then the REST API listens on `ListenAddr` (`api listening` in the log); if the address is taken, the daemon closes what it started and does not start. `GET /api/v1/health` answers without an API key, e.g. `curl http://nas.local:8090/api/v1/health`, with a 503 if the torrent client runs as a process of its own and is down; every other request needs it, see [API key](#api-key). The API is described in [api/openapi.yaml](api/openapi.yaml). Every response carries an `X-Request-ID` (the one the request sent, if it is at most 64 letters, digits, `-`, `_` or `.`), which is also in the log lines of the request. The access log has a line per request with the method, path, status, duration and size, never a header or the query: successes at debug level, so that an app polling every second does not fill the log, client errors at info and server errors at warn. A JSON request body may be at most 64 KiB, a multipart one 10 MiB; a larger one gets a 413.
 
 On SIGTERM or Ctrl+C the daemon stops in order. The API stops taking connections, the watch folder stops adding torrents, and the service takes no new operations; the daemon waits up to 10 seconds in all for the running requests and operations, then closes the connections and cancels the operations still running. Then it closes the torrent client, which saves which pieces are complete, and last the database, writing its write-ahead log back into `vela.db`. The `stopped` log line gives how long the shutdown took. After a crash (for example `kill -9`) the daemon starts again where it was: the database is in WAL mode, and the torrent client writes the data of completed pieces to the disk and records them about every second, so at most the pieces of the last second or so are downloaded again.
+
+### Torrent engine
+
+`Engine` in the [configuration](#configuration) selects the torrent client. The torrents, their pauses, their order and the limits are in the database of vela, so they are there with either engine.
+
+- **`qbittorrent`** (the default) drives a qBittorrent 5.x (`qbittorrent-nox`) over its local WebAPI, at `QBittorrent.URL`, with `QBittorrent.Username` and `QBittorrent.Password`. It is a process of its own: the tracker nCore accepts only the clients on its list, and this one is.
+  - The daemon does not start if qBittorrent does not answer or refuses the login. If qBittorrent stops later, the daemon goes on: it connects again by itself, and until then `GET /api/v1/health` is a 503 and the torrents are listed as last known.
+  - At every connect the daemon sets the preferences of qBittorrent that it needs, `PeerPort`, `MaxConnsPerTorrent` and `DHT` among them, and logs what it changed. It touches only the torrents that have its tag, `vela`.
+  - qBittorrent goes on running, with its torrents, when vela stops.
+- **`anacrolix`** is a torrent client inside the daemon. It needs no other program, but nCore does not accept it.
+
+`engine` of `GET /api/v1/stats` has the name and the version of the client. nCore accepts stable versions of qBittorrent only, from 5.2.2 on: for an older one, a beta or a release candidate the daemon logs a warning at startup, and `/stats` has it too.
+
+To switch, change `Engine` and restart the daemon. The data on the disk stays: the new engine checks it, and downloads only what is missing. After a switch to `anacrolix`, stop qBittorrent: it would go on holding `PeerPort`, so that vela does not start, and running the same torrents on the same files.
 
 ### Log file
 
@@ -107,7 +123,7 @@ With `WatchFolder.Enabled` (or `watchFolder.enabled` through `PATCH /api/v1/sett
 
 ### Trying downloads without the API
 
-`vela-dev` runs the torrent engine and the service in one process, without the REST API. It reads the same configuration as `vela` (`-config` and the `VELA_` variables), so it cannot run next to a `vela` that uses the same `DataDir` or `PeerPort`.
+`vela-dev` runs the torrent engine and the service in one process, without the REST API. It reads the same configuration as `vela` (`-config` and the `VELA_` variables), so it cannot run next to a `vela` that uses the same `DataDir`, `PeerPort` or qBittorrent.
 
 ```sh
 go run ./cmd/vela-dev -dest Filmek/Teszt "magnet:?xt=urn:btih:..."
@@ -115,6 +131,8 @@ go run ./cmd/vela-dev -dest Filmek/Teszt "magnet:?xt=urn:btih:..."
 ```
 
 - The arguments are magnet links or `.torrent` files. `-dest` is the save directory relative to `DownloadDir`; missing directories are created.
+- `-engine qbittorrent` or `-engine anacrolix` selects the [torrent engine](#torrent-engine) in place of `Engine` of the configuration.
+- In qBittorrent its torrents have the tag `vela-dev`, and at the end it takes them out again; their files stay. After a crash they stay there, stopped by the next run of `vela-dev`. With `-persist` they get the tag `vela` and stay, for the daemon. The memory it prints is its own, not that of qBittorrent.
 - Over `MaxActiveDownloads`, the extra torrents are queued.
 - It keeps no state between runs: its database is a temporary file, so it neither reads nor changes the daemon's `vela.db`.
 - With `-persist` it uses the daemon's `vela.db` in `DataDir` instead. The torrents it adds stay there, and `vela` restores them at its next start; the torrents saved there before are restored in `vela-dev` too. This is for trying a restart by hand before the REST API exists. `vela` must not be running. Adding a torrent that is saved already fails. Until the API can remove torrents, the only way to clear the list is to delete `vela.db` (and its `-wal` and `-shm` files) while `vela` is stopped.
@@ -129,7 +147,7 @@ go run ./cmd/vela-dev -dest Filmek/Teszt "magnet:?xt=urn:btih:..."
 
 ## Configuration
 
-Every field is optional. Order of precedence: built-in defaults < the YAML file given with `--config` < `VELA_` environment variables. An environment variable that is set but empty is ignored. Unknown keys in the file are an error.
+Every field is optional, but `Engine: qbittorrent`, the default, needs `QBittorrent.Username` and `QBittorrent.Password`. Order of precedence: built-in defaults < the YAML file given with `--config` < `VELA_` environment variables. An environment variable that is set but empty is ignored. Unknown keys in the file are an error.
 
 | Field | Environment variable | Default | Meaning |
 | --- | --- | --- | --- |
@@ -140,6 +158,10 @@ Every field is optional. Order of precedence: built-in defaults < the YAML file 
 | `LogLevel` | `VELA_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
 | `LogFormat` | `VELA_LOG_FORMAT` | `text` | `text` or `json` |
 | `LogFile` | `VELA_LOG_FILE` | empty | file the daemon logs to, see [Log file](#log-file); its directory must exist; empty: stderr |
+| `Engine` | `VELA_ENGINE` | `qbittorrent` | the [torrent engine](#torrent-engine): `qbittorrent` or `anacrolix` |
+| `QBittorrent.URL` | `VELA_QBITTORRENT_URL` | `http://127.0.0.1:8081` | address of the WebUI of qBittorrent; only `http` and a loopback host, as the password goes over it unencrypted |
+| `QBittorrent.Username` | `VELA_QBITTORRENT_USERNAME` | empty | user name of the WebUI; `Engine: qbittorrent` needs it |
+| `QBittorrent.Password` | `VELA_QBITTORRENT_PASSWORD` | empty | password of the WebUI; `Engine: qbittorrent` needs it; the startup log says only `set` or `unset` |
 | `PeerPort` | `VELA_PEER_PORT` | `51413` | TCP and UDP port of the BitTorrent protocol; forward it on the router |
 | `MaxConnsPerTorrent` | `VELA_MAX_CONNS_PER_TORRENT` | `25` | most peer connections per torrent; each costs memory |
 | `DHT` | `VELA_DHT` | `true` | find peers through the DHT as well as trackers (`true` or `false`) |
@@ -161,9 +183,9 @@ Every field is optional. Order of precedence: built-in defaults < the YAML file 
 | `AutoRedownloadMissing` | `VELA_AUTO_REDOWNLOAD_MISSING` | `false` | downloads the missing files of a completed torrent again on its own: the selected files of the completed torrents are checked at startup, every hour and when it is turned on, whether each is there with its full size, without reading them. If the download root is missing or cannot be read, or files are missing from more than half of at least 3 torrents, nothing is downloaded again and a warning is logged: the volume is probably not mounted. Changed at run time like `DownloadRateLimit` |
 | `MinFreeSpaceBytes` | `VELA_MIN_FREE_SPACE_BYTES` | `5368709120` (5 GiB) | the free space guard; `0` is off. The free space of the volume of `DownloadDir` is read every 30 seconds: below this, the downloads are paused with the reason `lowDiskSpace`, also after a restart, and the queue starts none; seeding goes on. Once the free space is more than 1 GiB over this, the paused downloads go on through the queue; one paused by the user stays paused. `lowDiskSpaceActive` of `/api/v1/stats` tells whether it is on. Works only on Linux. Changed at run time like `DownloadRateLimit` |
 
-`DataDir` is created at startup if missing. `DownloadDir` must already exist: on the NAS it is a shared folder, and creating it would hide a missing or unmounted volume by filling the system disk. The daemon does not start unless both are writable. Every download is saved in a directory inside `DownloadDir`; paths leading outside it, through `..` or a symbolic link, are refused. The defaults are the NAS paths; on a development machine point them elsewhere, e.g. `mkdir -p /tmp/vela && VELA_DATA_DIR=./data VELA_DOWNLOAD_DIR=/tmp/vela ./vela`.
+`DataDir` is created at startup if missing. `DownloadDir` must already exist: on the NAS it is a shared folder, and creating it would hide a missing or unmounted volume by filling the system disk. The daemon does not start unless both are writable. Every download is saved in a directory inside `DownloadDir`; paths leading outside it, through `..` or a symbolic link, are refused. The defaults are the NAS paths; on a development machine point them elsewhere, e.g. `mkdir -p /tmp/vela && VELA_ENGINE=anacrolix VELA_DATA_DIR=./data VELA_DOWNLOAD_DIR=/tmp/vela ./vela`.
 
-The fields are described by the JSON Schema [config.schema.json](config.schema.json). [config.example.yaml](config.example.yaml) refers to it on its first line, so editors with the YAML language server (e.g. VS Code with the Red Hat YAML extension) complete and check the file. The example for the NAS, [deploy/synology/config.example.yaml](deploy/synology/config.example.yaml), is the same but logs to a file, as JSON; a test keeps the two together. A config file outside the repository can use the published schema:
+The fields are described by the JSON Schema [config.schema.json](config.schema.json). [config.example.yaml](config.example.yaml) refers to it on its first line, so editors with the YAML language server (e.g. VS Code with the Red Hat YAML extension) complete and check the file. The example for the NAS, [deploy/synology/config.example.yaml](deploy/synology/config.example.yaml), is the same but logs to a file, as JSON, and has the user name of qBittorrent; a test keeps the two together. A config file outside the repository can use the published schema:
 
 ```yaml
 # yaml-language-server: $schema=https://raw.githubusercontent.com/tamas-labs/vela/main/config.schema.json

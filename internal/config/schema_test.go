@@ -165,8 +165,9 @@ func TestNASExampleConfig(t *testing.T) {
 	}
 
 	for line, nasLine := range map[string]string{
-		"\nLogFormat: text\n": "\nLogFormat: json\n",
-		"\nLogFile: \"\"\n":   "\nLogFile: /volume1/apps/vela/logs/vela.log\n",
+		"\nLogFormat: text\n":  "\nLogFormat: json\n",
+		"\nLogFile: \"\"\n":    "\nLogFile: /volume1/apps/vela/logs/vela.log\n",
+		"\n  Username: \"\"\n": "\n  Username: admin\n",
 	} {
 		if !strings.Contains(want, line) {
 			t.Fatalf("%s does not have the line %q", examplePath, strings.TrimSpace(line))
@@ -193,6 +194,7 @@ func TestNASExampleConfig(t *testing.T) {
 	wantCfg := Defaults()
 	wantCfg.LogFormat = "json"
 	wantCfg.LogFile = "/volume1/apps/vela/logs/vela.log"
+	wantCfg.QBittorrent.Username = "admin"
 	if !reflect.DeepEqual(cfg, wantCfg) {
 		t.Errorf("Load(%s) = %+v, want %+v", nasExamplePath, cfg, wantCfg)
 	}
@@ -254,6 +256,9 @@ func TestSchemaRejectsInvalid(t *testing.T) {
 		"SeedRatioLimit text":    "SeedRatioLimit: \"2\"\n",
 		"SeedTimeLimit below 0":  "SeedTimeLimitMinutes: -1\n",
 		"SeedTimeLimit fraction": "SeedTimeLimitMinutes: 1.5\n",
+		"bad Engine":             "Engine: qBittorrent\n",
+		"QBittorrent password":   "QBittorrent:\n  Password: 12345\n",
+		"QBittorrent unknown":    "QBittorrent:\n  User: admin\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := sch.Validate(yamlValue(t, content)); err == nil {
@@ -351,6 +356,57 @@ func TestSchemaAltSpeedMatchesCode(t *testing.T) {
 			schemaOK := sch.Validate(map[string]any{"AltSpeed": map[string]any{tt.key: tt.value}}) == nil
 			if codeOK != schemaOK {
 				t.Errorf("Validate accepts %v: %v, the schema: %v", tt.value, codeOK, schemaOK)
+			}
+		})
+	}
+}
+
+// TestSchemaQBittorrentURLMatchesCode checks that the schema and the code
+// accept the same addresses of qBittorrent: those on this machine.
+func TestSchemaQBittorrentURLMatchesCode(t *testing.T) {
+	sch := compileSchema(t)
+	for address, want := range map[string]bool{
+		"http://127.0.0.1:8081":            true,
+		"http://127.0.0.1:8081/":           true,
+		"http://127.0.0.1":                 true,
+		"http://127.1.2.3:1":               true,
+		"http://localhost:65535":           true,
+		"http://[::1]:8081":                true,
+		"http://[::1]":                     true,
+		"http://127.0.0.1:08081":           true,
+		"":                                 false,
+		"127.0.0.1:8081":                   false,
+		"https://127.0.0.1:8081":           false,
+		"HTTP://127.0.0.1:8081":            false,
+		"http://":                          false,
+		"http://:8081":                     false,
+		"http://::1":                       false,
+		"http://::1:8081":                  false,
+		"http://[localhost]:8081":          false,
+		"http://127.0.0.1:":                false,
+		"http://127.0.0.1:0":               false,
+		"http://127.0.0.1:65536":           false,
+		"http://127.0.0.1:http":            false,
+		"http://127.0.0.256:8081":          false,
+		"http://127.0.0.01:8081":           false,
+		"http://127.0.0:8081":              false,
+		"http://0.0.0.0:8081":              false,
+		"http://192.168.1.2:8081":          false,
+		"http://nas.local:8081":            false,
+		"http://localhost.example:8081":    false,
+		"http://127.0.0.1:8081//":          false,
+		"http://127.0.0.1:8081/qbt":        false,
+		"http://127.0.0.1:8081/?a=b":       false,
+		"http://127.0.0.1:8081#a":          false,
+		"http://admin:secret@127.0.0.1:80": false,
+	} {
+		t.Run(address, func(t *testing.T) {
+			if err := validateQBittorrentURL(address); (err == nil) != want {
+				t.Errorf("validateQBittorrentURL(%q) error = %v, want it accepted: %v", address, err, want)
+			}
+			err := sch.Validate(map[string]any{"QBittorrent": map[string]any{"URL": address}})
+			if (err == nil) != want {
+				t.Errorf("the schema on %q: %v, want it accepted: %v", address, err, want)
 			}
 		})
 	}

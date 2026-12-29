@@ -28,6 +28,8 @@ import (
 	"github.com/tamas-labs/vela/internal/config"
 	"github.com/tamas-labs/vela/internal/engine"
 	"github.com/tamas-labs/vela/internal/engine/anacrolix"
+	"github.com/tamas-labs/vela/internal/engine/enginetest"
+	"github.com/tamas-labs/vela/internal/engine/fake"
 	"github.com/tamas-labs/vela/internal/service"
 	"github.com/tamas-labs/vela/internal/store/sqlite"
 )
@@ -37,7 +39,8 @@ func TestMain(m *testing.M) {
 }
 
 // testEnv returns a valid environment in a temporary directory (the download
-// root exists), a free peer port and no DHT, plus the extra variables.
+// root exists), a free peer port, no DHT and the engine that needs no other
+// program, plus the extra variables.
 func testEnv(t *testing.T, extra map[string]string) map[string]string {
 	t.Helper()
 	root := t.TempDir()
@@ -49,6 +52,7 @@ func testEnv(t *testing.T, extra map[string]string) map[string]string {
 		"VELA_DOWNLOAD_DIR": filepath.Join(root, "downloads"),
 		"VELA_PEER_PORT":    strconv.Itoa(freePort(t)),
 		"VELA_DHT":          "false",
+		"VELA_ENGINE":       "anacrolix",
 		"VELA_LOG_LEVEL":    "warn",
 	}
 	maps.Copy(vars, extra)
@@ -397,6 +401,54 @@ func TestTorrentFileAndQueue(t *testing.T) {
 	}
 }
 
+// reconciler is the engine in memory as one whose client keeps its torrents.
+type reconciler struct{ *fake.Engine }
+
+func (reconciler) Restored(context.Context) error { return nil }
+
+// TestRemoveAdded checks that the torrents are taken out of a torrent client
+// that would keep them, that one failure does not stop the rest, and that any
+// other engine is left alone.
+func TestRemoveAdded(t *testing.T) {
+	for _, keeps := range []bool{true, false} {
+		mem := fake.New()
+		var eng engine.Engine = mem
+		if keeps {
+			eng = reconciler{mem}
+		}
+		db, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), sqlite.FileName), slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc, err := service.New(t.Context(), eng, db, service.Options{DownloadDir: t.TempDir(), MaxActiveDownloads: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hashes := []engine.InfoHash{enginetest.Hash("unknown")}
+		for _, name := range []string{"a", "b"} {
+			hash := enginetest.Hash(name)
+			if _, err := svc.Add(t.Context(), service.Source{Magnet: enginetest.Magnet(hash, name)}, "", false); err != nil {
+				t.Fatal(err)
+			}
+			hashes = append(hashes, hash)
+		}
+		err = removeAdded(eng, svc, hashes)
+		left, lerr := mem.List(t.Context())
+		if lerr != nil {
+			t.Fatal(lerr)
+		}
+		if keeps && (!errors.Is(err, engine.ErrNotFound) || len(left) != 0) {
+			t.Errorf("removeAdded() = %v, %d torrents left; want ErrNotFound for the unknown one, and none left", err, len(left))
+		}
+		if !keeps && (err != nil || len(left) != 2) {
+			t.Errorf("removeAdded() of an engine that keeps nothing = %v, %d torrents left; want nothing done", err, len(left))
+		}
+		if err := errors.Join(svc.Close(context.Background()), eng.Close(), db.Close()); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
 func TestArgErrors(t *testing.T) {
 	vars := testEnv(t, nil)
 	tooBig := filepath.Join(t.TempDir(), "big.torrent")
@@ -415,6 +467,8 @@ func TestArgErrors(t *testing.T) {
 		{"file too big", []string{tooBig}, "is larger than 16.0 MiB"},
 		{"bad interval", []string{"-interval", "0s", magnet}, "-interval 0s is invalid"},
 		{"unknown flag", []string{"-nope", magnet}, "flag provided but not defined"},
+		{"unknown engine", []string{"-engine", "transmission", magnet}, `invalid Engine "transmission"`},
+		{"engine without its login", []string{"-engine", "qbittorrent", magnet}, "QBittorrent.Username is empty"},
 		{"dest outside the root", []string{"-dest", "../x", magnet}, "leads outside the download root"},
 		{"bad magnet", []string{"magnet:?xt=urn:btih:nope"}, "invalid input"},
 	}

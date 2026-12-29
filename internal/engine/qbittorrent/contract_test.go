@@ -69,6 +69,9 @@ func liveClient(t *testing.T, opts Options) *qbt.Client {
 func newLiveEngine(t *testing.T) (*Engine, *qbt.Client, Options) {
 	t.Helper()
 	opts := liveOptions(t)
+	// The first call decides when the directories of the test are deleted:
+	// after the torrents, which could still write there.
+	t.TempDir()
 	c := liveClient(t, opts)
 	t.Cleanup(func() {
 		ctx := context.Background()

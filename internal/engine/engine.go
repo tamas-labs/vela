@@ -102,8 +102,13 @@ type Engine interface {
 	// ErrUnavailable. It does not wait for the network.
 	Available() bool
 
+	// Info describes the torrent client. It does not wait for the network,
+	// and works after Close too. While a client that is a process of its own
+	// is down, it is what the client last reported.
+	Info() Info
+
 	// Close stops the engine and releases its resources. After Close every
-	// other method returns ErrClosed.
+	// other method that returns an error returns ErrClosed.
 	Close() error
 }
 
@@ -168,6 +173,17 @@ const (
 	// StateError: the torrent stopped because of an error, see Status.Error.
 	StateError State = "error"
 )
+
+// Info describes the torrent client of an Engine.
+type Info struct {
+	// Name is the name of the client, as the configuration names the engine.
+	Name string
+	// Version is the version of the client, e.g. v5.3.2.
+	Version string
+	// Warning tells why this version of the client should not be used; empty
+	// if there is nothing to say.
+	Warning string
+}
 
 // AddRequest describes a torrent to add. Exactly one of Magnet and Torrent
 // must be set.

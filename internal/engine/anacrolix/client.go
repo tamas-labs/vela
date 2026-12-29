@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -15,6 +16,12 @@ import (
 
 	"github.com/tamas-labs/vela/internal/engine"
 )
+
+// Name is the name of the engine, in the configuration and in Info.
+const Name = "anacrolix"
+
+// modulePath is the module whose version Info reports.
+const modulePath = "github.com/anacrolix/torrent"
 
 // Options configures the torrent client.
 type Options struct {
@@ -217,6 +224,30 @@ func (e *Engine) Available() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return !e.closed
+}
+
+// Info returns the version of the anacrolix/torrent module in the binary.
+func (e *Engine) Info() engine.Info {
+	return engine.Info{Name: Name, Version: moduleVersion(debug.ReadBuildInfo())}
+}
+
+// moduleVersion finds the version of anacrolix/torrent in the build
+// information of the binary, or returns unknown.
+func moduleVersion(info *debug.BuildInfo, ok bool) string {
+	if ok {
+		for _, dep := range info.Deps {
+			if dep.Path != modulePath {
+				continue
+			}
+			if dep.Replace != nil {
+				dep = dep.Replace
+			}
+			if dep.Version != "" {
+				return dep.Version
+			}
+		}
+	}
+	return "unknown"
 }
 
 // Close stops the client, closes every peer connection and the piece

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 
 	"github.com/tamas-labs/vela/internal/api/gen"
+	"github.com/tamas-labs/vela/internal/engine"
 	"github.com/tamas-labs/vela/internal/service"
 )
 
@@ -58,7 +59,7 @@ func (s *Server) GetStats(ctx context.Context, _ gen.GetStatsRequestObject) (gen
 	if err != nil {
 		return nil, err
 	}
-	stats := gen.Stats{Version: s.version, UptimeSeconds: s.uptime()}
+	stats := gen.Stats{Version: s.version, UptimeSeconds: s.uptime(), Engine: engineDTO(s.engine.EngineInfo())}
 	for _, t := range ts {
 		dto := torrentDTO(t)
 		stats.DownRate += dto.DownRate
@@ -82,6 +83,15 @@ func (s *Server) GetStats(ctx context.Context, _ gen.GetStatsRequestObject) (gen
 		stats.FreeBytes, stats.TotalBytes = &sp.Free, &sp.Total
 	}
 	return gen.GetStats200JSONResponse(stats), nil
+}
+
+// engineDTO converts the description of the torrent client.
+func engineDTO(info engine.Info) gen.EngineInfo {
+	dto := gen.EngineInfo{Name: info.Name, Version: info.Version}
+	if info.Warning != "" {
+		dto.Warning = &info.Warning
+	}
+	return dto
 }
 
 // count adds a torrent in state to c.

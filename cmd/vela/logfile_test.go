@@ -76,6 +76,18 @@ func TestRunLogFileCannotOpen(t *testing.T) {
 	}
 }
 
+// A missing login of qBittorrent is in the log file too.
+func TestRunLogFileNoLogin(t *testing.T) {
+	vars, path := logFileEnv(t, map[string]string{"VELA_ENGINE": "qbittorrent"})
+	var stdout, stderr bytes.Buffer
+	if err := run(context.Background(), nil, &stdout, &stderr, lookup(vars)); err == nil {
+		t.Fatal("run() without the login: error = nil, want an error")
+	}
+	if log := readLog(t, path); !strings.Contains(log, "QBittorrent.Password is empty") {
+		t.Errorf("log = %q, want the missing password", log)
+	}
+}
+
 // The commands leave the log file to the daemon.
 func TestCommandsDoNotLogToFile(t *testing.T) {
 	vars, path := logFileEnv(t, nil)

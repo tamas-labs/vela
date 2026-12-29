@@ -291,6 +291,24 @@ type AltSpeedPatch struct {
 	UploadRateLimit *int64     `json:"uploadRateLimit,omitempty"`
 }
 
+// EngineInfo The torrent client that the daemon runs with.
+//
+// Example: {"name":"qbittorrent","version":"v5.2.0","warning":"qBittorrent 5.2.0 is older than 5.2.2, the oldest version that nCore accepts"}
+type EngineInfo struct {
+	// Name The name of the torrent client, `qbittorrent` or `anacrolix`, as `Engine` of the configuration.
+	Name string `json:"name"`
+
+	// Version The version of the torrent client. While it cannot be reached (see
+	// `/api/v1/health`), the one it last reported.
+	Version string `json:"version"`
+
+	// Warning Why this version of the torrent client should not be used, for
+	// people: a qBittorrent that is older than 5.2.2, a beta or a
+	// release candidate, which the tracker nCore does not accept. Null
+	// if there is nothing to say.
+	Warning *string `json:"warning"`
+}
+
 // Error An error.
 //
 // Example: {"error":{"code":"not_found","message":"torrent not found"}}
@@ -514,7 +532,7 @@ type StateCounts struct {
 
 // Stats The totals of the daemon.
 //
-// Example: {"altSpeedActive":false,"downRate":5242880,"freeBytes":1099511627776,"lowDiskSpaceActive":false,"torrents":{"downloading":3,"error":0,"metadata":0,"paused":1,"queued":2,"seeding":10},"totalBytes":3998614552576,"upRate":131072,"uptimeSeconds":86400,"version":"v0.3.0"}
+// Example: {"altSpeedActive":false,"downRate":5242880,"engine":{"name":"qbittorrent","version":"v5.3.2","warning":null},"freeBytes":1099511627776,"lowDiskSpaceActive":false,"torrents":{"downloading":3,"error":0,"metadata":0,"paused":1,"queued":2,"seeding":10},"totalBytes":3998614552576,"upRate":131072,"uptimeSeconds":86400,"version":"v0.3.0"}
 type Stats struct {
 	// AltSpeedActive Whether the alternative rate limits (`altSpeed` of the settings)
 	// apply now, in place of the global ones.
@@ -522,6 +540,11 @@ type Stats struct {
 
 	// DownRate The download rate of all torrents, in bytes per second.
 	DownRate int64 `json:"downRate"`
+
+	// Engine The torrent client that the daemon runs with.
+	//
+	// Example: {"name":"qbittorrent","version":"v5.2.0","warning":"qBittorrent 5.2.0 is older than 5.2.2, the oldest version that nCore accepts"}
+	Engine EngineInfo `json:"engine"`
 
 	// FreeBytes The space on the volume of the download root that the daemon may still write; null where the daemon cannot tell (on any system but Linux).
 	FreeBytes *int64 `json:"freeBytes"`
@@ -675,7 +698,7 @@ type TorrentState string
 
 // Version The version of the daemon and of the API.
 //
-// Example: {"apiVersion":"1.1.0","version":"v0.3.0"}
+// Example: {"apiVersion":"1.2.0","version":"v0.3.0"}
 type Version struct {
 	// ApiVersion The version of this API, `info.version` of this document.
 	ApiVersion string `json:"apiVersion"`

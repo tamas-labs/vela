@@ -247,6 +247,19 @@ func TestAPIKeyConfigFlag(t *testing.T) {
 	}
 }
 
+// TestAPIKeyNoEngineLogin checks that the command does not need the login of
+// qBittorrent, which only the daemon uses.
+func TestAPIKeyNoEngineLogin(t *testing.T) {
+	vars := testEnv(t, map[string]string{"VELA_ENGINE": "qbittorrent"})
+	if err := os.Mkdir(vars["VELA_DATA_DIR"], 0o750); err != nil {
+		t.Fatal(err)
+	}
+	stdout, _, err := runCommand(t, vars, "apikey", "show")
+	if err != nil || strings.TrimSpace(stdout) != testAPIKey {
+		t.Errorf("apikey show = %q, %v; want the key", stdout, err)
+	}
+}
+
 // TestAPIKeyNoDataDir checks that a command does not create a missing data
 // directory.
 func TestAPIKeyNoDataDir(t *testing.T) {

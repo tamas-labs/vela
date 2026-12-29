@@ -21,6 +21,7 @@ type Engine struct {
 	closed   bool
 	limits   engine.RateLimits // set by SetRateLimits
 	down     bool              // set by SetAvailable
+	info     engine.Info       // set by SetInfo
 }
 
 type torrent struct {
@@ -50,7 +51,10 @@ var _ engine.Engine = (*Engine)(nil)
 
 // New returns an empty engine.
 func New() *Engine {
-	return &Engine{torrents: make(map[engine.InfoHash]*torrent)}
+	return &Engine{
+		torrents: make(map[engine.InfoHash]*torrent),
+		info:     engine.Info{Name: "fake", Version: "v0.0.0"},
+	}
 }
 
 // Add parses the magnet link or .torrent file and adds the torrent. A magnet
@@ -304,6 +308,20 @@ func (e *Engine) Available() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return !e.closed && !e.down
+}
+
+// Info returns what SetInfo set; at first the name fake and version v0.0.0.
+func (e *Engine) Info() engine.Info {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.info
+}
+
+// SetInfo sets what Info returns.
+func (e *Engine) SetInfo(info engine.Info) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.info = info
 }
 
 // SetAvailable lets a test take the torrent client down and bring it back.
