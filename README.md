@@ -2,7 +2,7 @@
 
 A lightweight torrent daemon for a Synology DS218play NAS (arm64, 1 GB RAM), controlled over a REST API. The torrent engine is a [qBittorrent](https://www.qbittorrent.org) running next to the daemon, or [anacrolix/torrent](https://github.com/anacrolix/torrent) inside it, see [Torrent engine](#torrent-engine); a React Native client is built separately.
 
-Status: in use on a DS218play, not released yet. The daemon is controlled over its [REST API](api/openapi.yaml), restores its torrents at startup, and has speed and seed limits, a download queue, a watch folder and a guard against a full disk. Of the plan, phases 0–3 (with 2b, the qBittorrent engine) and 5 are done; of phase 4, the installation on the NAS, only the trial of several days is left ([#122](https://github.com/tamas-labs/vela/issues/122)). The React Native client is phase 6. The plan is in [docs/](docs/), in Hungarian.
+Status: in use on a DS218play, not released yet. The daemon is controlled over its [REST API](api/openapi.yaml), restores its torrents at startup, and has speed and seed limits, a download queue, a watch folder and a guard against a full disk. Of the plan, phases 0–5 (with 2b, the qBittorrent engine) are done. The React Native client is phase 6. The plan is in [docs/](docs/), in Hungarian.
 
 ## Build
 
